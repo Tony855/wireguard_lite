@@ -275,7 +275,7 @@ install_dependencies() {
     # 安装通用依赖
     apt-get install -y --no-install-recommends \
         iptables iptables-persistent \
-        sipcalc qrencode curl jq cron iftop >/dev/null 2>&1
+        sipcalc qrencode curl jq cron iftop util-linux >/dev/null 2>&1
         
     # 安装WireGuard
     if [[ "$OS" == "debian" ]]; then
@@ -307,7 +307,7 @@ install_dependencies() {
 
     # 检查所有包是否安装成功
     local missing=()
-    for pkg in wireguard-tools iptables iptables-persistent sipcalc qrencode curl jq cron iftop; do
+    for pkg in wireguard-tools iptables iptables-persistent sipcalc qrencode curl jq cron iftop util-linux; do
         if ! dpkg -s "$pkg" >/dev/null 2>&1; then
             missing+=("$pkg")
         fi
@@ -344,15 +344,34 @@ install_dependencies() {
 # IP分配管理
 # ========================
 allocate_public_ips() {
-    local count=$1
-    available=($(comm -23 <(sort "$PUBLIC_IP_FILE") <(sort "$USED_IP_FILE")))
-    [ ${#available[@]} -lt $count ] && {
-        echo "错误: 公网IP不足（需要 $count，剩余 ${#available[@]}）"
+    local count="$1"
+    local -a available ips
+    mapfile -t available < <(comm -23 <(sort -u "$PUBLIC_IP_FILE") <(sort -u "$USED_IP_FILE"))
+    if (( ${#available[@]} < count )); then
+        echo "错误: 公网IP不足（需要 $count，剩余 ${#available[@]}）" >&2
+        return 1
+    fi
+    mapfile -t ips < <(shuf -e "${available[@]}" -n "$count")
+    (( ${#ips[@]} == count )) || {
+        echo "错误: 公网IP分配结果数量不正确" >&2
         return 1
     }
-    ips=($(shuf -e "${available[@]}" -n $count))
-    printf "%s\n" "${ips[@]}" >> "$USED_IP_FILE"
-    echo "${ips[@]}"
+    printf "%s\\n" "${ips[@]}" >> "$USED_IP_FILE" || return 1
+    printf "%s " "${ips[@]}"
+}
+
+rollback_downstream_allocation() {
+    local map dip pub
+    for map in "${mappings[@]}"; do
+        dip="${map%%:*}"
+        pub="${map#*:}"
+        remove_device_snat "$dip" "$pub"
+    done
+    for pub in "${public_ips[@]}"; do
+        sed -i "\\|^$pub$|d" "$USED_IP_FILE"
+    done
+    iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
+    netfilter-persistent save >/dev/null 2>&1 || true
 }
 
 # ========================
@@ -576,39 +595,56 @@ add_downstream_locked() {
     local wan_iface
     wan_iface=$(ensure_forwarding_rules "$iface") || return 1
 
-    public_ips=($(allocate_public_ips "$ip_count")) || {
-        echo "$public_ips"
-        return 1
-    }
-
+    local allocated_output
+    allocated_output=$(allocate_public_ips "$ip_count") || return 1
+    read -r -a public_ips <<< "$allocated_output"
     mappings=()
 
     for i in $(seq 1 "$ip_count"); do
         downstream_ip="${DOWNSTREAM_IPS[$((i-1))]}"
         public_ip="${public_ips[$((i-1))]}"
 
-        # 清理旧版未绑定出口接口的规则，再确保新规则幂等存在
-        remove_device_snat "$downstream_ip" "$public_ip"
         ensure_device_snat "$iface" "$downstream_ip" "$public_ip" "$wan_iface" || {
-            echo "错误: SNAT规则添加失败: $downstream_ip"
+            echo "错误: SNAT规则添加失败: $downstream_ip" >&2
+            rollback_downstream_allocation
             return 1
         }
-        
         mappings+=("$downstream_ip:$public_ip")
     done
 
-    # 保存规则
-    iptables-save > /etc/iptables/rules.v4
-    netfilter-persistent save >/dev/null
-
-    # 更新映射文件
-    local route_mapping=$(get_route_mapping "$iface")
+    local route_mapping tmp_mapping tmp_next map dip pub
+    route_mapping=$(get_route_mapping "$iface")
+    tmp_mapping=$(mktemp "${route_mapping}.XXXXXX") || {
+        rollback_downstream_allocation
+        return 1
+    }
+    cp "$route_mapping" "$tmp_mapping" || {
+        rm -f "$tmp_mapping"
+        rollback_downstream_allocation
+        return 1
+    }
     for map in "${mappings[@]}"; do
-        dip=$(echo "$map" | cut -d: -f1)
-        pub=$(echo "$map" | cut -d: -f2)
-        jq --arg dip "$dip" --arg pub "$pub" \
-           '. + { ($dip): $pub }' "$route_mapping" > tmp.json && mv tmp.json "$route_mapping"
+        dip="${map%%:*}"
+        pub="${map#*:}"
+        tmp_next="${tmp_mapping}.next"
+        if ! jq --arg dip "$dip" --arg pub "$pub" '. + { ($dip): $pub }' "$tmp_mapping" > "$tmp_next"; then
+            rm -f "$tmp_mapping" "$tmp_next"
+            rollback_downstream_allocation
+            return 1
+        fi
+        mv "$tmp_next" "$tmp_mapping" || {
+            rm -f "$tmp_mapping" "$tmp_next"
+            rollback_downstream_allocation
+            return 1
+        }
     done
+    if ! iptables-save > /etc/iptables/rules.v4 ||
+       ! netfilter-persistent save >/dev/null ||
+       ! mv "$tmp_mapping" "$route_mapping"; then
+        rm -f "$tmp_mapping" "${tmp_mapping}.next"
+        rollback_downstream_allocation
+        return 1
+    fi
 
     # 确保持久化机制已安装
     if [ ! -f "/usr/local/bin/restore-wg-snat.sh" ]; then
@@ -707,6 +743,10 @@ show_mappings() {
 }
 
 restart_interface() {
+    run_with_network_lock restart_interface_locked "$@"
+}
+
+restart_interface_locked() {
     iface=$(select_interface)
     local select_status=$?
     if [ "$select_status" -ne 0 ]; then
