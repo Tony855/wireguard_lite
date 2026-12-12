@@ -1,4 +1,5 @@
 #!/bin/bash
+# Covers network validation, managed SNAT cleanup, and shared-resource uninstall guards.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
