@@ -12,7 +12,7 @@ ipv4_to_int() {
 }
 
 cidr_to_range() {
-    local cidr="$1" ip prefix address mask
+    local cidr="$1" allow_host="${2:-strict}" ip prefix address mask
     [[ "$cidr" == */* ]] || return 1
     ip="${cidr%/*}"
     prefix="${cidr##*/}"
@@ -27,7 +27,7 @@ cidr_to_range() {
     fi
     SUBNET_START=$(( address & mask ))
     SUBNET_END=$(( SUBNET_START | (0xFFFFFFFF ^ mask) ))
-    (( address == SUBNET_START )) || return 2
+    [[ "$allow_host" == "relaxed" ]] || (( address == SUBNET_START )) || return 2
     SUBNET_PREFIX=$((10#$prefix))
     SUBNET_NETWORK=$(printf '%d.%d.%d.%d' \
         $(( (SUBNET_START >> 24) & 255 )) $(( (SUBNET_START >> 16) & 255 )) \
@@ -55,7 +55,7 @@ subnet_conflicts_with_existing() {
                 entry="${entry//[[:space:]]/}"
                 [[ "$entry" == *.* ]] || continue
                 [[ "$entry" == */* ]] || entry="$entry/32"
-                if ! cidr_to_range "$entry"; then
+                if ! cidr_to_range "$entry" relaxed; then
                     echo "错误: 现有配置 $conf 包含无法解析的 IPv4 网段: $entry" >&2
                     return 1
                 fi
