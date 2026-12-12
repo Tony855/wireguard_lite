@@ -1,4 +1,5 @@
 name: WireGuard Subnet SNAT CI
+# revision: 2 - rerun after syntax correction
 
 on:
   push:
