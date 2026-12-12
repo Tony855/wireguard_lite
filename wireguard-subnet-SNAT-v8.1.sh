@@ -82,7 +82,7 @@ _rotate_log() {
     local i
     for ((i = LOG_KEEP - 1; i >= 1; i--)); do
         [ -f "${LOG_FILE}.${i}" ] && mv -f "${LOG_FILE}.${i}" "${LOG_FILE}.$((i + 1))" 2>/dev/null
-    done
+        done
     mv -f "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null
     : > "$LOG_FILE"
 }
@@ -234,7 +234,7 @@ is_private_ip() {
     [ "$a" -eq 192 ] && [ "$b" -eq 168 ] && return 0
     [ "$a" -eq 198 ] && [ "$b" -ge 18 ] && [ "$b" -le 19 ] && return 0   # benchmark
     [ "$a" -ge 224 ] && return 0                      # multicast + reserved
-return 1
+    return 1
 }
 
 #-------------------------------------------------------------------------------
@@ -265,7 +265,7 @@ list_wg_interfaces() {
     for f in "$CONFIG_DIR"/*.conf; do
         [ -f "$f" ] || continue
         basename "$f" .conf
-    done
+        done
 }
 
 check_dependencies() {
@@ -273,10 +273,10 @@ check_dependencies() {
     local miss=() d
     for d in "${deps[@]}"; do
         command -v "$d" >/dev/null 2>&1 || miss+=("$d")
-    done
+        done
     if [ ${#miss[@]} -gt 0 ]; then
         warn "缺少依赖: ${miss[*]} (请先执行菜单 1)"
-return 1
+    return 1
     fi
     return 0
 }
@@ -288,7 +288,7 @@ _remove_legacy_dnat() {
     # Remove only the legacy chain owned by this script and its PREROUTING jump.
     while iptables -t nat -C PREROUTING -j WG_DNAT 2>/dev/null; do
         iptables -t nat -D PREROUTING -j WG_DNAT || return 1
-    done
+        done
     if iptables -t nat -L WG_DNAT >/dev/null 2>&1; then
         iptables -t nat -F WG_DNAT || return 1
         iptables -t nat -X WG_DNAT || return 1
@@ -372,7 +372,7 @@ save_rules() {
     mkdir -p "$(dirname "$IPTABLES_RULES")"
     if ! iptables-save > "$IPTABLES_RULES" 2>/dev/null; then
         warn "iptables-save 写入 $IPTABLES_RULES 失败"
-return 1
+    return 1
     fi
     if command -v netfilter-persistent >/dev/null 2>&1; then
         netfilter-persistent save >/dev/null 2>&1 || \
@@ -398,7 +398,7 @@ reconcile_impl() {
     if [ -z "$wan" ]; then
         err "未找到默认 WAN 接口, 跳过 SNAT 重建"
         save_rules
-return 1
+    return 1
     fi
 
     local mf iface count=0
@@ -423,7 +423,7 @@ return 1
                 warn "SNAT 恢复失败: $dip => $pub"
                         count=$((count + 1))
         done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
-    done
+        done
 
     save_rules
     mkdir -p "$STATE_DIR"
@@ -445,7 +445,7 @@ _list_used_public_ips() {
     for f in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$f" ] || continue
         jq -r '.[] | select(. != null)' "$f" 2>/dev/null
-    done
+        done
 }
 
 _list_available_public_ips() {
@@ -504,7 +504,7 @@ detect_public_ips() {
 
     [ -s "$PUBLIC_IP_FILE" ] || {
         err "未检测到公网 IP, 请手动写入 $PUBLIC_IP_FILE"
-return 1
+    return 1
     }
 
     [ -f "$RESERVED_IP_FILE" ] || \
@@ -537,13 +537,13 @@ select_interface() {
     mapfile -t arr < <(list_wg_interfaces)
     if [ ${#arr[@]} -eq 0 ]; then
         warn "没有可用的 WireGuard 接口"
-return 1
+    return 1
     fi
 
     local i
     for i in "${!arr[@]}"; do
         printf '  %d) %s\n' "$((i + 1))" "${arr[$i]}" >&2
-    done
+        done
     printf '  0) 返回\n' >&2
 
     local choice
@@ -578,7 +578,7 @@ start_interface_impl() {
         systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
         return 0
     }
-return 1
+    return 1
 }
 
 # 分配未占用的监听端口
@@ -595,8 +595,8 @@ _alloc_listen_port() {
             return 0
         fi
         tries=$((tries + 1))
-    done
-return 1
+        done
+    return 1
 }
 
 create_interface_impl() {
@@ -660,7 +660,7 @@ restart_interface_impl() {
     # 先校验语法, 再停止服务 (避免停在坏配置上)
     if ! wg-quick strip "$iface" >/dev/null 2>&1; then
         err "配置语法错误, 拒绝重启以免中断服务"
-return 1
+    return 1
     fi
 
     info "重启接口 $iface..."
@@ -690,8 +690,8 @@ delete_interface_impl() {
     if [ -f "$mf" ]; then
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] || continue
-            _del_snat "$dip" "$pub" "$wan"
-                    done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+                _del_snat "$dip" "$pub" "$wan"
+        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         rm -f "$mf"
     fi
 
@@ -769,7 +769,7 @@ add_client_impl() {
             [ "$j" = "$candidate" ] && { found=1; break; }
         done
         [ "$found" -eq 0 ] && { client_ip="$candidate"; break; }
-    done
+        done
     [ -n "$client_ip" ] || { err "无可用隧道 IP"; return 1; }
 
     # 构建新配置
@@ -794,7 +794,7 @@ EOF
         wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null || \
             warn "回滚后 syncconf 仍失败, 建议重启接口"
         err "客户端添加失败"
-return 1
+    return 1
     fi
     rm -f "$bak_conf"
 
@@ -858,14 +858,14 @@ add_downstream_impl() {
     )
     if [ ${#subnets[@]} -eq 0 ]; then
         err "接口 $iface 上没有任何客户端子网, 请先执行菜单 3 添加客户端"
-return 1
+    return 1
     fi
 
     info "接口 $iface 上已有的子网:"
     local i
     for i in "${!subnets[@]}"; do
         info "  $((i + 1))) ${subnets[$i]}"
-    done
+        done
 
     local choice
     read -rp "选择子网 [1-${#subnets[@]}]: " choice || return 1
@@ -902,14 +902,14 @@ return 1
             avail+=("$candidate")
             [ ${#avail[@]} -ge "$count" ] && break
         }
-    done
+        done
     [ ${#avail[@]} -ge "$count" ] || { err "可用内网 IP 不足"; return 1; }
 
     local pubs=()
     mapfile -t pubs < <(_list_available_public_ips | shuf -n "$count")
     if [ ${#pubs[@]} -ne "$count" ]; then
         err "公网 IP 不足 (需要 $count, 可用 ${#pubs[@]})"
-return 1
+    return 1
     fi
 
     # 逐条应用 iptables, 任一失败即回滚已添加部分
@@ -923,23 +923,23 @@ return 1
                 _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan" 2>/dev/null || true
         done
             # 尝试清理当前这条的半成品
-            _del_snat "${avail[$i]}" "${pubs[$i]}" "$wan" 2>/dev/null || true
-return 1
+                _del_snat "${avail[$i]}" "${pubs[$i]}" "$wan" 2>/dev/null || true
+    return 1
         fi
-    done
+        done
 
     # 构建 jq 过滤器并原子写入
     local jq_filter="."
     for i in $(seq 0 $((count - 1))); do
         jq_filter+=" | .[\"${avail[$i]}\"] = \"${pubs[$i]}\""
-    done
+        done
 
     if ! atomic_jq "$mf" "$jq_filter"; then
         err "写入映射失败, 撤销 iptables 规则"
         for idx in "${applied[@]}"; do
-            _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan"
+                _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan"
         done
-return 1
+    return 1
     fi
 
     _add_forward "$iface" "$wan"
@@ -970,8 +970,8 @@ delete_downstream_impl() {
     if [ "$target" = "all" ]; then
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] || continue
-            _del_snat "$dip" "$pub" "$wan"
-                    done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+                _del_snat "$dip" "$pub" "$wan"
+        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         atomic_write_str "$mf" "{}"
         ok "所有下游已删除"
     else
@@ -979,7 +979,7 @@ delete_downstream_impl() {
         pub=$(jq -r --arg k "$target" '.[$k] // empty' "$mf")
         [ -n "$pub" ] || { err "未找到: $target"; return 1; }
 
-        _del_snat "$target" "$pub" "$wan"
+                _del_snat "$target" "$pub" "$wan"
         atomic_jq "$mf" --arg k "$target" 'del(.[$k])' || {
             err "更新映射失败"; return 1
         }
@@ -1005,7 +1005,7 @@ show_mappings_impl() {
         found=true
         info "  接口 $iface:"
         jq -r 'to_entries[] | "    \(.key) => \(.value)"' "$f" 2>/dev/null
-    done
+        done
     [ "$found" = true ] || info "  无映射记录"
 }
 
@@ -1114,7 +1114,7 @@ health_check_impl() {
                 issues=$((issues + 1))
             }
         done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
-    done
+        done
 
     [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = "1" ] || {
         warn "ip_forward 未开启"; issues=$((issues + 1))
@@ -1125,7 +1125,7 @@ health_check_impl() {
         return 0
     fi
     warn "发现 $issues 个问题, 建议执行菜单 10 (reconcile)"
-return 1
+    return 1
 }
 
 diagnose_impl() {
@@ -1202,7 +1202,7 @@ install_dependencies() {
             ;;
         *)
             err "不支持的系统: $OS"
-return 1
+    return 1
             ;;
     esac
 
@@ -1237,7 +1237,7 @@ optimize_system() {
     local p
     for p in "${params[@]}"; do
         grep -qxF "$p" /etc/sysctl.conf 2>/dev/null || echo "$p" >> /etc/sysctl.conf
-    done
+        done
 
     modprobe tcp_bbr 2>/dev/null || true
     sysctl -p >/dev/null 2>&1 || true
@@ -1269,7 +1269,7 @@ install_self() {
 
     install -m 755 "$self" "$SELF_INSTALL_PATH" || {
         warn "安装到 $SELF_INSTALL_PATH 失败"
-return 1
+    return 1
     }
     ok "已部署到 $SELF_INSTALL_PATH"
 }
@@ -1283,7 +1283,7 @@ install_persistence_service() {
     if [ ! -x "$SELF_INSTALL_PATH" ]; then
         install_self || {
             err "自安装失败, 无法安装自愈服务"
-return 1
+    return 1
         }
     fi
 
@@ -1353,8 +1353,8 @@ uninstall_all_impl() {
         info "处理接口 $iface..."
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] || continue
-            _del_snat "$dip" "$pub" "$wan"
-                    done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
+                _del_snat "$dip" "$pub" "$wan"
+        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
 
         _del_forward "$iface" "$wan"
 
@@ -1371,7 +1371,7 @@ uninstall_all_impl() {
         rm -f "${CONFIG_DIR}/${iface}.conf"
         rm -rf "${CLIENT_DIR}/${iface}"
         rm -f "$f"
-    done
+        done
 
     uninstall_persistence_service
 
@@ -1450,7 +1450,7 @@ EOF
             17) info "再见"; exit 0 ;;
             *)  err "无效选择" ;;
         esac
-    done
+        done
 }
 
 #-------------------------------------------------------------------------------
