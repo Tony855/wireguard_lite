@@ -85,58 +85,7 @@ ensure_device_snat() {
 
 
 remove_device_snat() {
-    local dip="$1" pub="$2" line
-    local -a fields rule_args
-    local source target has_snat i rules
-    ipv4_to_int "$dip" || return 1
-    ipv4_to_int "$pub" || return 1
-    rules=$(iptables-save -t nat) || {
-        echo "错误: 无法读取 NAT 规则，保留公网IP占用记录" >&2
-        return 1
-    }
-    while IFS= read -r line; do
-        [[ "$line" == "-A POSTROUTING "* ]] || continue
-        read -r -a fields <<< "$line"
-        rule_args=("${fields[@]:2}")
-        source=""; target=""; has_snat=false
-        for ((i=0; i<${#rule_args[@]}; i++)); do
-            case "${rule_args[$i]}" in
-                -s) (( i+1 < ${#rule_args[@]} )) && source="${rule_args[$((i+1))]}" ;;
-                -s=*) source="${rule_args[$i]#-s=}" ;;
-                -j) (( i+1 < ${#rule_args[@]} )) && [[ "${rule_args[$((i+1))]}" == SNAT ]] && has_snat=true ;;
-                --to-source) (( i+1 < ${#rule_args[@]} )) && target="${rule_args[$((i+1))]}" ;;
-                --to-source=*) target="${rule_args[$i]#--to-source=}" ;;
-            esac
-        done
-        [[ "$source" == "$dip" || "$source" == "$dip/32" ]] || continue
-        [[ "$target" == "$pub" && "$has_snat" == true ]] || continue
-        iptables -t nat -D POSTROUTING "${rule_args[@]}" || {
-            echo "错误: 删除 SNAT 规则失败: $dip -> $pub" >&2
-            return 1
-        }
-    done <<< "$rules"
-    rules=$(iptables-save -t nat) || return 1
-    while IFS= read -r line; do
-        [[ "$line" == "-A POSTROUTING "* ]] || continue
-        read -r -a fields <<< "$line"
-        rule_args=("${fields[@]:2}")
-        source=""; target=""; has_snat=false
-        for ((i=0; i<${#rule_args[@]}; i++)); do
-            case "${rule_args[$i]}" in
-                -s) (( i+1 < ${#rule_args[@]} )) && source="${rule_args[$((i+1))]}" ;;
-                -s=*) source="${rule_args[$i]#-s=}" ;;
-                -j) (( i+1 < ${#rule_args[@]} )) && [[ "${rule_args[$((i+1))]}" == SNAT ]] && has_snat=true ;;
-                --to-source) (( i+1 < ${#rule_args[@]} )) && target="${rule_args[$((i+1))]}" ;;
-                --to-source=*) target="${rule_args[$i]#--to-source=}" ;;
-            esac
-        done
-        if [[ ( "$source" == "$dip" || "$source" == "$dip/32" ) && "$target" == "$pub" && "$has_snat" == true ]]; then
-            echo "错误: SNAT 规则仍然存在，保留公网IP占用记录: $dip -> $pub" >&2
-            return 1
-        fi
-    done <<< "$rules"
-    return 0
-}
+    remove_managed_device_snat "$1" "$2"
 }
 
 # ========================
@@ -395,6 +344,7 @@ install_dependencies() {
 # ========================
 allocate_public_ips() {
     local count="$1"
+    validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
     local -a available ips
     mapfile -t available < <(comm -23 <(sort -u "$PUBLIC_IP_FILE") <(sort -u "$USED_IP_FILE"))
     if (( ${#available[@]} < count )); then
@@ -761,7 +711,6 @@ delete_downstream_locked() {
     echo "下游设备映射删除成功"
     show_remaining_public_ips
     log "接口 $iface 下游设备映射删除成功"
-}
 }
 
 # ========================
