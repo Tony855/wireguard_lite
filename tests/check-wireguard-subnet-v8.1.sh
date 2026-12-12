@@ -5,6 +5,7 @@ SCRIPT="${1:-wireguard-subnet-SNAT-v8.1.sh}"
 [ -f "$SCRIPT" ] || { echo "missing script: $SCRIPT" >&2; exit 1; }
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "PASS: $*"; }
 
 bash -n "$SCRIPT"
 
