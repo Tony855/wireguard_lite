@@ -191,6 +191,11 @@ install_persistence() {
 #!/bin/bash
 CONFIG_DIR="/etc/wireguard"
 LOG_FILE="/var/log/wireguard-lite.log"
+LOCK_FILE="/run/lock/wireguard-lite.lock"
+
+mkdir -p "$(dirname "$LOCK_FILE")"
+exec 9>"$LOCK_FILE"
+flock -x 9 || exit 1
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
