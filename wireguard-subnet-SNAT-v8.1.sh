@@ -1,6 +1,6 @@
 #!/bin/bash
 #===============================================================================
-# WireGuard Subnet SNAT v8.1 — Long-term Stability Edition
+# WireGuard Subnet SNAT v8.2 — Standard Routing + SNAT + Conntrack
 #
 # 状态模型:
 #   /etc/wireguard/route_mappings_<iface>.json    ← 唯一真相源
@@ -30,7 +30,7 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="8.1.0"
+readonly SCRIPT_VERSION="8.2.0"
 
 #-------------------------------------------------------------------------------
 # 路径
@@ -46,7 +46,6 @@ readonly PUBLIC_IP_FILE="${CONFIG_DIR}/public_ips.txt"
 readonly RESERVED_IP_FILE="${STATE_DIR}/reserved_ip"
 
 readonly CHAIN_SNAT="WG_SNAT"
-readonly CHAIN_DNAT="WG_DNAT"
 readonly CHAIN_FORWARD="WG_FORWARD"
 
 readonly SVC_NAME="wg-subnet-reconcile"
@@ -285,23 +284,28 @@ check_dependencies() {
 #-------------------------------------------------------------------------------
 # iptables 原语
 #-------------------------------------------------------------------------------
+_remove_legacy_dnat() {
+    # Remove only the legacy chain owned by this script and its PREROUTING jump.
+    while iptables -t nat -C PREROUTING -j WG_DNAT 2>/dev/null; do
+        iptables -t nat -D PREROUTING -j WG_DNAT || return 1
+    done
+    if iptables -t nat -L WG_DNAT >/dev/null 2>&1; then
+        iptables -t nat -F WG_DNAT || return 1
+        iptables -t nat -X WG_DNAT || return 1
+    fi
+}
 ensure_chains() {
-    iptables -t nat -N "$CHAIN_SNAT"    2>/dev/null || true
-    iptables -t nat -N "$CHAIN_DNAT"    2>/dev/null || true
-    iptables         -N "$CHAIN_FORWARD" 2>/dev/null || true
-
+    iptables -t nat -N "$CHAIN_SNAT" 2>/dev/null || true
+    iptables -N "$CHAIN_FORWARD" 2>/dev/null || true
     iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT" 2>/dev/null || \
         iptables -t nat -A POSTROUTING -j "$CHAIN_SNAT"
-    iptables -t nat -C PREROUTING  -j "$CHAIN_DNAT" 2>/dev/null || \
-        iptables -t nat -A PREROUTING  -j "$CHAIN_DNAT"
-    iptables         -C FORWARD    -j "$CHAIN_FORWARD" 2>/dev/null || \
-        iptables         -A FORWARD    -j "$CHAIN_FORWARD"
+    iptables -C FORWARD -j "$CHAIN_FORWARD" 2>/dev/null || \
+        iptables -A FORWARD -j "$CHAIN_FORWARD"
+    _remove_legacy_dnat
 }
-
 flush_wg_chains() {
-    iptables -t nat -F "$CHAIN_SNAT"    2>/dev/null || true
-    iptables -t nat -F "$CHAIN_DNAT"    2>/dev/null || true
-    iptables         -F "$CHAIN_FORWARD" 2>/dev/null || true
+    iptables -t nat -F "$CHAIN_SNAT" 2>/dev/null || true
+    iptables -F "$CHAIN_FORWARD" 2>/dev/null || true
 }
 
 _add_snat() {
@@ -322,38 +326,27 @@ _del_snat() {
     iptables -t nat -D "$CHAIN_SNAT" "${r[@]}" 2>/dev/null
 }
 
-_add_dnat() {
-    local pub="$1" dip="$2" wan="$3"
-    [ -n "$dip" ] && [ -n "$pub" ] && [ -n "$wan" ] || return 1
-    local r=(-i "$wan" -d "$pub" -j DNAT --to-destination "$dip")
-    iptables -t nat -C "$CHAIN_DNAT" "${r[@]}" 2>/dev/null && return 0
-    iptables -t nat -A "$CHAIN_DNAT" "${r[@]}" || return 1
-    debug "+ DNAT $pub => $dip via $wan"
-    return 0
-}
-
-_del_dnat() {
-    local pub="$1" dip="$2" wan="$3"
-    [ -n "$dip" ] && [ -n "$pub" ] && [ -n "$wan" ] || return 1
-    local r=(-i "$wan" -d "$pub" -j DNAT --to-destination "$dip")
-    iptables -t nat -C "$CHAIN_DNAT" "${r[@]}" 2>/dev/null || return 1
-    iptables -t nat -D "$CHAIN_DNAT" "${r[@]}" 2>/dev/null
-}
-
 _add_forward() {
     local wg="$1" wan="$2"
     [ -n "$wg" ] && [ -n "$wan" ] || return 1
-    iptables -C "$CHAIN_FORWARD" -i "$wg" -o "$wan" -j ACCEPT 2>/dev/null || \
-        iptables -A "$CHAIN_FORWARD" -i "$wg" -o "$wan" -j ACCEPT
-    iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j ACCEPT 2>/dev/null || \
-        iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j ACCEPT
+    iptables -C "$CHAIN_FORWARD" -m conntrack --ctstate INVALID -j DROP 2>/dev/null || \
+        iptables -A "$CHAIN_FORWARD" -m conntrack --ctstate INVALID -j DROP || return 1
+    iptables -C "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
+        --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+        iptables -A "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
+        --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT || return 1
+    iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+        --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+        iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+        --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
 }
-
 _del_forward() {
     local wg="$1" wan="$2"
     [ -n "$wg" ] && [ -n "$wan" ] || return 0
-    iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -j ACCEPT 2>/dev/null || true
-    iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j ACCEPT 2>/dev/null || true
+    iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
+        --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+    iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+        --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
 }
 
 # 添加接口的 INPUT 放行规则 (限制 WAN, 并兼容旧格式)
@@ -403,7 +396,7 @@ reconcile_impl() {
     local wan
     wan=$(get_wan_iface)
     if [ -z "$wan" ]; then
-        err "未找到默认 WAN 接口, 跳过 SNAT/DNAT 重建"
+        err "未找到默认 WAN 接口, 跳过 SNAT 重建"
         save_rules
         return 1
     fi
@@ -428,9 +421,7 @@ reconcile_impl() {
             [ -n "$dip" ] && [ -n "$pub" ] || continue
             _add_snat "$dip" "$pub" "$wan" || \
                 warn "SNAT 恢复失败: $dip => $pub"
-            _add_dnat "$pub" "$dip" "$wan" || \
-                warn "DNAT 恢复失败: $pub => $dip"
-            count=$((count + 1))
+                        count=$((count + 1))
         done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
     done
 
@@ -700,8 +691,7 @@ delete_interface_impl() {
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] || continue
             _del_snat "$dip" "$pub" "$wan"
-            _del_dnat "$pub" "$dip" "$wan"
-        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+                    done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         rm -f "$mf"
     fi
 
@@ -925,19 +915,16 @@ add_downstream_impl() {
     # 逐条应用 iptables, 任一失败即回滚已添加部分
     local applied=() idx
     for i in $(seq 0 $((count - 1))); do
-        if _add_snat "${avail[$i]}" "${pubs[$i]}" "$wan" && \
-           _add_dnat "${pubs[$i]}" "${avail[$i]}" "$wan"; then
+        if _add_snat "${avail[$i]}" "${pubs[$i]}" "$wan"; then
             applied+=("$i")
         else
             err "iptables 规则添加失败 (index=$i), 回滚"
             for idx in "${applied[@]}"; do
                 _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan" 2>/dev/null || true
-                _del_dnat "${pubs[$idx]}" "${avail[$idx]}" "$wan" 2>/dev/null || true
-            done
+                            done
             # 尝试清理当前这条的半成品
             _del_snat "${avail[$i]}" "${pubs[$i]}" "$wan" 2>/dev/null || true
-            _del_dnat "${pubs[$i]}" "${avail[$i]}" "$wan" 2>/dev/null || true
-            return 1
+                        return 1
         fi
     done
 
@@ -985,8 +972,7 @@ delete_downstream_impl() {
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] || continue
             _del_snat "$dip" "$pub" "$wan"
-            _del_dnat "$pub" "$dip" "$wan"
-        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+                    done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         atomic_write_str "$mf" "{}"
         ok "所有下游已删除"
     else
@@ -995,8 +981,7 @@ delete_downstream_impl() {
         [ -n "$pub" ] || { err "未找到: $target"; return 1; }
 
         _del_snat "$target" "$pub" "$wan"
-        _del_dnat "$pub" "$target" "$wan"
-        atomic_jq "$mf" --arg k "$target" 'del(.[$k])' || {
+                atomic_jq "$mf" --arg k "$target" 'del(.[$k])' || {
             err "更新映射失败"; return 1
         }
         ok "已删除: $target => $pub"
@@ -1056,13 +1041,9 @@ show_interface_status_impl() {
 
 show_firewall_status() {
     printf '\n%s===== 防火墙状态 =====%s\n' "$C_BLU" "$C_RST"
-    printf '自定义链: %s / %s / %s\n\n' \
-        "$CHAIN_SNAT" "$CHAIN_DNAT" "$CHAIN_FORWARD"
-
+    printf '自定义链: %s / %s\n\n' "$CHAIN_SNAT" "$CHAIN_FORWARD"
     printf 'SNAT:\n'
     iptables -t nat -S "$CHAIN_SNAT" 2>/dev/null | sed 's/^/  /' || true
-    printf '\nDNAT:\n'
-    iptables -t nat -S "$CHAIN_DNAT" 2>/dev/null | sed 's/^/  /' || true
     printf '\nFORWARD:\n'
     iptables -S "$CHAIN_FORWARD" 2>/dev/null | sed 's/^/  /' || true
 
@@ -1077,9 +1058,6 @@ health_check_impl() {
     iptables -t nat -L "$CHAIN_SNAT" >/dev/null 2>&1 || {
         warn "链 $CHAIN_SNAT 缺失"; issues=$((issues + 1))
     }
-    iptables -t nat -L "$CHAIN_DNAT" >/dev/null 2>&1 || {
-        warn "链 $CHAIN_DNAT 缺失"; issues=$((issues + 1))
-    }
     iptables -L "$CHAIN_FORWARD" >/dev/null 2>&1 || {
         warn "链 $CHAIN_FORWARD 缺失"; issues=$((issues + 1))
     }
@@ -1087,8 +1065,9 @@ health_check_impl() {
     iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT" 2>/dev/null || {
         warn "POSTROUTING 未挂载 $CHAIN_SNAT"; issues=$((issues + 1))
     }
-    iptables -t nat -C PREROUTING -j "$CHAIN_DNAT" 2>/dev/null || {
-        warn "PREROUTING 未挂载 $CHAIN_DNAT"; issues=$((issues + 1))
+    if iptables -t nat -L WG_DNAT >/dev/null 2>&1 || \
+       iptables -t nat -C PREROUTING -j WG_DNAT 2>/dev/null; then
+        warn "检测到旧版 WG_DNAT 入站规则残留"; issues=$((issues + 1))
     }
     iptables -C FORWARD -j "$CHAIN_FORWARD" 2>/dev/null || {
         warn "FORWARD 未挂载 $CHAIN_FORWARD"; issues=$((issues + 1))
@@ -1122,11 +1101,6 @@ health_check_impl() {
             iptables -t nat -C "$CHAIN_SNAT" -s "$dip" -o "$wan" \
                 -j SNAT --to-source "$pub" 2>/dev/null || {
                 warn "缺少 SNAT: $dip => $pub"
-                issues=$((issues + 1))
-            }
-            iptables -t nat -C "$CHAIN_DNAT" -i "$wan" -d "$pub" \
-                -j DNAT --to-destination "$dip" 2>/dev/null || {
-                warn "缺少 DNAT: $pub => $dip"
                 issues=$((issues + 1))
             }
         done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
@@ -1164,10 +1138,9 @@ diagnose_impl() {
         "$(lsmod | grep -q wireguard && echo 已加载 || echo 未加载)"
     printf 'WAN 接口: %s\n' "$(get_wan_iface)"
     printf '监听端口: %s\n' "$(iface_listen_port "$iface")"
-    printf '链计数: SNAT=%s DNAT=%s FWD=%s\n' \
-        "$(iptables -t nat -S "$CHAIN_SNAT"    2>/dev/null | grep -c '^-A' || true)" \
-        "$(iptables -t nat -S "$CHAIN_DNAT"    2>/dev/null | grep -c '^-A' || true)" \
-        "$(iptables -S        "$CHAIN_FORWARD" 2>/dev/null | grep -c '^-A' || true)"
+    printf '链计数: SNAT=%s FWD=%s\n' \
+        "$(iptables -t nat -S "$CHAIN_SNAT" 2>/dev/null | grep -c '^-A' || true)" \
+        "$(iptables -S "$CHAIN_FORWARD" 2>/dev/null | grep -c '^-A' || true)"
 }
 
 #-------------------------------------------------------------------------------
@@ -1371,8 +1344,7 @@ uninstall_all_impl() {
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] || continue
             _del_snat "$dip" "$pub" "$wan"
-            _del_dnat "$pub" "$dip" "$wan"
-        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
+                    done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
 
         _del_forward "$iface" "$wan"
 
@@ -1394,13 +1366,11 @@ uninstall_all_impl() {
     uninstall_persistence_service
 
     iptables -t nat -D POSTROUTING -j "$CHAIN_SNAT"    2>/dev/null || true
-    iptables -t nat -D PREROUTING  -j "$CHAIN_DNAT"    2>/dev/null || true
+    _remove_legacy_dnat || warn "清理旧 WG_DNAT 链失败"
     iptables         -D FORWARD    -j "$CHAIN_FORWARD" 2>/dev/null || true
 
     iptables -t nat -F "$CHAIN_SNAT"    2>/dev/null || true
     iptables -t nat -X "$CHAIN_SNAT"    2>/dev/null || true
-    iptables -t nat -F "$CHAIN_DNAT"    2>/dev/null || true
-    iptables -t nat -X "$CHAIN_DNAT"    2>/dev/null || true
     iptables         -F "$CHAIN_FORWARD" 2>/dev/null || true
     iptables         -X "$CHAIN_FORWARD" 2>/dev/null || true
 
@@ -1425,7 +1395,7 @@ main_menu() {
  1) 安装依赖与自愈服务
  2) 创建 WireGuard 接口
  3) 添加路由型客户端
- 4) 添加下游设备 (SNAT+DNAT)
+ 4) 添加下游设备 (独立公网 IP + SNAT)
  5) 删除下游设备
  6) 显示当前映射
  7) 显示接口状态
