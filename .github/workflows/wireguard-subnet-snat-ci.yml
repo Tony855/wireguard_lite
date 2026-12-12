@@ -1,5 +1,5 @@
 name: WireGuard Subnet SNAT CI
-# revision: 2 - rerun after syntax correction
+# revision: 3 - rerun after health-check loop correction
 
 on:
   push:
