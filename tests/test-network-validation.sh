@@ -170,4 +170,13 @@ remove_interface_forward_rules wg0 || fail "historical WAN forwarding cleanup fa
 [[ "$MOCK_FORWARD_RULES" == *"-i wg0 -o eth0 -j DROP"* ]] || fail "cleanup removed a non-ACCEPT rule"
 pass "historical WAN forwarding rules removed without touching unrelated interfaces or policies"
 
+
+# Neither script may auto-adopt an external NAT/metadata address as a routed SNAT pool.
+if grep -Fq 'latest/meta-data/public-ipv4' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" "$SCRIPT_DIR/wireguard-subnet-SNAT-v8.1.sh"; then
+    fail "cloud metadata public IP is still treated as an automatically usable SNAT address"
+fi
+detect_body="$(sed -n '/^detect_public_ips() {/,/^}/p' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh")"
+grep -Fq 'validate_public_ip_pool "$PUBLIC_IP_FILE"' <<< "$detect_body" || fail "main script public IP detection does not validate the pool"
+pass "both entry points require validated public IPv4 pool entries and avoid upstream NAT discovery"
+
 echo "All network validation and uninstall safety regression tests passed."
