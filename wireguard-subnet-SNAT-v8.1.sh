@@ -202,11 +202,11 @@ validate_subnet() {
     local ip="${cidr%/*}"
     local mask="${cidr#*/}"
     validate_ip "$ip" || return 1
-    [[ "$mask" =~ ^[0-9]+$ ]] && ((mask >= 0 && mask <= 32)) || {
+    [[ "$mask" =~ ^[0-9]+$ ]] && ((10#$mask <= 32)) || {
         err "掩码无效: $mask"; return 1
     }
-    # 拒绝 0.0.0.0/0 (会吞掉全部路由)
-    [ "$ip" = "0.0.0.0" ] && [ "$mask" = "0" ] && {
+    # 拒绝数值等于 0 的默认路由 (会吞掉全部路由)
+    [ "$ip" = "0.0.0.0" ] && ((10#$mask == 0)) && {
         err "不允许 0.0.0.0/0"; return 1
     }
     return 0
@@ -243,8 +243,8 @@ list_config_cidrs() {
     local root="${1:-$CONFIG_DIR}" conf iface section
     for conf in "$root"/*.conf; do
         [ -f "$conf" ] || continue; iface=$(basename "$conf" .conf)
-        awk '/^\\[Interface\\]/{s=1;next} /^\\[/{s=0} s && /^[[:space:]]*Address[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'I|%s|%s\n' "$iface" "$section";; esac; done
-        awk '/^\\[Peer\\]/{p=1;next} /^\\[/{p=0} p && /^[[:space:]]*AllowedIPs[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'P|%s|%s\n' "$iface" "$section";; esac; done
+        awk '/^\[Interface\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*Address[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'I|%s|%s\n' "$iface" "$section";; esac; done
+        awk '/^\[Peer\]/{p=1;next} /^\[/{p=0} p && /^[[:space:]]*AllowedIPs[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'P|%s|%s\n' "$iface" "$section";; esac; done
     done
 }
 assert_cidr_unclaimed() {
