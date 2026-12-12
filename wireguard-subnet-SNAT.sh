@@ -358,7 +358,7 @@ allocate_public_ips() {
         echo "错误: 公网IP分配结果数量不正确" >&2
         return 1
     }
-    printf "%s\\n" "${ips[@]}" >> "$USED_IP_FILE" || return 1
+    printf "%s\n" "${ips[@]}" >> "$USED_IP_FILE" || return 1
     printf "%s " "${ips[@]}"
 }
 
@@ -396,7 +396,6 @@ rollback_downstream_allocation() {
         }
     done
     return 0
-}
 }
 
 # ========================
