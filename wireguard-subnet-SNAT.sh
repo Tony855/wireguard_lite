@@ -867,10 +867,10 @@ uninstall_wireguard_locked() {
     # Remove only this tool's exact cron entry; preserve every unrelated entry.
     cron_tmp=$(mktemp) || return 1
     if crontab -l > "$cron_tmp" 2>/dev/null; then
-        if ! grep -Fv '/usr/local/bin/restore-wg-snat.sh' "$cron_tmp" > "${cron_tmp}.next"; then
+        awk 'index($0, "/usr/local/bin/restore-wg-snat.sh") == 0' "$cron_tmp" > "${cron_tmp}.next" || {
             rm -f "$cron_tmp" "${cron_tmp}.next"
             return 1
-        fi
+        }
         crontab "${cron_tmp}.next" || {
             rm -f "$cron_tmp" "${cron_tmp}.next"
             echo "错误: 无法更新 crontab，保留恢复服务文件" >&2
