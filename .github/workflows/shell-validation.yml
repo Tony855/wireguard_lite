@@ -4,12 +4,16 @@ on:
   pull_request:
     paths:
       - '**.sh'
+      - 'lib/**'
+      - 'tests/**'
       - '.github/workflows/shell-validation.yml'
   push:
     branches:
       - main
     paths:
       - '**.sh'
+      - 'lib/**'
+      - 'tests/**'
       - '.github/workflows/shell-validation.yml'
 
 permissions:
@@ -22,13 +26,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install ShellCheck
+      - name: Install validation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck
+          sudo apt-get install -y shellcheck jq
 
       - name: Bash syntax validation
-        run: bash -n wireguard-subnet-SNAT.sh
+        run: |
+          bash -n wireguard-subnet-SNAT.sh
+          bash -n lib/network-validation.sh
+          bash -n tests/test-network-validation.sh
 
       - name: ShellCheck critical diagnostics
-        run: shellcheck --severity=error wireguard-subnet-SNAT.sh
+        run: |
+          shellcheck --severity=error wireguard-subnet-SNAT.sh lib/network-validation.sh tests/test-network-validation.sh
+
+      - name: Network validation regression tests
+        run: bash tests/test-network-validation.sh
