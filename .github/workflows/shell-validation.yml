@@ -35,6 +35,7 @@ jobs:
       - name: Bash syntax validation
         run: |
           bash -n wireguard-subnet-SNAT.sh
+          bash -n wireguard-subnet-SNAT-v8.1.sh
           bash -n lib/network-validation.sh
           bash -n tests/test-network-validation.sh
 
@@ -44,3 +45,6 @@ jobs:
 
       - name: Network validation regression tests
         run: bash tests/test-network-validation.sh
+
+      - name: v8.1 SNAT and no-DNAT policy checks
+        run: bash tests/check-wireguard-subnet-v8.1.sh wireguard-subnet-SNAT-v8.1.sh
