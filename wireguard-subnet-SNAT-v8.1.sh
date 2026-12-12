@@ -293,6 +293,7 @@ check_dependencies() {
 remove_legacy_dnat() {
     local legacy_chain="WG_DNAT"
     while iptables -t nat -C PREROUTING -j "$legacy_chain" 2>/dev/null; do
+        iptables -t nat -D PREROUTING -j "$legacy_chain" || return 1
     done
     if iptables -t nat -L "$legacy_chain" >/dev/null 2>&1; then
         iptables -t nat -F "$legacy_chain" || return 1
