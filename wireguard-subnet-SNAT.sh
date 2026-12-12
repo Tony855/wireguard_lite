@@ -844,7 +844,8 @@ WARNING
 
     local conf iface route_mapping dip pub cron_tmp wan_iface sysctl_tmp
     local -a interfaces=()
-    local -a packages=(wireguard wireguard-tools wireguard-dkms wireguard-kmod wireguard-go iptables-persistent netfilter-persistent)
+    local -a package_candidates=(wireguard wireguard-tools wireguard-dkms wireguard-kmod wireguard-go iptables-persistent netfilter-persistent)
+    local -a installed_packages=()
 
     # Discover every configured or currently active WireGuard interface.
     for conf in "$CONFIG_DIR"/*.conf; do
@@ -865,10 +866,19 @@ WARNING
 
     # Stop and disable all wg-quick instances before deleting their configuration.
     for iface in "${interfaces[@]}"; do
-        systemctl disable --now "wg-quick@$iface" >/dev/null 2>&1 || {
-            echo "错误: 无法停止/禁用 WireGuard 接口 $iface，停止卸载。" >&2
-            return 1
-        }
+        if ! systemctl disable --now "wg-quick@$iface" >/dev/null 2>&1; then
+            if command -v wg-quick >/dev/null 2>&1; then
+                wg-quick down "$iface" >/dev/null 2>&1 || ip link delete "$iface" >/dev/null 2>&1 || {
+                    echo "错误: 无法停止 WireGuard 接口 $iface，停止卸载。" >&2
+                    return 1
+                }
+            else
+                ip link delete "$iface" >/dev/null 2>&1 || {
+                    echo "错误: 无法停止 WireGuard 接口 $iface，停止卸载。" >&2
+                    return 1
+                }
+            fi
+        fi
     done
 
     wan_iface=$(get_default_wan_interface)
@@ -940,10 +950,17 @@ WARNING
 
     if command -v apt-get >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
-        apt-get purge -y "${packages[@]}" || {
+        for pkg in "${package_candidates[@]}"; do
+            if dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null | grep -qx installed; then
+                installed_packages+=("$pkg")
+            fi
+        done
+        if (( ${#installed_packages[@]} > 0 )); then
+        apt-get purge -y "${installed_packages[@]}" || {
             echo "错误: 软件包清理失败；请检查 apt 输出。" >&2
             return 1
         }
+        fi
         apt-get autoremove -y --purge || {
             echo "错误: 孤立依赖清理失败。" >&2
             return 1
