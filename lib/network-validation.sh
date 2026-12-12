@@ -113,3 +113,69 @@ allocate_downstream_ips() {
         return 1
     fi
 }
+
+# Match only an exact per-device SNAT rule. Token parsing avoids substring IP matches.
+snat_rule_matches() {
+    local line="$1" dip="$2" pub="$3"
+    local -a fields
+    local source="" target="" has_snat=false i
+    read -r -a fields <<< "$line"
+    [[ "${fields[0]:-}" == "-A" && "${fields[1]:-}" == "POSTROUTING" ]] || return 1
+    for ((i=2; i<${#fields[@]}; i++)); do
+        case "${fields[$i]}" in
+            -s) (( i+1 < ${#fields[@]} )) && source="${fields[$((i+1))]}" ;;
+            -s=*) source="${fields[$i]#-s=}" ;;
+            -j) (( i+1 < ${#fields[@]} )) && [[ "${fields[$((i+1))]}" == "SNAT" ]] && has_snat=true ;;
+            --to-source) (( i+1 < ${#fields[@]} )) && target="${fields[$((i+1))]}" ;;
+            --to-source=*) target="${fields[$i]#--to-source=}" ;;
+        esac
+    done
+    [[ ( "$source" == "$dip" || "$source" == "$dip/32" ) && "$target" == "$pub" && "$has_snat" == true ]]
+}
+
+remove_managed_device_snat() {
+    local dip="$1" pub="$2" rules line
+    local -a fields
+    ipv4_to_int "$dip" && ipv4_to_int "$pub" || return 1
+    rules=$(iptables-save -t nat) || return 1
+    while IFS= read -r line; do
+        snat_rule_matches "$line" "$dip" "$pub" || continue
+        read -r -a fields <<< "$line"
+        iptables -t nat -D POSTROUTING "${fields[@]:2}" || return 1
+    done <<< "$rules"
+    rules=$(iptables-save -t nat) || return 1
+    while IFS= read -r line; do
+        if snat_rule_matches "$line" "$dip" "$pub"; then
+            echo "SNAT rule still exists for $dip -> $pub" >&2
+            return 1
+        fi
+    done <<< "$rules"
+    return 0
+}
+
+# Only globally routable unicast IPv4 addresses may enter the SNAT pool.
+validate_public_ip_pool() {
+    local file="$1" ip value
+    local -A seen=()
+    [[ -f "$file" ]] || { echo "公网IP池文件不存在: $file" >&2; return 1; }
+    while IFS= read -r ip || [[ -n "$ip" ]]; do
+        [[ -n "$ip" ]] || continue
+        ipv4_to_int "$ip" || { echo "公网IP池包含无效IPv4: $ip" >&2; return 1; }
+        value=$IPV4_INT
+        # Exclude unspecified, private, loopback, link-local, CGNAT, multicast and reserved ranges.
+        if (( (value >> 24) == 0 || (value >> 24) == 10 ||
+              (value >> 24) == 127 || (value >> 24) >= 224 ||
+              (value >> 20) == 0xAC1 ||
+              (value >> 16) == 0xC0A8 ||
+              (value >> 16) == 0xA9FE ||
+              (value >> 22) == 0x191 ||
+              (value >> 24) == 100 && ((value >> 18) & 0x3F) == 0x10 ||
+              value == 0xFFFFFFFF )); then
+            echo "公网IP池包含非公网/保留IPv4: $ip" >&2
+            return 1
+        fi
+        [[ -z "${seen[$ip]+x}" ]] || { echo "公网IP池存在重复地址: $ip" >&2; return 1; }
+        seen["$ip"]=1
+    done < "$file"
+    (( ${#seen[@]} > 0 )) || { echo "公网IP池为空" >&2; return 1; }
+}
