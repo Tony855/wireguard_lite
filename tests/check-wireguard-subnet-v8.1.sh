@@ -107,6 +107,7 @@ POOL_HARNESS="$(
         sed -n '/^is_public_ipv4() {/,/^}/p' "$SCRIPT"
         sed -n '/^validate_public_ip_pool() {/,/^}/p' "$SCRIPT"
         sed -n '/^validate_reserved_public_ip() {/,/^}/p' "$SCRIPT"
+        sed -n '/^validate_dns_servers() {/,/^}/p' "$SCRIPT"
     }
 )"
 err() { printf 'POOL ERROR: %s\n' "$*" >&2; }
@@ -158,6 +159,14 @@ fi
 if [ "$(grep -Fc 'validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1' "$SCRIPT")" -lt 2 ]; then
     fail "pool validation is not enforced during init and downstream allocation"
 fi
+
+validate_dns_servers "9.9.9.9, 1.1.1.1" || fail "valid custom DNS resolver list rejected"
+[[ "$DNS_SERVERS_NORMALIZED" == "9.9.9.9, 1.1.1.1" ]] || fail "v8.1 DNS resolver normalization failed"
+if validate_dns_servers "9.9.9.9,invalid" >/dev/null 2>&1; then fail "v8.1 accepted invalid DNS resolver"; fi
+grep -Fq 'DNS = ${dns_servers}' "$SCRIPT" || fail "v8.1 generated profile does not use selected DNS upstreams"
+grep -Fq 'AllowedIPs = 0.0.0.0/0' "$SCRIPT" || fail "v8.1 generated profile is not full tunnel"
+pass "v8.1 custom DNS resolver is embedded in a full-tunnel client profile"
+
 pass "public IPv4 pool rejects malformed, duplicate, private, special-use and documentation addresses"
 
 echo "v8.1 per-device SNAT / conntrack / no-inbound-DNAT checks passed"
