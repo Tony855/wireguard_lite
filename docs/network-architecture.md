@@ -58,3 +58,18 @@ removes only the legacy script-owned `WG_DNAT` chain and its direct
 
 Its dedicated CI guard runs `bash -n` and asserts that no DNAT creation helper,
 DNAT chain, or new PREROUTING/DNAT rule remains.
+
+## Public IPv4 pool safety
+
+The v8.1 entry point validates every pool entry before initialization and before
+downstream allocation. It rejects malformed, duplicate, private, CGNAT,
+documentation, benchmarking, multicast, and reserved addresses.
+
+Automatic discovery includes only globally routable IPv4 addresses assigned
+directly to local interfaces. It does not treat an external IP-lookup result or
+cloud metadata value as a usable SNAT pool address: those values may be
+upstream NAT identities that are not routed back to this host. Additional
+provider-routed public IPv4 addresses must be entered into the pool explicitly.
+Confirm with the hosting provider that each address has a valid route to this
+server and that the server's WAN egress can source it. Pool validation cannot
+prove provider-side routing or return-path reachability.
