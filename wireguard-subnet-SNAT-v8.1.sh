@@ -234,7 +234,7 @@ is_private_ip() {
     [ "$a" -eq 192 ] && [ "$b" -eq 168 ] && return 0
     [ "$a" -eq 198 ] && [ "$b" -ge 18 ] && [ "$b" -le 19 ] && return 0   # benchmark
     [ "$a" -ge 224 ] && return 0                      # multicast + reserved
-    return 1
+return 1
 }
 
 #-------------------------------------------------------------------------------
@@ -276,7 +276,7 @@ check_dependencies() {
     done
     if [ ${#miss[@]} -gt 0 ]; then
         warn "缺少依赖: ${miss[*]} (请先执行菜单 1)"
-        return 1
+return 1
     fi
     return 0
 }
@@ -372,7 +372,7 @@ save_rules() {
     mkdir -p "$(dirname "$IPTABLES_RULES")"
     if ! iptables-save > "$IPTABLES_RULES" 2>/dev/null; then
         warn "iptables-save 写入 $IPTABLES_RULES 失败"
-        return 1
+return 1
     fi
     if command -v netfilter-persistent >/dev/null 2>&1; then
         netfilter-persistent save >/dev/null 2>&1 || \
@@ -398,7 +398,7 @@ reconcile_impl() {
     if [ -z "$wan" ]; then
         err "未找到默认 WAN 接口, 跳过 SNAT 重建"
         save_rules
-        return 1
+return 1
     fi
 
     local mf iface count=0
@@ -504,7 +504,7 @@ detect_public_ips() {
 
     [ -s "$PUBLIC_IP_FILE" ] || {
         err "未检测到公网 IP, 请手动写入 $PUBLIC_IP_FILE"
-        return 1
+return 1
     }
 
     [ -f "$RESERVED_IP_FILE" ] || \
@@ -537,7 +537,7 @@ select_interface() {
     mapfile -t arr < <(list_wg_interfaces)
     if [ ${#arr[@]} -eq 0 ]; then
         warn "没有可用的 WireGuard 接口"
-        return 1
+return 1
     fi
 
     local i
@@ -578,7 +578,7 @@ start_interface_impl() {
         systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
         return 0
     }
-    return 1
+return 1
 }
 
 # 分配未占用的监听端口
@@ -596,7 +596,7 @@ _alloc_listen_port() {
         fi
         tries=$((tries + 1))
     done
-    return 1
+return 1
 }
 
 create_interface_impl() {
@@ -660,7 +660,7 @@ restart_interface_impl() {
     # 先校验语法, 再停止服务 (避免停在坏配置上)
     if ! wg-quick strip "$iface" >/dev/null 2>&1; then
         err "配置语法错误, 拒绝重启以免中断服务"
-        return 1
+return 1
     fi
 
     info "重启接口 $iface..."
@@ -794,7 +794,7 @@ EOF
         wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null || \
             warn "回滚后 syncconf 仍失败, 建议重启接口"
         err "客户端添加失败"
-        return 1
+return 1
     fi
     rm -f "$bak_conf"
 
@@ -858,7 +858,7 @@ add_downstream_impl() {
     )
     if [ ${#subnets[@]} -eq 0 ]; then
         err "接口 $iface 上没有任何客户端子网, 请先执行菜单 3 添加客户端"
-        return 1
+return 1
     fi
 
     info "接口 $iface 上已有的子网:"
@@ -909,7 +909,7 @@ add_downstream_impl() {
     mapfile -t pubs < <(_list_available_public_ips | shuf -n "$count")
     if [ ${#pubs[@]} -ne "$count" ]; then
         err "公网 IP 不足 (需要 $count, 可用 ${#pubs[@]})"
-        return 1
+return 1
     fi
 
     # 逐条应用 iptables, 任一失败即回滚已添加部分
@@ -921,10 +921,10 @@ add_downstream_impl() {
             err "iptables 规则添加失败 (index=$i), 回滚"
             for idx in "${applied[@]}"; do
                 _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan" 2>/dev/null || true
-                            done
+        done
             # 尝试清理当前这条的半成品
             _del_snat "${avail[$i]}" "${pubs[$i]}" "$wan" 2>/dev/null || true
-                        return 1
+return 1
         fi
     done
 
@@ -938,9 +938,8 @@ add_downstream_impl() {
         err "写入映射失败, 撤销 iptables 规则"
         for idx in "${applied[@]}"; do
             _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan"
-            _del_dnat "${pubs[$idx]}" "${avail[$idx]}" "$wan"
         done
-        return 1
+return 1
     fi
 
     _add_forward "$iface" "$wan"
@@ -981,7 +980,7 @@ delete_downstream_impl() {
         [ -n "$pub" ] || { err "未找到: $target"; return 1; }
 
         _del_snat "$target" "$pub" "$wan"
-                atomic_jq "$mf" --arg k "$target" 'del(.[$k])' || {
+        atomic_jq "$mf" --arg k "$target" 'del(.[$k])' || {
             err "更新映射失败"; return 1
         }
         ok "已删除: $target => $pub"
@@ -1085,6 +1084,17 @@ health_check_impl() {
             continue
         }
 
+        iptables -C "$CHAIN_FORWARD" -i "$iface" -o "$wan" -m conntrack \
+            --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || {
+            warn "缺少 Conntrack 出站规则: $iface -> $wan"
+            issues=$((issues + 1))
+        }
+        iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$iface" -m conntrack \
+            --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || {
+            warn "缺少 Conntrack 回程规则: $wan -> $iface"
+            issues=$((issues + 1))
+        }
+
         # INPUT 端口检查
         local port
         port=$(iface_listen_port "$iface")
@@ -1115,7 +1125,7 @@ health_check_impl() {
         return 0
     fi
     warn "发现 $issues 个问题, 建议执行菜单 10 (reconcile)"
-    return 1
+return 1
 }
 
 diagnose_impl() {
@@ -1192,7 +1202,7 @@ install_dependencies() {
             ;;
         *)
             err "不支持的系统: $OS"
-            return 1
+return 1
             ;;
     esac
 
@@ -1259,7 +1269,7 @@ install_self() {
 
     install -m 755 "$self" "$SELF_INSTALL_PATH" || {
         warn "安装到 $SELF_INSTALL_PATH 失败"
-        return 1
+return 1
     }
     ok "已部署到 $SELF_INSTALL_PATH"
 }
@@ -1273,7 +1283,7 @@ install_persistence_service() {
     if [ ! -x "$SELF_INSTALL_PATH" ]; then
         install_self || {
             err "自安装失败, 无法安装自愈服务"
-            return 1
+return 1
         }
     fi
 
