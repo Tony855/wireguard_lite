@@ -603,8 +603,9 @@ delete_downstream() {
     
     # 选择接口
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
@@ -677,8 +678,9 @@ show_mappings() {
 
 restart_interface() {
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
@@ -691,8 +693,9 @@ restart_interface() {
 
 delete_interface() {
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
