@@ -27,6 +27,15 @@ if validate_subnet "192.168.1.0/33" 2>/dev/null; then fail "invalid prefix accep
 if validate_subnet "192.168.300.0/24" 2>/dev/null; then fail "invalid octet accepted"; fi
 pass "invalid CIDRs rejected"
 
+# DNS resolver lists are configurable and validated; routing remains full-tunnel.
+validate_dns_servers "8.8.8.8, 1.1.1.1" || fail "valid DNS resolver list rejected"
+[[ "$DNS_SERVERS_NORMALIZED" == "8.8.8.8, 1.1.1.1" ]] || fail "DNS resolver normalization failed"
+if validate_dns_servers "8.8.8.8,not-an-ip" >/dev/null 2>&1; then fail "invalid DNS resolver accepted"; fi
+if validate_dns_servers "0.0.0.0" >/dev/null 2>&1; then fail "unspecified DNS resolver accepted"; fi
+if validate_dns_servers "8.8.8.8,1.1.1.1,9.9.9.9,4.2.2.2,4.2.2.1" >/dev/null 2>&1; then fail "more than four DNS resolvers accepted"; fi
+pass "custom DNS resolver list validation and normalization"
+
+
 validate_subnet "192.168.50.128/25" || fail "valid overlapping CIDR rejected by parser"
 if subnet_conflicts_with_existing >/dev/null 2>&1; then fail "overlapping peer subnet accepted"; fi
 pass "overlapping peer and tunnel ranges rejected"
