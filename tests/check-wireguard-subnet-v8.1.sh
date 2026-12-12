@@ -4,6 +4,8 @@ set -euo pipefail
 SCRIPT="${1:-wireguard-subnet-SNAT-v8.1.sh}"
 [ -f "$SCRIPT" ] || { echo "missing script: $SCRIPT" >&2; exit 1; }
 
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
 bash -n "$SCRIPT"
 
 if grep -Eq '_add_dnat|_del_dnat|CHAIN_DNAT|DNAT --to-destination' "$SCRIPT"; then
@@ -33,6 +35,7 @@ HARNESS="$(
         sed -n '/^_del_forward() {/,/^}/p' "$SCRIPT"
     }
 )"
+debug() { :; }
 eval "$HARNESS"
 
 declare -a MOCK_RULES=()
