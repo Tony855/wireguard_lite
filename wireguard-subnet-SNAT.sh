@@ -368,7 +368,7 @@ rollback_downstream_allocation() {
         remove_device_snat "$dip" "$pub"
     done
     for pub in "${public_ips[@]}"; do
-        sed -i "\\|^$pub$|d" "$USED_IP_FILE"
+        awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "${USED_IP_FILE}.tmp" && mv "${USED_IP_FILE}.tmp" "$USED_IP_FILE"
     done
     iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
     netfilter-persistent save >/dev/null 2>&1 || true
