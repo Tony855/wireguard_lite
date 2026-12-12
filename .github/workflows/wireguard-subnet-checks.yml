@@ -1,0 +1,25 @@
+name: WireGuard subnet script checks
+
+on:
+  push:
+    paths:
+      - "wireguard-subnet-SNAT-v8.1.sh"
+      - "tests/**"
+      - ".github/workflows/wireguard-subnet-checks.yml"
+  pull_request:
+    paths:
+      - "wireguard-subnet-SNAT-v8.1.sh"
+      - "tests/**"
+      - ".github/workflows/wireguard-subnet-checks.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  shell-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Bash syntax and routing policy checks
+        run: bash tests/check-wireguard-subnet.sh wireguard-subnet-SNAT-v8.1.sh
