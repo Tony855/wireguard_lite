@@ -88,8 +88,8 @@ remove_device_snat() {
     local dip="$1" pub="$2" line
     local -a fields rule_args
     local source target has_snat i rules
-    [[ "$dip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
-    [[ "$pub" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    ipv4_to_int "$dip" || return 1
+    ipv4_to_int "$pub" || return 1
     rules=$(iptables-save -t nat) || {
         echo "错误: 无法读取 NAT 规则，保留公网IP占用记录" >&2
         return 1
@@ -821,6 +821,11 @@ delete_interface_locked() {
     [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     local route_mapping dip pub tmp_mapping used_tmp
     local -a released=()
+    # Stop forwarding before removing its NAT state; if stop fails, leave all state intact.
+    systemctl stop "wg-quick@$iface" || {
+        echo "错误: 接口停止失败，保留接口配置与映射" >&2
+        return 1
+    }
     route_mapping=$(get_route_mapping "$iface")
     if [ -f "$route_mapping" ]; then
         jq -e 'type == "object"' "$route_mapping" >/dev/null || { echo "错误: 映射文件格式无效，拒绝删除接口" >&2; return 1; }
@@ -840,7 +845,6 @@ delete_interface_locked() {
             mv "$used_tmp" "$USED_IP_FILE" || return 1
         done
     fi
-    systemctl stop "wg-quick@$iface" || { echo "错误: 接口停止失败，保留接口配置" >&2; return 1; }
     rm -f "$CONFIG_DIR/$iface.conf" || return 1
     rm -f "$route_mapping" || return 1
     rm -rf "$CLIENT_DIR/$iface" || return 1
