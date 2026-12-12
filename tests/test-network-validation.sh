@@ -35,6 +35,10 @@ if validate_dns_servers "0.0.0.0" >/dev/null 2>&1; then fail "unspecified DNS re
 if validate_dns_servers "8.8.8.8,1.1.1.1,9.9.9.9,4.2.2.2,4.2.2.1" >/dev/null 2>&1; then fail "more than four DNS resolvers accepted"; fi
 pass "custom DNS resolver list validation and normalization"
 
+grep -Fq 'DNS = $dns_servers' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "main generated profile does not use selected DNS upstreams"
+grep -Fq 'AllowedIPs = 0.0.0.0/0' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "main generated profile is not full tunnel"
+
+
 
 validate_subnet "192.168.50.128/25" || fail "valid overlapping CIDR rejected by parser"
 if subnet_conflicts_with_existing >/dev/null 2>&1; then fail "overlapping peer subnet accepted"; fi
