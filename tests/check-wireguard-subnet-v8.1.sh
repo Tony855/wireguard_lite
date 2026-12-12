@@ -99,4 +99,36 @@ _del_forward wg0 eth0
 [ "${#MOCK_RULES[@]}" -eq 1 ] || fail "interface forwarding cleanup removed global INVALID guard or left interface rules"
 pass "Conntrack blocks unsolicited inbound sessions and cleans interface-specific rules"
 
+
+# Public IPv4 pool validation: global-unicast only, unique, canonical dotted decimal.
+POOL_HARNESS="$(
+    {
+        sed -n '/^validate_ip() {/,/^}/p' "$SCRIPT"
+        sed -n '/^is_public_ipv4() {/,/^}/p' "$SCRIPT"
+        sed -n '/^validate_public_ip_pool() {/,/^}/p' "$SCRIPT"
+    }
+)"
+err() { :; }
+eval "$POOL_HARNESS"
+POOL_FILE=$(mktemp)
+trap 'rm -f "$POOL_FILE"' EXIT
+printf '8.8.8.8\\n1.1.1.1\\n' > "$POOL_FILE"
+validate_public_ip_pool "$POOL_FILE" || fail "valid global-unicast pool rejected"
+for bad_ip in 0.1.2.3 10.0.0.1 100.64.0.1 127.0.0.1 169.254.1.1 172.16.0.1 192.0.2.1 192.168.1.1 198.18.0.1 198.51.100.1 203.0.113.1 224.0.0.1 240.0.0.1 255.255.255.255 300.1.1.1 1.2.3.4.5; do
+    printf '%s\\n' "$bad_ip" > "$POOL_FILE"
+    if validate_public_ip_pool "$POOL_FILE" >/dev/null 2>&1; then
+        fail "non-public or malformed pool address accepted: $bad_ip"
+    fi
+done
+printf '8.8.8.8\\n8.8.8.8\\n' > "$POOL_FILE"
+if validate_public_ip_pool "$POOL_FILE" >/dev/null 2>&1; then
+    fail "duplicate public IPv4 accepted"
+fi
+: > "$POOL_FILE"
+if validate_public_ip_pool "$POOL_FILE" >/dev/null 2>&1; then
+    fail "empty public IPv4 pool accepted"
+fi
+grep -Fq 'validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1' "$SCRIPT" || fail "initialization does not validate the pool"
+pass "public IPv4 pool rejects malformed, duplicate, private, special-use and documentation addresses"
+
 echo "v8.1 per-device SNAT / conntrack / no-inbound-DNAT checks passed"
