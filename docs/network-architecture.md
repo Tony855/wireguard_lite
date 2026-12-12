@@ -73,3 +73,13 @@ provider-routed public IPv4 addresses must be entered into the pool explicitly.
 Confirm with the hosting provider that each address has a valid route to this
 server and that the server's WAN egress can source it. Pool validation cannot
 prove provider-side routing or return-path reachability.
+
+## Configurable client DNS upstreams
+
+When generating a route client, both entry points prompt for one to four IPv4
+DNS resolver addresses. The default is `8.8.8.8, 1.1.1.1`; operators may enter
+their own reachable resolver addresses, including a private resolver reachable
+through the tunnel. The generated client profile writes these addresses to its
+`DNS` field. Its `AllowedIPs = 0.0.0.0/0` full-tunnel route carries ordinary
+traffic and DNS UDP/TCP traffic alike through WireGuard. No DNS interception,
+redirect, proxy, or special DNS NAT rule is added.
