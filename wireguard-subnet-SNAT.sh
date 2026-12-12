@@ -25,6 +25,47 @@ init_resources() {
     done
 }
 
+
+# ========================
+# 标准路由 / SNAT / Conntrack
+# ========================
+get_default_wan_interface() {
+    ip -4 route show default 2>/dev/null |
+        awk '{for (i=1; i<=NF; i++) if ($i == "dev") {print $(i+1); exit}}'
+}
+
+ensure_forwarding_rules() {
+    local iface="$1"
+    local wan
+    wan=$(get_default_wan_interface)
+    [ -n "$wan" ] || {
+        echo "错误: 未检测到 IPv4 默认出口路由" >&2
+        log "未检测到IPv4默认出口路由"
+        return 1
+    }
+
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null || return 1
+
+    iptables -C FORWARD -i "$iface" -o "$wan" -j ACCEPT 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$iface" -o "$wan" -j ACCEPT || return 1
+
+    iptables -C FORWARD -i "$wan" -o "$iface" \
+        -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$wan" -o "$iface" \
+            -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
+
+    printf '%s\n' "$wan"
+}
+
+ensure_device_snat() {
+    local iface="$1" dip="$2" pub="$3" wan="$4"
+    [ -n "$wan" ] || return 1
+    iptables -t nat -C POSTROUTING -s "$dip" -o "$wan" \
+        -j SNAT --to-source "$pub" 2>/dev/null ||
+        iptables -t nat -I POSTROUTING 1 -s "$dip" -o "$wan" \
+            -j SNAT --to-source "$pub"
+}
+
 # ========================
 # 公网IP自动检测
 # ========================
@@ -93,7 +134,7 @@ list_interfaces() {
 select_interface() {
     local interfaces=($(list_interfaces))
     if [ ${#interfaces[@]} -eq 0 ]; then
-        echo "没有可用的WireGuard接口，请先创建一个。"
+        echo "没有可用的WireGuard接口，请先创建一个。" >&2
         return 1
     fi
 
@@ -367,8 +408,9 @@ add_client() {
     
     # 选择接口
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
@@ -497,6 +539,9 @@ add_downstream() {
         return 1
     }
 
+    local wan_iface
+    wan_iface=$(ensure_forwarding_rules "$iface") || return 1
+
     public_ips=($(allocate_public_ips "$ip_count")) || {
         echo "$public_ips"
         return 1
@@ -509,19 +554,18 @@ add_downstream() {
         downstream_ip="${base_ip}$((i+1))"  # 从.2开始分配
         public_ip="${public_ips[$((i-1))]}"
 
-        # 删除可能存在的旧规则
+        # 清理旧版未绑定出口接口的规则，再确保新规则幂等存在
         iptables -t nat -D POSTROUTING -s "$downstream_ip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-        
-        # 修复：使用-I插入到链的顶部
-        iptables -t nat -I POSTROUTING 1 -s "$downstream_ip" -j SNAT --to-source "$public_ip"
-        
-        # 添加永久规则
-        iptables-save > /etc/iptables/rules.v4
+        ensure_device_snat "$iface" "$downstream_ip" "$public_ip" "$wan_iface" || {
+            echo "错误: SNAT规则添加失败: $downstream_ip"
+            return 1
+        }
         
         mappings+=("$downstream_ip:$public_ip")
     done
 
     # 保存规则
+    iptables-save > /etc/iptables/rules.v4
     netfilter-persistent save >/dev/null
 
     # 更新映射文件
