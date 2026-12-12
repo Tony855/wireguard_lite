@@ -102,15 +102,15 @@ printf '8.8.8.8\n8.8.8.8\n' > "$TMP_DIR/public-ips.txt"
 if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "duplicate public IPv4 accepted"; fi
 pass "public IPv4 pool validation rejects private, CGNAT, documentation, invalid and duplicate addresses"
 
-# Static regression guards: uninstall must never delete shared configuration,
-# purge shared packages, or overwrite/remove the global iptables persistence file.
+# Static regression guards: full system-level WireGuard uninstall is intentional.
 uninstall_body="$(sed -n '/^uninstall_wireguard_locked() {/,/^}/p' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh")"
 [[ -n "$uninstall_body" ]] || fail "uninstall function not found"
-for forbidden in 'rm -rf "$CONFIG_DIR"' 'rm -f /etc/iptables/rules.v4' 'apt-get purge' 'systemctl stop "wg-quick@'; do
-    if grep -Fq "$forbidden" <<< "$uninstall_body"; then fail "unsafe uninstall operation remains: $forbidden"; fi
+for required in '[[ "$confirm" == "YES" ]]' 'systemctl disable --now "wg-quick@$iface"' 'rm -rf "$CONFIG_DIR"' 'rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6' 'apt-get purge -y' 'apt-get autoremove -y --purge' 'remove_device_snat "$dip" "$pub"'; do
+    grep -Fq "$required" <<< "$uninstall_body" || fail "full uninstall operation missing: $required"
 done
-grep -Fq 'remove_device_snat "$dip" "$pub"' <<< "$uninstall_body" || fail "uninstall does not use exact managed SNAT cleanup"
-grep -Fq 'netfilter-persistent save' <<< "$uninstall_body" || fail "uninstall does not persist firewall cleanup"
-pass "uninstall preserves shared WireGuard resources and global firewall persistence"
+for forbidden in 'iptables -F' 'iptables -t nat -F' 'ip6tables -F'; do
+    if grep -Fq "$forbidden" <<< "$uninstall_body"; then fail "uninstall flushes unrelated firewall rules: $forbidden"; fi
+done
+pass "full uninstall is explicit, destructive, and avoids flushing unrelated live firewall chains"
 
 echo "All network validation and uninstall safety regression tests passed."
