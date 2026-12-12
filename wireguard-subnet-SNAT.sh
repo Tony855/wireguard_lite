@@ -66,6 +66,17 @@ ensure_device_snat() {
             -j SNAT --to-source "$pub"
 }
 
+
+remove_device_snat() {
+    local dip="$1" pub="$2" wan
+    wan=$(get_default_wan_interface)
+    if [ -n "$wan" ]; then
+        while iptables -t nat -D POSTROUTING -s "$dip" -o "$wan" -j SNAT --to-source "$pub" 2>/dev/null; do :; done
+    fi
+    # Also remove legacy rules created before WAN-interface binding.
+    while iptables -t nat -D POSTROUTING -s "$dip" -j SNAT --to-source "$pub" 2>/dev/null; do :; done
+}
+
 # ========================
 # 公网IP自动检测
 # ========================
@@ -173,34 +184,26 @@ log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
 
-# 恢复所有接口的SNAT规则
+# 恢复映射对应的转发与SNAT规则；不启动管理员主动停止的接口
+WAN_IFACE=$(ip -4 route show default 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
+if [ -z "$WAN_IFACE" ]; then
+    log "错误: 未检测到IPv4默认出口，跳过网络规则恢复"
+    exit 1
+fi
+sysctl -w net.ipv4.ip_forward=1 >/dev/null
+
 for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
     [ ! -f "$route_mapping" ] && continue
-    
-    # 从文件名中提取接口名称
     iface=$(basename "$route_mapping" | sed 's/route_mappings_//; s/\.json//')
-    
-    jq -r 'to_entries[] | "\(.key) \(.value)"' "$route_mapping" | while read -r dip pub; do
-        # 检查规则是否存在
-        if ! iptables -t nat -C POSTROUTING -s "$dip" -j SNAT --to-source "$pub" 2>/dev/null; then
-            log "恢复丢失的SNAT规则[$iface]: $dip => $pub"
-            # 修复：使用-I插入到链的顶部
-            iptables -t nat -I POSTROUTING 1 -s "$dip" -j SNAT --to-source "$pub"
-        fi
-    done
-done
-
-# 重启所有WireGuard接口（仅当服务未运行时）
-for iface_conf in /etc/wireguard/*.conf; do
-    iface_name=$(basename "$iface_conf" .conf)
-    if [[ "$iface_name" == "wg-snat-restore" ]]; then
-        continue  # 跳过我们的服务配置文件
-    fi
-    
-    if ! systemctl is-active --quiet "wg-quick@$iface_name"; then
-        log "重启WireGuard接口: $iface_name"
-        systemctl restart "wg-quick@$iface_name"
-    fi
+    while read -r dip pub; do
+        [ -n "$dip" ] && [ -n "$pub" ] || continue
+        iptables -C FORWARD -i "$iface" -o "$WAN_IFACE" -j ACCEPT 2>/dev/null ||
+            iptables -I FORWARD 1 -i "$iface" -o "$WAN_IFACE" -j ACCEPT
+        iptables -C FORWARD -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null ||
+            iptables -I FORWARD 1 -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        iptables -t nat -C POSTROUTING -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub" 2>/dev/null ||
+            iptables -t nat -I POSTROUTING 1 -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub"
+    done < <(jq -r 'to_entries[] | "\(.key) \(.value)"' "$route_mapping")
 done
 EOF
 
@@ -555,7 +558,7 @@ add_downstream() {
         public_ip="${public_ips[$((i-1))]}"
 
         # 清理旧版未绑定出口接口的规则，再确保新规则幂等存在
-        iptables -t nat -D POSTROUTING -s "$downstream_ip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
+        remove_device_snat "$downstream_ip" "$public_ip"
         ensure_device_snat "$iface" "$downstream_ip" "$public_ip" "$wan_iface" || {
             echo "错误: SNAT规则添加失败: $downstream_ip"
             return 1
@@ -613,7 +616,7 @@ delete_downstream() {
         jq -r 'keys[]' "$route_mapping" | while read -r dip; do
             public_ip=$(jq -r ".\"$dip\"" "$route_mapping")
             # 删除SNAT规则
-            iptables -t nat -D POSTROUTING -s "$dip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
+            remove_device_snat "$dip" "$public_ip"
             sed -i "/^$public_ip$/d" "$USED_IP_FILE"
         done
 
