@@ -168,6 +168,12 @@ validate_public_ip_pool() {
               (value >> 20) == 0xAC1 ||
               (value >> 16) == 0xC0A8 ||
               (value >> 16) == 0xA9FE ||
+              (value >> 8) == 0xC00000 ||
+              (value >> 8) == 0xC00002 ||
+              (value >> 8) == 0xC05863 ||
+              (value >> 8) == 0xC63364 ||
+              (value >> 8) == 0xCB0071 ||
+              (value >> 17) == 0xC612 ||
               (value >> 22) == 0x191 ||
               (value >> 24) == 100 && ((value >> 18) & 0x3F) == 0x10 ||
               value == 0xFFFFFFFF )); then
