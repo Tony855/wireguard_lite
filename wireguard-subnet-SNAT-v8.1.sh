@@ -517,17 +517,10 @@ show_remaining_public_ips() {
 #-------------------------------------------------------------------------------
 detect_public_ips() {
     info "自动检测公网 IP..."
+    # Only addresses actually assigned to a local interface are auto-discovered.
+    # External "what is my IP" and cloud metadata responses may describe upstream
+    # NAT addresses that cannot be used as per-device SNAT identities.
     local cands=()
-    [ -n "${PUBLIC_IP:-}" ] && cands+=("$PUBLIC_IP")
-
-    local x
-    x=$(curl -s --connect-timeout 2 \
-        http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true)
-    [ -n "$x" ] && cands+=("$x")
-
-    x=$(curl -s --connect-timeout 3 https://api.ipify.org 2>/dev/null || true)
-    [ -n "$x" ] && cands+=("$x")
-
     local ip
     while IFS= read -r ip; do
         is_private_ip "$ip" || cands+=("$ip")
