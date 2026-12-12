@@ -51,6 +51,7 @@ MOCK_RULES=$(cat <<'RULES'
 RULES
 )
 MOCK_DELETE_FAIL=false
+MOCK_DELETE_NOOP=false
 iptables-save() {
     [[ "$1" == "-t" && "$2" == "nat" ]] || return 2
     printf '%s\n' "$MOCK_RULES"
@@ -58,11 +59,13 @@ iptables-save() {
 iptables() {
     [[ "$MOCK_DELETE_FAIL" == false ]] || return 1
     [[ "$1" == "-t" && "$2" == "nat" && "$3" == "-D" && "$4" == "POSTROUTING" ]] || return 2
-    local expected="-A POSTROUTING ${*:5}" updated="" line
+    [[ "$MOCK_DELETE_NOOP" == false ]] && {
+        local expected="-A POSTROUTING ${*:5}" updated="" line
     while IFS= read -r line; do
         [[ "$line" == "$expected" ]] || updated+="$line"$'\n'
     done <<< "$MOCK_RULES"
-    MOCK_RULES="$updated"
+        MOCK_RULES="$updated"
+    }
 }
 snat_rule_matches "-A POSTROUTING -s 192.168.1.2 -o eth0 -j SNAT --to-source 198.51.100.10" 192.168.1.2 198.51.100.10 || fail "exact SNAT rule not matched"
 if snat_rule_matches "-A POSTROUTING -s 192.168.1.20 -o eth0 -j SNAT --to-source 198.51.100.10" 192.168.1.2 198.51.100.10; then fail "substring IP collision matched"; fi
@@ -97,3 +100,9 @@ if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "dup
 pass "public IPv4 pool validation rejects private, CGNAT, invalid and duplicate addresses"
 
 echo "All SNAT cleanup and public IP pool regression tests passed."
+
+MOCK_RULES="-A POSTROUTING -s 192.168.1.2 -o eth0 -j SNAT --to-source 198.51.100.10"
+MOCK_DELETE_NOOP=true
+if remove_managed_device_snat 192.168.1.2 198.51.100.10; then fail "cleanup did not verify the remaining NAT rule"; fi
+MOCK_DELETE_NOOP=false
+pass "SNAT cleanup verifies the rule is absent after deletion"
