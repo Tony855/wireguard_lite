@@ -141,4 +141,37 @@ grep -Fq 'rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.list' "$SCR
 grep -Fq 'rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.sources' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "Ubuntu WireGuard sources cleanup missing"
 pass "apt source cleanup commands are separate and regression-guarded"
 
+# Historical WAN cleanup: forwarding rules must be removed independent of current default route.
+forward_harness="$TMP_DIR/forward-harness.sh"
+sed -n '/^remove_interface_forward_rules() {/,/^}/p' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" > "$forward_harness"
+source "$forward_harness"
+MOCK_FORWARD_RULES=$(cat <<'RULES'
+-A FORWARD -i wg0 -o eth0 -j ACCEPT
+-A FORWARD -i eth1 -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A FORWARD -i wg0 -o eth2 -j ACCEPT
+-A FORWARD -i wg1 -o eth0 -j ACCEPT
+-A FORWARD -i wg0 -o eth0 -j DROP
+RULES
+)
+iptables-save() { printf '%s\n' "$MOCK_FORWARD_RULES"; }
+iptables() {
+    [[ "$1" == "-D" && "$2" == "FORWARD" ]] || return 2
+    local expected="-A FORWARD ${*:3}" updated="" line
+    while IFS= read -r line; do
+        [[ "$line" == "$expected" ]] || updated+="$line"
+echo "All network validation and uninstall safety regression tests passed."
+\n'
+    done <<< "$MOCK_FORWARD_RULES"
+    MOCK_FORWARD_RULES="${updated%
+echo "All network validation and uninstall safety regression tests passed."
+\n'}"
+}
+remove_interface_forward_rules wg0 || fail "historical WAN forwarding cleanup failed"
+[[ "$MOCK_FORWARD_RULES" != *"-i wg0 -o eth0 -j ACCEPT"* ]] || fail "old WAN eth0 outbound rule remains"
+[[ "$MOCK_FORWARD_RULES" != *"-i wg0 -o eth2 -j ACCEPT"* ]] || fail "old WAN eth2 outbound rule remains"
+[[ "$MOCK_FORWARD_RULES" != *"-o wg0 -m conntrack"* ]] || fail "old WAN reverse conntrack rule remains"
+[[ "$MOCK_FORWARD_RULES" == *"-i wg1 -o eth0 -j ACCEPT"* ]] || fail "cleanup removed another interface's rule"
+[[ "$MOCK_FORWARD_RULES" == *"-i wg0 -o eth0 -j DROP"* ]] || fail "cleanup removed a non-ACCEPT rule"
+pass "historical WAN forwarding rules removed without touching unrelated interfaces or policies"
+
 echo "All network validation and uninstall safety regression tests passed."
