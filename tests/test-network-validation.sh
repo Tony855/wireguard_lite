@@ -153,14 +153,14 @@ MOCK_FORWARD_RULES=$(cat <<'RULES'
 -A FORWARD -i wg0 -o eth0 -j DROP
 RULES
 )
-iptables-save() { printf '%s\\n' "$MOCK_FORWARD_RULES"; }
+iptables-save() { printf '%s\n' "$MOCK_FORWARD_RULES"; }
 iptables() {
     [[ "$1" == "-D" && "$2" == "FORWARD" ]] || return 2
     local expected="-A FORWARD ${*:3}" updated="" line
     while IFS= read -r line; do
-        [[ "$line" == "$expected" ]] || updated+="$line"$'\\n'
+        [[ "$line" == "$expected" ]] || updated+="$line"$'\n'
     done <<< "$MOCK_FORWARD_RULES"
-    MOCK_FORWARD_RULES="${updated%$'\\n'}"
+    MOCK_FORWARD_RULES="${updated%$'\n'}"
 }
 remove_interface_forward_rules wg0 || fail "historical WAN forwarding cleanup failed"
 [[ "$MOCK_FORWARD_RULES" != *"-i wg0 -o eth0 -j ACCEPT"* ]] || fail "old WAN eth0 outbound rule remains"
