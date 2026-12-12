@@ -1,6 +1,6 @@
 #!/bin/bash
 #===============================================================================
-# WireGuard Subnet SNAT v8.2 — Standard Routing + SNAT + Conntrack
+# WireGuard Subnet SNAT v8.2.1 — Standard Routing + SNAT + Conntrack
 #
 # 状态模型:
 #   /etc/wireguard/route_mappings_<iface>.json    ← 唯一真相源
@@ -30,7 +30,7 @@
 
 set -uo pipefail
 
-readonly SCRIPT_VERSION="8.2.0"
+readonly SCRIPT_VERSION="8.2.1"
 
 #-------------------------------------------------------------------------------
 # 路径
