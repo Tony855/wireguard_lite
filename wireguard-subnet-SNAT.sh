@@ -85,13 +85,58 @@ ensure_device_snat() {
 
 
 remove_device_snat() {
-    local dip="$1" pub="$2" wan
-    wan=$(get_default_wan_interface)
-    if [ -n "$wan" ]; then
-        while iptables -t nat -D POSTROUTING -s "$dip" -o "$wan" -j SNAT --to-source "$pub" 2>/dev/null; do :; done
-    fi
-    # Also remove legacy rules created before WAN-interface binding.
-    while iptables -t nat -D POSTROUTING -s "$dip" -j SNAT --to-source "$pub" 2>/dev/null; do :; done
+    local dip="$1" pub="$2" line
+    local -a fields rule_args
+    local source target has_snat i rules
+    [[ "$dip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    [[ "$pub" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    rules=$(iptables-save -t nat) || {
+        echo "错误: 无法读取 NAT 规则，保留公网IP占用记录" >&2
+        return 1
+    }
+    while IFS= read -r line; do
+        [[ "$line" == "-A POSTROUTING "* ]] || continue
+        read -r -a fields <<< "$line"
+        rule_args=("${fields[@]:2}")
+        source=""; target=""; has_snat=false
+        for ((i=0; i<${#rule_args[@]}; i++)); do
+            case "${rule_args[$i]}" in
+                -s) (( i+1 < ${#rule_args[@]} )) && source="${rule_args[$((i+1))]}" ;;
+                -s=*) source="${rule_args[$i]#-s=}" ;;
+                -j) (( i+1 < ${#rule_args[@]} )) && [[ "${rule_args[$((i+1))]}" == SNAT ]] && has_snat=true ;;
+                --to-source) (( i+1 < ${#rule_args[@]} )) && target="${rule_args[$((i+1))]}" ;;
+                --to-source=*) target="${rule_args[$i]#--to-source=}" ;;
+            esac
+        done
+        [[ "$source" == "$dip" || "$source" == "$dip/32" ]] || continue
+        [[ "$target" == "$pub" && "$has_snat" == true ]] || continue
+        iptables -t nat -D POSTROUTING "${rule_args[@]}" || {
+            echo "错误: 删除 SNAT 规则失败: $dip -> $pub" >&2
+            return 1
+        }
+    done <<< "$rules"
+    rules=$(iptables-save -t nat) || return 1
+    while IFS= read -r line; do
+        [[ "$line" == "-A POSTROUTING "* ]] || continue
+        read -r -a fields <<< "$line"
+        rule_args=("${fields[@]:2}")
+        source=""; target=""; has_snat=false
+        for ((i=0; i<${#rule_args[@]}; i++)); do
+            case "${rule_args[$i]}" in
+                -s) (( i+1 < ${#rule_args[@]} )) && source="${rule_args[$((i+1))]}" ;;
+                -s=*) source="${rule_args[$i]#-s=}" ;;
+                -j) (( i+1 < ${#rule_args[@]} )) && [[ "${rule_args[$((i+1))]}" == SNAT ]] && has_snat=true ;;
+                --to-source) (( i+1 < ${#rule_args[@]} )) && target="${rule_args[$((i+1))]}" ;;
+                --to-source=*) target="${rule_args[$i]#--to-source=}" ;;
+            esac
+        done
+        if [[ ( "$source" == "$dip" || "$source" == "$dip/32" ) && "$target" == "$pub" && "$has_snat" == true ]]; then
+            echo "错误: SNAT 规则仍然存在，保留公网IP占用记录: $dip -> $pub" >&2
+            return 1
+        fi
+    done <<< "$rules"
+    return 0
+}
 }
 
 # ========================
@@ -671,55 +716,52 @@ delete_downstream() {
 delete_downstream_locked() {
     echo "正在删除下游设备（SNAT）..."
     log "删除下游设备开始"
-    
-    # 选择接口
     iface=$(select_interface)
     local select_status=$?
-    if [ "$select_status" -ne 0 ]; then
-        return "$select_status"
-    fi
-    
-    [ -z "$iface" ] && {
-        echo "错误: 未选择接口"
+    (( select_status == 0 )) || return "$select_status"
+    [ -n "$iface" ] && [ -f "$CONFIG_DIR/$iface.conf" ] || return 1
+    local route_mapping
+    route_mapping=$(get_route_mapping "$iface")
+    [ -f "$route_mapping" ] && jq -e 'type == "object"' "$route_mapping" >/dev/null || {
+        echo "错误: 映射文件不存在或格式无效" >&2
         return 1
     }
-    
-    local route_mapping=$(get_route_mapping "$iface")
-
-    read -p "输入下游设备私有IP（或输入 all 删除所有）: " downstream_ip
-
-    if [ "$downstream_ip" = "all" ]; then
-        jq -r 'keys[]' "$route_mapping" | while read -r dip; do
-            public_ip=$(jq -r ".\"$dip\"" "$route_mapping")
-            # 删除SNAT规则
-            remove_device_snat "$dip" "$public_ip"
-            sed -i "/^$public_ip$/d" "$USED_IP_FILE"
-        done
-
-        echo "{}" > "$route_mapping"
-        echo "已删除所有下游设备"
-        show_remaining_public_ips
-        log "接口 $iface 所有下游设备已删除"
+    read -r -p "输入下游设备私有IP（或输入 all 删除所有）: " downstream_ip
+    local dip pub tmp_mapping used_tmp
+    local -a entries=() released=()
+    if [[ "$downstream_ip" == all ]]; then
+        while IFS=$'\t' read -r dip pub; do
+            [[ -n "$dip" && -n "$pub" ]] && entries+=("$dip:$pub")
+        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
     else
-        public_ip=$(jq -r ".\"$downstream_ip\"" "$route_mapping")
-        [ -z "$public_ip" ] || [ "$public_ip" = "null" ] && {
-            echo "错误: 未找到映射记录"
-            return 1
-        }
-
-        # 删除SNAT规则
-        iptables -t nat -D POSTROUTING -s "$downstream_ip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-        sed -i "/^$public_ip$/d" "$USED_IP_FILE"
-        jq "del(.\"$downstream_ip\")" "$route_mapping" > tmp.json && mv tmp.json "$route_mapping"
-        
-        echo "已删除下游设备 $downstream_ip"
-        show_remaining_public_ips
-        log "接口 $iface 下游设备 $downstream_ip 已删除"
+        pub=$(jq -r --arg dip "$downstream_ip" '.[$dip] // empty' "$route_mapping") || return 1
+        [ -n "$pub" ] || { echo "错误: 未找到映射记录" >&2; return 1; }
+        entries+=("$downstream_ip:$pub")
     fi
-
-    # 保存规则
-    netfilter-persistent save >/dev/null
-    iptables-save > /etc/iptables/rules.v4
+    (( ${#entries[@]} > 0 )) || { echo "没有需要删除的映射"; return 0; }
+    for entry in "${entries[@]}"; do
+        dip="${entry%%:*}"; pub="${entry#*:}"
+        remove_device_snat "$dip" "$pub" || return 1
+        released+=("$pub")
+    done
+    iptables-save > /etc/iptables/rules.v4 || { echo "错误: iptables-save 失败，保留IP占用" >&2; return 1; }
+    netfilter-persistent save >/dev/null || { echo "错误: 防火墙持久化失败，保留IP占用" >&2; return 1; }
+    tmp_mapping=$(mktemp "${route_mapping}.XXXXXX") || return 1
+    if [[ "$downstream_ip" == all ]]; then
+        printf '{}\n' > "$tmp_mapping"
+    else
+        jq --arg dip "$downstream_ip" 'del(.[$dip])' "$route_mapping" > "$tmp_mapping" || { rm -f "$tmp_mapping"; return 1; }
+    fi
+    mv "$tmp_mapping" "$route_mapping" || { rm -f "$tmp_mapping"; return 1; }
+    for pub in "${released[@]}"; do
+        used_tmp=$(mktemp "${USED_IP_FILE}.XXXXXX") || return 1
+        awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "$used_tmp" || { rm -f "$used_tmp"; return 1; }
+        mv "$used_tmp" "$USED_IP_FILE" || return 1
+    done
+    echo "下游设备映射删除成功"
+    show_remaining_public_ips
+    log "接口 $iface 下游设备映射删除成功"
+}
 }
 
 # ========================
@@ -773,42 +815,38 @@ delete_interface() {
 delete_interface_locked() {
     iface=$(select_interface)
     local select_status=$?
-    if [ "$select_status" -ne 0 ]; then
-        return "$select_status"
-    fi
-    
-    [ -z "$iface" ] && {
-        echo "错误: 未选择接口"
-        return 1
-    }
-    
-    read -p "确认删除接口 $iface？(y/N) " confirm
-    [[ "$confirm" =~ ^[Yy]$ ]] || return
-    
-    # 清除该接口的所有下游设备映射
-    local route_mapping=$(get_route_mapping "$iface")
+    (( select_status == 0 )) || return "$select_status"
+    [ -n "$iface" ] && [ -f "$CONFIG_DIR/$iface.conf" ] || return 1
+    read -r -p "确认删除接口 $iface？(y/N) " confirm
+    [[ "$confirm" =~ ^[Yy]$ ]] || return 0
+    local route_mapping dip pub tmp_mapping used_tmp
+    local -a released=()
+    route_mapping=$(get_route_mapping "$iface")
     if [ -f "$route_mapping" ]; then
-        count=$(jq 'length' "$route_mapping")
-        if [ "$count" -gt 0 ]; then
-            echo "正在清除接口 $iface 的下游设备映射..."
-            jq -r 'keys[]' "$route_mapping" | while read -r dip; do
-                public_ip=$(jq -r ".\"$dip\"" "$route_mapping")
-                iptables -t nat -D POSTROUTING -s "$dip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-                sed -i "/^$public_ip$/d" "$USED_IP_FILE"
-            done
-            echo "已删除 $count 个下游设备映射"
-        fi
+        jq -e 'type == "object"' "$route_mapping" >/dev/null || { echo "错误: 映射文件格式无效，拒绝删除接口" >&2; return 1; }
+        while IFS=$'\t' read -r dip pub; do
+            [[ -n "$dip" && -n "$pub" ]] || continue
+            remove_device_snat "$dip" "$pub" || return 1
+            released+=("$pub")
+        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
+        iptables-save > /etc/iptables/rules.v4 || { echo "错误: iptables-save 失败，保留接口和IP占用" >&2; return 1; }
+        netfilter-persistent save >/dev/null || { echo "错误: 防火墙持久化失败，保留接口和IP占用" >&2; return 1; }
+        tmp_mapping=$(mktemp "${route_mapping}.XXXXXX") || return 1
+        printf '{}\n' > "$tmp_mapping"
+        mv "$tmp_mapping" "$route_mapping" || { rm -f "$tmp_mapping"; return 1; }
+        for pub in "${released[@]}"; do
+            used_tmp=$(mktemp "${USED_IP_FILE}.XXXXXX") || return 1
+            awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "$used_tmp" || { rm -f "$used_tmp"; return 1; }
+            mv "$used_tmp" "$USED_IP_FILE" || return 1
+        done
     fi
-    
-    systemctl stop "wg-quick@$iface"
-    rm -f "$CONFIG_DIR/$iface.conf"
-    rm -f "$route_mapping"
-    
-    # 删除客户端配置目录
-    rm -rf "$CLIENT_DIR/$iface"
-    
+    systemctl stop "wg-quick@$iface" || { echo "错误: 接口停止失败，保留接口配置" >&2; return 1; }
+    rm -f "$CONFIG_DIR/$iface.conf" || return 1
+    rm -f "$route_mapping" || return 1
+    rm -rf "$CLIENT_DIR/$iface" || return 1
     echo "接口 $iface 已删除"
     log "接口 $iface 已删除"
+}
 }
 
 uninstall_wireguard() {
