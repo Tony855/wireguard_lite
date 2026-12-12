@@ -257,10 +257,19 @@ assert_cidr_unclaimed() {
     return 0
 }
 assert_tunnel_ip_available() {
-    local candidate="$1" root="${2:-$CONFIG_DIR}" row kind iface route host
+    local candidate="$1" current_iface="$2" root="${3:-$CONFIG_DIR}" row kind iface route host
     while IFS='|' read -r kind iface route; do
         [ -n "$route" ] || continue
-        if [ "$kind" = I ]; then host="${route%/*}"; [ "$host" = "$candidate" ] && { err "隧道 IP $candidate 与接口 $iface 的服务器地址冲突"; return 1; }; continue; fi
+        if [ "$kind" = I ]; then
+            host="${route%/*}"
+            if [ "$iface" = "$current_iface" ]; then
+                [ "$host" != "$candidate" ] || { err "隧道 IP $candidate 与本接口服务器地址冲突"; return 1; }
+            elif cidr_overlaps "$candidate/32" "$route"; then
+                err "隧道 IP $candidate 落入其他接口 $iface 的地址网段 $route"
+                return 1
+            fi
+            continue
+        fi
         cidr_to_range "$route" >/dev/null || { err "现有 Peer AllowedIPs 无效: $iface $route"; return 1; }
         if cidr_overlaps "$candidate/32" "$route"; then err "隧道 IP $candidate 与接口 $iface 的 Peer 路由 $route 冲突"; return 1; fi
     done < <(list_config_cidrs "$root")
