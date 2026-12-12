@@ -391,15 +391,15 @@ reconcile_impl() {
     command -v jq       >/dev/null 2>&1 || { err "jq 未安装";       return 1; }
 
     ensure_chains || { err "初始化 iptables 链失败"; return 1; }
-    flush_wg_chains || { err "清理脚本 iptables 链失败"; return 1; }
 
     local wan
     wan=$(get_wan_iface)
     if [ -z "$wan" ]; then
-        err "未找到默认 WAN 接口, 跳过 SNAT 重建"
-        save_rules
-    return 1
+        err "未找到默认 WAN 接口, 保留当前转发规则并终止 reconcile"
+        return 1
     fi
+
+    flush_wg_chains || { err "清理脚本 iptables 链失败"; return 1; }
 
     local mf iface count=0
     for mf in "$CONFIG_DIR"/route_mappings_*.json; do
@@ -1086,6 +1086,9 @@ health_check_impl() {
     fi
     iptables -C FORWARD -j "$CHAIN_FORWARD" 2>/dev/null || {
         warn "FORWARD 未挂载 $CHAIN_FORWARD"; issues=$((issues + 1))
+    }
+    iptables -C "$CHAIN_FORWARD" -m conntrack --ctstate INVALID -j DROP 2>/dev/null || {
+        warn "缺少 Conntrack INVALID 丢弃规则"; issues=$((issues + 1))
     }
 
     local wan; wan=$(get_wan_iface)
