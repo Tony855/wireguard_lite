@@ -825,6 +825,39 @@ delete_interface_locked() {
     log "接口 $iface 已删除"
 }
 
+remove_interface_forward_rules() {
+    local iface="$1" line token in_iface="" out_iface="" ctstate="" target=""
+    local -a args=()
+    local changed
+    while :; do
+        changed=false
+        while IFS= read -r line; do
+            [[ "$line" == "-A FORWARD "* ]] || continue
+            args=()
+            read -r -a args <<< "${line#-A FORWARD }"
+            in_iface="" out_iface="" ctstate="" target=""
+            for ((i=0; i<${#args[@]}; i++)); do
+                case "${args[$i]}" in
+                    -i) (( i + 1 < ${#args[@]} )) && in_iface="${args[$((i+1))]}" ;;
+                    -o) (( i + 1 < ${#args[@]} )) && out_iface="${args[$((i+1))]}" ;;
+                    --ctstate) (( i + 1 < ${#args[@]} )) && ctstate="${args[$((i+1))]}" ;;
+                    -j) (( i + 1 < ${#args[@]} )) && target="${args[$((i+1))]}" ;;
+                esac
+            done
+            # Only remove this interface's standard-routing ACCEPT rules, regardless
+            # of which WAN interface was used when the rule was originally installed.
+            if [[ "$target" == "ACCEPT" ]] &&
+               { [[ "$in_iface" == "$iface" && -n "$out_iface" && -z "$ctstate" ]] ||
+                 [[ "$out_iface" == "$iface" && -n "$in_iface" && "$ctstate" == "ESTABLISHED,RELATED" ]]; }; then
+                iptables -D FORWARD "${args[@]}" || return 1
+                changed=true
+                break
+            fi
+        done < <(iptables-save) 
+        [[ "$changed" == true ]] || break
+    done
+}
+
 uninstall_wireguard() {
     run_with_network_lock uninstall_wireguard_locked "$@"
 }
@@ -901,14 +934,10 @@ WARNING
             }
         done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
         iface=$(basename "$route_mapping" | sed 's/^route_mappings_//; s/\.json$//')
-        if [[ -n "$wan_iface" ]]; then
-            while iptables -C FORWARD -i "$iface" -o "$wan_iface" -j ACCEPT 2>/dev/null; do
-                iptables -D FORWARD -i "$iface" -o "$wan_iface" -j ACCEPT || return 1
-            done
-            while iptables -C FORWARD -i "$wan_iface" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; do
-                iptables -D FORWARD -i "$wan_iface" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
-            done
-        fi
+        remove_interface_forward_rules "$iface" || {
+            echo "错误: 清理接口 $iface 的历史 WAN 转发规则失败。" >&2
+            return 1
+        }
     done
 
     # Remove all WireGuard Lite scheduled and boot-time restoration hooks.
