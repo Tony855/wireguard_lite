@@ -800,7 +800,6 @@ delete_interface_locked() {
     echo "接口 $iface 已删除"
     log "接口 $iface 已删除"
 }
-}
 
 uninstall_wireguard() {
     run_with_network_lock uninstall_wireguard_locked "$@"
