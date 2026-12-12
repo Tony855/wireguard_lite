@@ -946,7 +946,9 @@ WARNING
 
     rm -rf "$CONFIG_DIR" || return 1
     rm -f /var/log/wireguard-lite.log /run/lock/wireguard-lite.lock
-    rm -f /etc/apt/sources.list.d/backports.list\n    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.list\n    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.sources
+    rm -f /etc/apt/sources.list.d/backports.list
+    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.list
+    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.sources
 
     if command -v apt-get >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
