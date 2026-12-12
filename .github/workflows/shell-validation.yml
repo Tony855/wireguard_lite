@@ -38,10 +38,11 @@ jobs:
           bash -n wireguard-subnet-SNAT-v8.1.sh
           bash -n lib/network-validation.sh
           bash -n tests/test-network-validation.sh
+          bash -n tests/check-wireguard-subnet-v8.1.sh
 
       - name: ShellCheck critical diagnostics
         run: |
-          shellcheck --severity=error wireguard-subnet-SNAT.sh lib/network-validation.sh tests/test-network-validation.sh
+          shellcheck --severity=error wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh tests/test-network-validation.sh tests/check-wireguard-subnet-v8.1.sh
 
       - name: Network validation regression tests
         run: bash tests/test-network-validation.sh
