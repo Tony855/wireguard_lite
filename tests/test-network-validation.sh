@@ -113,4 +113,32 @@ for forbidden in 'iptables -F' 'iptables -t nat -F' 'ip6tables -F'; do
 done
 pass "full uninstall is explicit, destructive, and avoids flushing unrelated live firewall chains"
 
+# Dynamic uninstall checks: cancellation and interface-stop failure must be non-destructive.
+uninstall_harness="$TMP_DIR/uninstall-harness.sh"
+sed -n '/^uninstall_wireguard_locked() {/,/^}/p' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" > "$uninstall_harness"
+source "$uninstall_harness"
+CONFIG_DIR="$TMP_DIR/uninstall-config"
+mkdir -p "$CONFIG_DIR"
+printf '[Interface]\n' > "$CONFIG_DIR/wg0.conf"
+MOCK_SYSTEMCTL_CALLS=0
+systemctl() { MOCK_SYSTEMCTL_CALLS=$((MOCK_SYSTEMCTL_CALLS + 1)); return 1; }
+wg() { [[ "$1" == "show" && "$2" == "interfaces" ]] && printf 'wg0\n'; }
+wg-quick() { return 1; }
+ip() { return 1; }
+if printf 'NO\n' | uninstall_wireguard_locked >/dev/null 2>&1; then :; else fail "cancellation returned failure"; fi
+[[ "$MOCK_SYSTEMCTL_CALLS" -eq 0 ]] || fail "cancelled uninstall invoked systemctl"
+[[ -f "$CONFIG_DIR/wg0.conf" ]] || fail "cancelled uninstall removed interface config"
+if printf 'YES\n' | uninstall_wireguard_locked >/dev/null 2>&1; then fail "interface-stop failure was ignored"; fi
+[[ -f "$CONFIG_DIR/wg0.conf" ]] || fail "stop failure removed interface config"
+pass "uninstall cancellation and interface-stop failure leave configuration intact"
+
+# Ensure apt source cleanup uses three separate rm commands, not literal backslash-n text.
+if grep -Fq '\\n    rm -f /etc/apt/sources.list.d/wireguard-ubuntu' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh"; then
+    fail "apt source cleanup contains literal \\n separators"
+fi
+grep -Fq 'rm -f /etc/apt/sources.list.d/backports.list' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "backports source cleanup missing"
+grep -Fq 'rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.list' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "Ubuntu WireGuard list cleanup missing"
+grep -Fq 'rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.sources' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "Ubuntu WireGuard sources cleanup missing"
+pass "apt source cleanup commands are separate and regression-guarded"
+
 echo "All network validation and uninstall safety regression tests passed."
