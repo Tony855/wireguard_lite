@@ -45,3 +45,16 @@ Return traffic is handled by Linux conntrack reverse NAT and the normal route ba
 - Multiple peers with distinct LAN subnets do not overlap.
 - Missing upstream routing, blocked forwarding, or unreachable DNS is reported as a failure, not a success.
 - Reboot restoration does not start administratively stopped WireGuard interfaces.
+
+## v8.1 compatibility entry point
+
+The versioned `wireguard-subnet-SNAT-v8.1.sh` entry point follows the same
+IPv4 forwarding model: downstream host-to-public-IPv4 mappings remain in the
+per-interface JSON mapping file, each host is SNATed to its own public address,
+and return traffic is admitted only through conntrack ESTABLISHED/RELATED state.
+It creates no inbound DNAT or port-forwarding rules. On reconcile/uninstall it
+removes only the legacy script-owned `WG_DNAT` chain and its direct
+`PREROUTING` jump, without flushing unrelated NAT chains.
+
+Its dedicated CI guard runs `bash -n` and asserts that no DNAT creation helper,
+DNAT chain, or new PREROUTING/DNAT rule remains.
