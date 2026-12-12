@@ -393,18 +393,32 @@ _del_snat() {
 }
 
 _add_forward() {
-    local wg="$1" wan="$2"
+    local wg="$1" wan="$2" outbound_added=0
     [ -n "$wg" ] && [ -n "$wan" ] || return 1
+
     iptables -C "$CHAIN_FORWARD" -m conntrack --ctstate INVALID -j DROP 2>/dev/null || \
         iptables -A "$CHAIN_FORWARD" -m conntrack --ctstate INVALID -j DROP || return 1
-    iptables -C "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
-        --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+
+    if ! iptables -C "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
+        --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
         iptables -A "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
-        --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT || return 1
-    iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
-        --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
-        iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
-        --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
+            --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT || return 1
+        outbound_added=1
+    fi
+
+    if ! iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+        --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
+        if ! iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+            --ctstate ESTABLISHED,RELATED -j ACCEPT; then
+            # Do not leave a one-way interface rule when return-path setup fails.
+            if [ "$outbound_added" -eq 1 ]; then
+                iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
+                    --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+                    warn "回程规则创建失败，且清理临时出站规则失败: $wg -> $wan"
+            fi
+            return 1
+        fi
+    fi
 }
 _del_forward() {
     local wg="$1" wan="$2"
