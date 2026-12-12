@@ -21,7 +21,6 @@ EOF
 
 validate_subnet "192.168.51.0/24" || fail "valid canonical subnet rejected"
 pass "valid canonical subnet"
-
 if validate_subnet "192.168.1.1/24" 2>/dev/null; then fail "host address accepted as network"; fi
 if validate_subnet "192.168.1.0/33" 2>/dev/null; then fail "invalid prefix accepted"; fi
 if validate_subnet "192.168.300.0/24" 2>/dev/null; then fail "invalid octet accepted"; fi
@@ -39,10 +38,10 @@ cat > "$CONFIG_DIR/route_mappings_wg0.json" <<'EOF'
 {"192.168.50.2":"203.0.113.10"}
 EOF
 allocate_downstream_ips "192.168.50.0/24" 3 || fail "address allocation failed"
-[[ "${DOWNSTREAM_IPS[*]}" == "192.168.50.3 192.168.50.4 192.168.50.5" ]] || fail "allocation reused an existing mapped address: ${DOWNSTREAM_IPS[*]}"
+[[ "${DOWNSTREAM_IPS[*]}" == "192.168.50.3 192.168.50.4 192.168.50.5" ]] || fail "allocation reused an existing mapped address"
 pass "mapped downstream addresses are not reused"
 
-# Exact SNAT rule matching and cleanup with mocked iptables state.
+# Exact SNAT matching and cleanup with mocked iptables state.
 MOCK_RULES=$(cat <<'RULES'
 -A POSTROUTING -s 192.168.1.2/32 -o eth0 -j SNAT --to-source 198.51.100.10
 -A POSTROUTING -s 192.168.1.2 -o eth1 -j SNAT --to-source 198.51.100.10
@@ -62,52 +61,13 @@ iptables() {
     if [[ "$MOCK_DELETE_NOOP" == false ]]; then
         local expected="-A POSTROUTING ${*:5}" updated="" line
         while IFS= read -r line; do
-            [[ "$line" == "$expected" ]] || updated+="$line"
-snat_rule_matches "-A POSTROUTING -s 192.168.1.2 -o eth0 -j SNAT --to-source 198.51.100.10" 192.168.1.2 198.51.100.10 || fail "exact SNAT rule not matched"
-if snat_rule_matches "-A POSTROUTING -s 192.168.1.20 -o eth0 -j SNAT --to-source 198.51.100.10" 192.168.1.2 198.51.100.10; then fail "substring IP collision matched"; fi
-if snat_rule_matches "-A POSTROUTING -s 192.168.1.2 -o eth0 -j MASQUERADE" 192.168.1.2 198.51.100.10; then fail "non-SNAT rule matched"; fi
-pass "SNAT matcher uses exact source, target and SNAT action"
-
-remove_managed_device_snat 192.168.1.2 198.51.100.10 || fail "old-WAN/duplicate SNAT cleanup failed"
-[[ "$MOCK_RULES" != *"192.168.1.2/32"* && "$MOCK_RULES" != *"192.168.1.2 -o eth1"* ]] || fail "matching old-WAN rules remain"
-[[ "$MOCK_RULES" == *"192.168.1.20"* ]] || fail "cleanup removed a similar but different source IP"
-[[ "$MOCK_RULES" == *"198.51.100.11"* ]] || fail "cleanup removed a different SNAT target"
-pass "all matching WAN rules removed; adjacent IP and different target preserved"
-
-MOCK_RULES="-A POSTROUTING -s 192.168.1.2 -o eth0 -j SNAT --to-source 198.51.100.10"
-MOCK_DELETE_FAIL=true
-if remove_managed_device_snat 192.168.1.2 198.51.100.10; then fail "iptables deletion failure was ignored"; fi
-[[ "$MOCK_RULES" == *"192.168.1.2"* ]] || fail "mock rule unexpectedly disappeared after failed deletion"
-MOCK_DELETE_FAIL=false
-pass "SNAT deletion failure fails closed"
-
-printf '8.8.8.8\n1.1.1.1\n' > "$TMP_DIR/public-ips.txt"
-validate_public_ip_pool "$TMP_DIR/public-ips.txt" || fail "valid public IPv4 pool rejected"
-printf '192.168.1.1\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "private IPv4 accepted in public pool"; fi
-printf '100.64.1.1\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "CGNAT IPv4 accepted in public pool"; fi
-printf '203.0.113.10\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "documentation IPv4 accepted in public pool"; fi
-printf '300.1.1.1\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "invalid IPv4 accepted in public pool"; fi
-printf '8.8.8.8\n8.8.8.8\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "duplicate public IPv4 accepted"; fi
-pass "public IPv4 pool validation rejects private, CGNAT, invalid and duplicate addresses"
-
-echo "All SNAT cleanup and public IP pool regression tests passed."
-
-MOCK_RULES="-A POSTROUTING -s 192.168.1.2 -o eth0 -j SNAT --to-source 198.51.100.10"
-MOCK_DELETE_NOOP=true
-if remove_managed_device_snat 192.168.1.2 198.51.100.10; then fail "cleanup did not verify the remaining NAT rule"; fi
-MOCK_DELETE_NOOP=false
-pass "SNAT cleanup verifies the rule is absent after deletion"
-\n'
+            [[ "$line" == "$expected" ]] || updated+="$line"$'\n'
         done <<< "$MOCK_RULES"
-        MOCK_RULES="$updated"
+        MOCK_RULES="${updated%$'\n'}"
     fi
     return 0
 }
+
 snat_rule_matches "-A POSTROUTING -s 192.168.1.2 -o eth0 -j SNAT --to-source 198.51.100.10" 192.168.1.2 198.51.100.10 || fail "exact SNAT rule not matched"
 if snat_rule_matches "-A POSTROUTING -s 192.168.1.20 -o eth0 -j SNAT --to-source 198.51.100.10" 192.168.1.2 198.51.100.10; then fail "substring IP collision matched"; fi
 if snat_rule_matches "-A POSTROUTING -s 192.168.1.2 -o eth0 -j MASQUERADE" 192.168.1.2 198.51.100.10; then fail "non-SNAT rule matched"; fi
@@ -126,24 +86,30 @@ if remove_managed_device_snat 192.168.1.2 198.51.100.10; then fail "iptables del
 MOCK_DELETE_FAIL=false
 pass "SNAT deletion failure fails closed"
 
-printf '8.8.8.8\n1.1.1.1\n' > "$TMP_DIR/public-ips.txt"
-validate_public_ip_pool "$TMP_DIR/public-ips.txt" || fail "valid public IPv4 pool rejected"
-printf '192.168.1.1\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "private IPv4 accepted in public pool"; fi
-printf '100.64.1.1\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "CGNAT IPv4 accepted in public pool"; fi
-printf '203.0.113.10\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "documentation IPv4 accepted in public pool"; fi
-printf '300.1.1.1\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "invalid IPv4 accepted in public pool"; fi
-printf '8.8.8.8\n8.8.8.8\n' > "$TMP_DIR/public-ips.txt"
-if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "duplicate public IPv4 accepted"; fi
-pass "public IPv4 pool validation rejects private, CGNAT, invalid and duplicate addresses"
-
-echo "All SNAT cleanup and public IP pool regression tests passed."
-
-MOCK_RULES="-A POSTROUTING -s 192.168.1.2 -o eth0 -j SNAT --to-source 198.51.100.10"
 MOCK_DELETE_NOOP=true
 if remove_managed_device_snat 192.168.1.2 198.51.100.10; then fail "cleanup did not verify the remaining NAT rule"; fi
 MOCK_DELETE_NOOP=false
 pass "SNAT cleanup verifies the rule is absent after deletion"
+
+printf '8.8.8.8\n1.1.1.1\n' > "$TMP_DIR/public-ips.txt"
+validate_public_ip_pool "$TMP_DIR/public-ips.txt" || fail "valid public IPv4 pool rejected"
+for bad_ip in 192.168.1.1 100.64.1.1 203.0.113.10 300.1.1.1; do
+    printf '%s\n' "$bad_ip" > "$TMP_DIR/public-ips.txt"
+    if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "invalid public pool address accepted: $bad_ip"; fi
+done
+printf '8.8.8.8\n8.8.8.8\n' > "$TMP_DIR/public-ips.txt"
+if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "duplicate public IPv4 accepted"; fi
+pass "public IPv4 pool validation rejects private, CGNAT, documentation, invalid and duplicate addresses"
+
+# Static regression guards: uninstall must never delete shared configuration,
+# purge shared packages, or overwrite/remove the global iptables persistence file.
+uninstall_body="$(sed -n '/^uninstall_wireguard_locked() {/,/^}/p' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh")"
+[[ -n "$uninstall_body" ]] || fail "uninstall function not found"
+for forbidden in 'rm -rf "$CONFIG_DIR"' 'rm -f /etc/iptables/rules.v4' 'apt-get purge' 'systemctl stop "wg-quick@'; do
+    if grep -Fq "$forbidden" <<< "$uninstall_body"; then fail "unsafe uninstall operation remains: $forbidden"; fi
+done
+grep -Fq 'remove_device_snat "$dip" "$pub"' <<< "$uninstall_body" || fail "uninstall does not use exact managed SNAT cleanup"
+grep -Fq 'netfilter-persistent save' <<< "$uninstall_body" || fail "uninstall does not persist firewall cleanup"
+pass "uninstall preserves shared WireGuard resources and global firewall persistence"
+
+echo "All network validation and uninstall safety regression tests passed."
