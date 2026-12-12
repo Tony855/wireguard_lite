@@ -3,6 +3,9 @@
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/network-validation.sh"
 
+# WireGuard Lite Standard Routing + SNAT + Conntrack — release 8.2.1
+readonly SCRIPT_VERSION="8.2.1"
+
 # ========================
 # 配置参数
 # ========================
@@ -1011,6 +1014,7 @@ WARNING
 # 主菜单
 # ========================
 main_menu() {
+    echo "WireGuard Lite v${SCRIPT_VERSION} — Standard Routing + SNAT + Conntrack"
     PS3='请选择操作: '
     options=(
         "安装依赖"
