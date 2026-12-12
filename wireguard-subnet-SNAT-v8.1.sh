@@ -1136,7 +1136,8 @@ health_check_impl() {
             }
         fi
 
-        while IFS=
+        while IFS=$'\t' read -r dip pub; do
+            [ -n "$dip" ] && [ -n "$pub" ] || continue
             iptables -t nat -C "$CHAIN_SNAT" -s "$dip" -o "$wan" \
                 -j SNAT --to-source "$pub" 2>/dev/null || {
                 warn "缺少 SNAT: $dip => $pub"
