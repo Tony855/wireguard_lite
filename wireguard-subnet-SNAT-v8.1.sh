@@ -390,8 +390,8 @@ reconcile_impl() {
     command -v iptables >/dev/null 2>&1 || { err "iptables 未安装"; return 1; }
     command -v jq       >/dev/null 2>&1 || { err "jq 未安装";       return 1; }
 
-    ensure_chains
-    flush_wg_chains
+    ensure_chains || { err "初始化 iptables 链失败"; return 1; }
+    flush_wg_chains || { err "清理脚本 iptables 链失败"; return 1; }
 
     local wan
     wan=$(get_wan_iface)
@@ -410,7 +410,10 @@ reconcile_impl() {
             continue
         }
 
-        _add_forward "$iface" "$wan"
+        _add_forward "$iface" "$wan" || {
+            err "Conntrack 转发规则恢复失败: $iface"
+            return 1
+        }
 
         # 恢复 INPUT 规则
         local port
@@ -419,8 +422,10 @@ reconcile_impl() {
 
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] && [ -n "$pub" ] || continue
-            _add_snat "$dip" "$pub" "$wan" || \
-                warn "SNAT 恢复失败: $dip => $pub"
+            _add_snat "$dip" "$pub" "$wan" || {
+                err "SNAT 恢复失败: $dip => $pub"
+                return 1
+            }
                         count=$((count + 1))
         done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         done
@@ -934,16 +939,25 @@ add_downstream_impl() {
         jq_filter+=" | .[\"${avail[$i]}\"] = \"${pubs[$i]}\""
         done
 
+    if ! _add_forward "$iface" "$wan"; then
+        err "Conntrack 转发规则添加失败, 撤销 SNAT"
+        for idx in "${applied[@]}"; do
+            _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan" 2>/dev/null || true
+        done
+        _del_forward "$iface" "$wan"
+        return 1
+    fi
+
     if ! atomic_jq "$mf" "$jq_filter"; then
         err "写入映射失败, 撤销 iptables 规则"
         for idx in "${applied[@]}"; do
-                _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan"
+            _del_snat "${avail[$idx]}" "${pubs[$idx]}" "$wan" 2>/dev/null || true
         done
-    return 1
+        _del_forward "$iface" "$wan"
+        return 1
     fi
 
-    _add_forward "$iface" "$wan"
-    save_rules
+    save_rules || { err "保存防火墙规则失败"; return 1; }
 
     ok "下游设备添加完成"
     info "  接口: $iface"
@@ -1064,10 +1078,12 @@ health_check_impl() {
     iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT" 2>/dev/null || {
         warn "POSTROUTING 未挂载 $CHAIN_SNAT"; issues=$((issues + 1))
     }
-    if iptables -t nat -L WG_DNAT >/dev/null 2>&1 || \
-       iptables -t nat -C PREROUTING -j WG_DNAT 2>/dev/null; then
-        warn "检测到旧版 WG_DNAT 入站规则残留"; issues=$((issues + 1))
-    }
+    if iptables -t nat -L WG_DNAT >/dev/null 2>&1; then
+        warn "检测到旧版 WG_DNAT 链残留"; issues=$((issues + 1))
+    fi
+    if iptables -t nat -C PREROUTING -j WG_DNAT 2>/dev/null; then
+        warn "检测到旧版 WG_DNAT PREROUTING 跳转残留"; issues=$((issues + 1))
+    fi
     iptables -C FORWARD -j "$CHAIN_FORWARD" 2>/dev/null || {
         warn "FORWARD 未挂载 $CHAIN_FORWARD"; issues=$((issues + 1))
     }
