@@ -830,41 +830,78 @@ uninstall_wireguard() {
 }
 
 uninstall_wireguard_locked() {
-    read -r -p "确认卸载 WireGuard Lite 管理功能？(y/N) " confirm
-    [[ "$confirm" =~ ^[Yy]$ ]] || return 0
+    cat <<'WARNING'
+警告：此操作将彻底卸载本机 WireGuard，包括所有接口、客户端配置、
+WireGuard Lite 数据、相关防火墙持久化文件及 WireGuard 相关软件包。
+这可能影响本机其他服务使用的 WireGuard、iptables-persistent/netfilter-persistent。
+请输入大写 YES 确认，其他输入均取消。
+WARNING
+    read -r -p "输入 YES 执行完全卸载: " confirm
+    [[ "$confirm" == "YES" ]] || {
+        echo "已取消卸载。"
+        return 0
+    }
 
-    local route_mapping dip pub iface cron_tmp
-    # Remove only exact SNAT rules described by this tool's mapping files.
-    # Do not stop or delete WireGuard interfaces: this directory may be shared.
+    local conf iface route_mapping dip pub cron_tmp wan_iface sysctl_tmp
+    local -a interfaces=()
+    local -a packages=(wireguard wireguard-tools wireguard-dkms wireguard-kmod wireguard-go iptables-persistent netfilter-persistent)
+
+    # Discover every configured or currently active WireGuard interface.
+    for conf in "$CONFIG_DIR"/*.conf; do
+        [[ -f "$conf" ]] || continue
+        iface=$(basename "$conf" .conf)
+        [[ "$iface" =~ ^[a-zA-Z0-9_=+.-]+$ ]] || {
+            echo "错误: 接口配置文件名异常，停止卸载: $conf" >&2
+            return 1
+        }
+        interfaces+=("$iface")
+    done
+    if command -v wg >/dev/null 2>&1; then
+        while IFS= read -r iface; do
+            [[ -n "$iface" ]] || continue
+            [[ " ${interfaces[*]} " == *" $iface "* ]] || interfaces+=("$iface")
+        done < <(wg show interfaces 2>/dev/null | tr ' ' '\n')
+    fi
+
+    # Stop and disable all wg-quick instances before deleting their configuration.
+    for iface in "${interfaces[@]}"; do
+        systemctl disable --now "wg-quick@$iface" >/dev/null 2>&1 || {
+            echo "错误: 无法停止/禁用 WireGuard 接口 $iface，停止卸载。" >&2
+            return 1
+        }
+    done
+
+    wan_iface=$(get_default_wan_interface)
+    # Remove per-device SNAT and interface-specific forwarding rules.
     for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
         [[ -f "$route_mapping" ]] || continue
         jq -e 'type == "object"' "$route_mapping" >/dev/null || {
             echo "错误: 映射文件格式无效，停止卸载: $route_mapping" >&2
             return 1
         }
-        iface=$(basename "$route_mapping" | sed 's/^route_mappings_//; s/\.json$//')
-        echo "正在清理管理映射中的 SNAT 规则（接口 $iface）..."
         while IFS=$'\t' read -r dip pub; do
             [[ -n "$dip" && -n "$pub" ]] || continue
             ipv4_to_int "$dip" && ipv4_to_int "$pub" || {
-                echo "错误: 映射包含无效 IPv4，停止卸载: $dip -> $pub" >&2
+                echo "错误: 映射包含无效 IPv4: $dip -> $pub" >&2
                 return 1
             }
             remove_device_snat "$dip" "$pub" || {
-                echo "错误: SNAT 清理失败，停止卸载并保留管理文件: $dip -> $pub" >&2
+                echo "错误: 清理 SNAT 失败: $dip -> $pub" >&2
                 return 1
             }
         done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
+        iface=$(basename "$route_mapping" | sed 's/^route_mappings_//; s/\.json$//')
+        if [[ -n "$wan_iface" ]]; then
+            while iptables -C FORWARD -i "$iface" -o "$wan_iface" -j ACCEPT 2>/dev/null; do
+                iptables -D FORWARD -i "$iface" -o "$wan_iface" -j ACCEPT || return 1
+            done
+            while iptables -C FORWARD -i "$wan_iface" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; do
+                iptables -D FORWARD -i "$wan_iface" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
+            done
+        fi
     done
 
-    # Persist the resulting complete ruleset through the configured backend.
-    # Never overwrite or delete the global rules.v4 file directly.
-    netfilter-persistent save >/dev/null || {
-        echo "错误: 防火墙持久化失败，停止卸载并保留管理文件" >&2
-        return 1
-    }
-
-    # Remove only this tool's exact cron entry; preserve every unrelated entry.
+    # Remove all WireGuard Lite scheduled and boot-time restoration hooks.
     cron_tmp=$(mktemp) || return 1
     if crontab -l > "$cron_tmp" 2>/dev/null; then
         awk 'index($0, "/usr/local/bin/restore-wg-snat.sh") == 0' "$cron_tmp" > "${cron_tmp}.next" || {
@@ -873,22 +910,48 @@ uninstall_wireguard_locked() {
         }
         crontab "${cron_tmp}.next" || {
             rm -f "$cron_tmp" "${cron_tmp}.next"
-            echo "错误: 无法更新 crontab，保留恢复服务文件" >&2
+            echo "错误: 无法清理 WireGuard Lite 定时任务。" >&2
             return 1
         }
     fi
     rm -f "$cron_tmp" "${cron_tmp}.next"
+    systemctl disable --now wg-snat-restore.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/wg-snat-restore.service /usr/local/bin/restore-wg-snat.sh
 
-    systemctl stop wg-snat-restore.service >/dev/null 2>&1 || true
-    systemctl disable wg-snat-restore.service >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/wg-snat-restore.service
-    rm -f /usr/local/bin/restore-wg-snat.sh
+    # Delete global persistence files as explicitly confirmed; do not flush unrelated
+    # live firewall chains, which could expose SSH/Web services.
+    rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6 /etc/iptables/ip6tables.rules
     systemctl daemon-reload || return 1
 
-    echo "WireGuard Lite 管理功能已卸载。"
-    echo "已保留 /etc/wireguard 下的接口配置、运行中的接口、客户端文件、IP池及映射记录。"
-    echo "未卸载共享依赖，也未删除全局防火墙持久化文件。"
-    log "WireGuard Lite 管理功能卸载完成；保留共享 WireGuard 资源"
+    # Remove the exact kernel tuning entries this installer appends.
+    if [[ -f /etc/sysctl.conf ]]; then
+        sysctl_tmp=$(mktemp) || return 1
+        awk '!/^[[:space:]]*net\.ipv4\.ip_forward=1[[:space:]]*$/ &&
+             !/^[[:space:]]*net\.core\.default_qdisc=fq[[:space:]]*$/ &&
+             !/^[[:space:]]*net\.ipv4\.tcp_congestion_control=bbr[[:space:]]*$/' \
+             /etc/sysctl.conf > "$sysctl_tmp" || { rm -f "$sysctl_tmp"; return 1; }
+        cat "$sysctl_tmp" > /etc/sysctl.conf || { rm -f "$sysctl_tmp"; return 1; }
+        rm -f "$sysctl_tmp"
+    fi
+
+    rm -rf "$CONFIG_DIR" || return 1
+    rm -f /var/log/wireguard-lite.log /run/lock/wireguard-lite.lock
+    rm -f /etc/apt/sources.list.d/backports.list
+
+    if command -v apt-get >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get purge -y "${packages[@]}" || {
+            echo "错误: 软件包清理失败；请检查 apt 输出。" >&2
+            return 1
+        }
+        apt-get autoremove -y --purge || {
+            echo "错误: 孤立依赖清理失败。" >&2
+            return 1
+        }
+    fi
+
+    echo "WireGuard 完全卸载完成：接口、配置、客户端数据、IP池、映射、恢复任务和持久化防火墙文件已清理。"
+    echo "iptables 核心软件包及非 WireGuard 活动防火墙规则予以保留，避免破坏系统网络管理。"
 }
 
 # ========================
