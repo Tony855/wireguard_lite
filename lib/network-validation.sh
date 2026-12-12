@@ -70,7 +70,8 @@ subnet_conflicts_with_existing() {
 }
 
 subnet_is_peer_allowed() {
-    local iface="$1" requested="$2" conf="$CONFIG_DIR/$iface.conf"
+    local iface="$1" requested="$2" conf
+    conf="$CONFIG_DIR/$iface.conf"
     local line value entry
     local -a entries
     [[ -f "$conf" ]] || return 1
