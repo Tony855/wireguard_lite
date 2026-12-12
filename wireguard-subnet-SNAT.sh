@@ -77,12 +77,14 @@ ensure_forwarding_rules() {
 ensure_device_snat() {
     local iface="$1" dip="$2" pub="$3" wan="$4"
     [ -n "$wan" ] || return 1
-    iptables -t nat -C POSTROUTING -s "$dip" -o "$wan" \
-        -j SNAT --to-source "$pub" 2>/dev/null ||
+    if ! iptables -t nat -C POSTROUTING -s "$dip" -o "$wan" \
+        -j SNAT --to-source "$pub" 2>/dev/null; then
         iptables -t nat -I POSTROUTING 1 -s "$dip" -o "$wan" \
-            -j SNAT --to-source "$pub"
+            -j SNAT --to-source "$pub" || return 1
+    fi
+    iptables -t nat -C POSTROUTING -s "$dip" -o "$wan" \
+        -j SNAT --to-source "$pub" 2>/dev/null
 }
-
 
 remove_device_snat() {
     remove_managed_device_snat "$1" "$2"
@@ -361,17 +363,40 @@ allocate_public_ips() {
 }
 
 rollback_downstream_allocation() {
-    local map dip pub
+    local map dip pub cleanup_failed=false used_tmp
     for map in "${mappings[@]}"; do
         dip="${map%%:*}"
         pub="${map#*:}"
-        remove_device_snat "$dip" "$pub"
+        if ! remove_device_snat "$dip" "$pub"; then
+            cleanup_failed=true
+            echo "错误: 回滚 SNAT 清理失败，保留公网IP占用: $pub" >&2
+        fi
     done
+    if [[ "$cleanup_failed" == true ]]; then
+        return 1
+    fi
+    iptables-save > /etc/iptables/rules.v4 || {
+        echo "错误: 回滚后防火墙规则保存失败，保留公网IP占用" >&2
+        return 1
+    }
+    netfilter-persistent save >/dev/null || {
+        echo "错误: 回滚后持久化失败，保留公网IP占用" >&2
+        return 1
+    }
     for pub in "${public_ips[@]}"; do
-        awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "${USED_IP_FILE}.tmp" && mv "${USED_IP_FILE}.tmp" "$USED_IP_FILE"
+        used_tmp=$(mktemp "${USED_IP_FILE}.XXXXXX") || return 1
+        awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "$used_tmp" || {
+            rm -f "$used_tmp"
+            return 1
+        }
+        chmod --reference="$USED_IP_FILE" "$used_tmp" 2>/dev/null || true
+        mv "$used_tmp" "$USED_IP_FILE" || {
+            rm -f "$used_tmp"
+            return 1
+        }
     done
-    iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
-    netfilter-persistent save >/dev/null 2>&1 || true
+    return 0
+}
 }
 
 # ========================
@@ -604,12 +629,12 @@ add_downstream_locked() {
         downstream_ip="${DOWNSTREAM_IPS[$((i-1))]}"
         public_ip="${public_ips[$((i-1))]}"
 
+        mappings+=("$downstream_ip:$public_ip")
         ensure_device_snat "$iface" "$downstream_ip" "$public_ip" "$wan_iface" || {
-            echo "错误: SNAT规则添加失败: $downstream_ip" >&2
-            rollback_downstream_allocation
+            echo "错误: SNAT规则添加或验证失败: $downstream_ip" >&2
+            rollback_downstream_allocation || echo "警告: 回滚未完全完成，公网IP占用记录已保留" >&2
             return 1
         }
-        mappings+=("$downstream_ip:$public_ip")
     done
 
     local route_mapping tmp_mapping tmp_next map dip pub
