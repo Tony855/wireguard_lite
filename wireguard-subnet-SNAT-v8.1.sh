@@ -243,8 +243,8 @@ list_config_cidrs() {
     local root="${1:-$CONFIG_DIR}" conf iface section
     for conf in "$root"/*.conf; do
         [ -f "$conf" ] || continue; iface=$(basename "$conf" .conf)
-        awk '/^\[Interface\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*Address[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'I|%s|%s\n' "$iface" "$section";; esac; done
-        awk '/^\[Peer\]/{p=1;next} /^\[/{p=0} p && /^[[:space:]]*AllowedIPs[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'P|%s|%s\n' "$iface" "$section";; esac; done
+        awk '/^\[Interface\]/{s=1;next} /^\[/{s=0} s && /^[[:space:]]*Address[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | sed 's/[[:space:]]//g' | while IFS= read -r section; do case "$section" in *.*/*) printf 'I|%s|%s\n' "$iface" "$section";; esac; done
+        awk '/^\[Peer\]/{p=1;next} /^\[/{p=0} p && /^[[:space:]]*AllowedIPs[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | sed 's/[[:space:]]//g' | while IFS= read -r section; do case "$section" in *.*/*) printf 'P|%s|%s\n' "$iface" "$section";; esac; done
     done
 }
 assert_cidr_unclaimed() {
