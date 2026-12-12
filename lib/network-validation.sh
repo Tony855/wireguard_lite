@@ -56,7 +56,8 @@ validate_dns_servers() {
         }
         normalized+=("$item")
     done
-    DNS_SERVERS_NORMALIZED=$(IFS=', '; printf '%s' "${normalized[*]}")
+    DNS_SERVERS_NORMALIZED=$(printf '%s, ' "${normalized[@]}")
+    DNS_SERVERS_NORMALIZED="${DNS_SERVERS_NORMALIZED%, }"
 }
 
 validate_subnet() {
