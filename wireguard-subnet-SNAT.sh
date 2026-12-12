@@ -112,14 +112,12 @@ detect_public_ips() {
         fi
     done < <(ip -4 addr show 2>/dev/null | grep 'inet ' | awk '{print $2}' | cut -d'/' -f1)
 
-    if [ ${#public_ips[@]} -eq 0 ]; then
-        log "尝试通过metadata获取云厂商公网IP"
-        cloud_ip=$(curl -s --connect-timeout 2 http://169.254.169.254/latest/meta-data/public-ipv4 || true)
-        [ -n "$cloud_ip" ] && public_ips+=("$cloud_ip")
-    fi
+    # Do not use metadata/NAT egress identities as per-device SNAT addresses.
+    # Only locally assigned addresses are auto-discovered; provider-routed extras are manual.
 
     if [ ${#public_ips[@]} -gt 0 ]; then
         printf "%s\n" "${public_ips[@]}" > "$PUBLIC_IP_FILE"
+        validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
         echo "检测到公网IP：${public_ips[*]}"
         log "公网IP已保存"
     else
