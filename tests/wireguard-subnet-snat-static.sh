@@ -67,6 +67,8 @@ EOF
 cidr_overlaps 192.168.88.0/24 192.168.88.128/25 || fail "overlapping CIDRs were not detected"
 if cidr_overlaps 192.168.88.0/24 192.168.100.0/24; then fail "disjoint CIDRs reported as overlapping"; fi
 pass "CIDR range overlap arithmetic"
+printf "DEBUG CONFIG ROUTES: <%s>\\n" "$(list_config_cidrs "$tmp_config")"
+printf "DEBUG CIDR RANGES: <%s> <%s>\\n" "$(cidr_to_range 192.168.88.128/25)" "$(cidr_to_range 192.168.88.0/24)"
 assert_cidr_unclaimed 192.168.100.0/24 "$tmp_config" || fail "valid non-overlapping Peer LAN rejected"
 if assert_cidr_unclaimed 192.168.88.128/25 "$tmp_config"; then fail "overlapping Peer LAN accepted"; fi
 if assert_cidr_unclaimed 10.13.0.0/24 "$tmp_config"; then fail "new LAN overlapping an existing interface accepted"; fi
