@@ -109,11 +109,13 @@ POOL_HARNESS="$(
         sed -n '/^validate_reserved_public_ip() {/,/^}/p' "$SCRIPT"
     }
 )"
-err() { :; }
+err() { printf 'POOL ERROR: %s\n' "$*" >&2; }
 eval "$POOL_HARNESS"
 POOL_FILE=$(mktemp)
 trap 'rm -f "$POOL_FILE"' EXIT
 printf '8.8.8.8\\n1.1.1.1\\n' > "$POOL_FILE"
+is_public_ipv4 8.8.8.8 || fail "8.8.8.8 rejected by is_public_ipv4"
+is_public_ipv4 1.1.1.1 || fail "1.1.1.1 rejected by is_public_ipv4"
 validate_public_ip_pool "$POOL_FILE" || fail "valid global-unicast pool rejected"
 for bad_ip in 0.1.2.3 10.0.0.1 100.64.0.1 127.0.0.1 169.254.1.1 172.16.0.1 192.0.2.1 192.168.1.1 198.18.0.1 198.51.100.1 203.0.113.1 224.0.0.1 240.0.0.1 255.255.255.255 300.1.1.1 1.2.3.4.5; do
     printf '%s\\n' "$bad_ip" > "$POOL_FILE"
