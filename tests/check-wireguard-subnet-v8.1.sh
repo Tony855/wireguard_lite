@@ -112,18 +112,24 @@ POOL_HARNESS="$(
 err() { printf 'POOL ERROR: %s\n' "$*" >&2; }
 eval "$POOL_HARNESS"
 POOL_FILE=$(mktemp)
-trap 'rm -f "$POOL_FILE"' EXIT
-printf '8.8.8.8\\n1.1.1.1\\n' > "$POOL_FILE"
+trap 'rm -f "$POOL_FILE" "$POOL_FILE.reserved"' EXIT
+cat > "$POOL_FILE" <<'POOL'
+8.8.8.8
+1.1.1.1
+POOL
 is_public_ipv4 8.8.8.8 || fail "8.8.8.8 rejected by is_public_ipv4"
 is_public_ipv4 1.1.1.1 || fail "1.1.1.1 rejected by is_public_ipv4"
 validate_public_ip_pool "$POOL_FILE" || fail "valid global-unicast pool rejected"
 for bad_ip in 0.1.2.3 10.0.0.1 100.64.0.1 127.0.0.1 169.254.1.1 172.16.0.1 192.0.2.1 192.168.1.1 198.18.0.1 198.51.100.1 203.0.113.1 224.0.0.1 240.0.0.1 255.255.255.255 300.1.1.1 1.2.3.4.5; do
-    printf '%s\\n' "$bad_ip" > "$POOL_FILE"
+    printf '%s\n' "$bad_ip" > "$POOL_FILE"
     if validate_public_ip_pool "$POOL_FILE" >/dev/null 2>&1; then
         fail "non-public or malformed pool address accepted: $bad_ip"
     fi
 done
-printf '8.8.8.8\\n8.8.8.8\\n' > "$POOL_FILE"
+cat > "$POOL_FILE" <<'POOL'
+8.8.8.8
+8.8.8.8
+POOL
 if validate_public_ip_pool "$POOL_FILE" >/dev/null 2>&1; then
     fail "duplicate public IPv4 accepted"
 fi
@@ -135,16 +141,18 @@ grep -Fq 'validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1' "$SCRIPT" || fa
 
 PUBLIC_IP_FILE="$POOL_FILE"
 RESERVED_IP_FILE="$POOL_FILE.reserved"
-printf '8.8.8.8\\n1.1.1.1\\n' > "$POOL_FILE"
-printf '8.8.8.8\\n' > "$RESERVED_IP_FILE"
+cat > "$POOL_FILE" <<'POOL'
+8.8.8.8
+1.1.1.1
+POOL
+printf '%s\n' '8.8.8.8' > "$RESERVED_IP_FILE"
 validate_reserved_public_ip || fail "valid reserved server address rejected"
-printf '9.9.9.9\\n' > "$RESERVED_IP_FILE"
+printf '%s\n' '9.9.9.9' > "$RESERVED_IP_FILE"
 if validate_reserved_public_ip >/dev/null 2>&1; then
     fail "reserved server address outside the public pool accepted"
 fi
-printf '8.8.8.8\\n1.1.1.1\\n' > "$POOL_FILE"
 rm -f "$RESERVED_IP_FILE"
-if grep -Eq 'api\\.ipify\\.org|169\\.254\\.169\\.254/latest/meta-data/public-ipv4' "$SCRIPT"; then
+if grep -Eq 'api\.ipify\.org|169\.254\.169\.254/latest/meta-data/public-ipv4' "$SCRIPT"; then
     fail "external NAT identity is still auto-discovered as a SNAT pool address"
 fi
 if [ "$(grep -Fc 'validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1' "$SCRIPT")" -lt 2 ]; then
