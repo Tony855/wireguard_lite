@@ -1,5 +1,8 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/network-validation.sh"
+
 # ========================
 # 配置参数
 # ========================
@@ -123,12 +126,7 @@ log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
 
-validate_subnet() {
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || {
-        echo "错误: 子网格式无效（示例：192.168.1.0/24）"
-        return 1
-    }
-}
+
 
 show_remaining_public_ips() {
     remaining=($(comm -23 <(sort "$PUBLIC_IP_FILE") <(sort "$USED_IP_FILE")))
@@ -434,6 +432,7 @@ add_client() {
 
     read -p "请输入客户端需路由的子网（例如192.168.1.0/24）: " client_subnet
     validate_subnet "$client_subnet" || return 1
+    subnet_conflicts_with_existing || return 1
 
     client_private=$(wg genkey)
     client_public=$(echo "$client_private" | wg pubkey)
@@ -508,8 +507,9 @@ add_downstream() {
     
     # 选择接口
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
@@ -524,10 +524,9 @@ add_downstream() {
 
     read -p "输入客户端子网（例如192.168.1.0/24）: " client_subnet
     validate_subnet "$client_subnet" || return 1
-
-    # 检查子网掩码必须为24
-    mask=$(echo "$client_subnet" | cut -d'/' -f2)
-    if [ "$mask" -ne 24 ]; then
+    subnet_is_peer_allowed "$iface" "$client_subnet" || return 1
+    cidr_to_range "$client_subnet" || return 1
+    if [ "$SUBNET_PREFIX" -ne 24 ]; then
         echo "错误: 下游设备只支持/24子网"
         return 1
     fi
@@ -542,6 +541,12 @@ add_downstream() {
         return 1
     }
 
+    [ "$ip_count" -le 253 ] || {
+        echo "错误: /24 子网最多只能分配 253 个地址（.2 至 .254）"
+        return 1
+    }
+    allocate_downstream_ips "$client_subnet" "$ip_count" || return 1
+
     local wan_iface
     wan_iface=$(ensure_forwarding_rules "$iface") || return 1
 
@@ -550,11 +555,10 @@ add_downstream() {
         return 1
     }
 
-    base_ip=$(echo "$client_subnet" | awk -F'[./]' '{print $1"."$2"."$3"."}')
     mappings=()
 
-    for i in $(seq 1 $ip_count); do
-        downstream_ip="${base_ip}$((i+1))"  # 从.2开始分配
+    for i in $(seq 1 "$ip_count"); do
+        downstream_ip="${DOWNSTREAM_IPS[$((i-1))]}"
         public_ip="${public_ips[$((i-1))]}"
 
         # 清理旧版未绑定出口接口的规则，再确保新规则幂等存在
@@ -588,7 +592,7 @@ add_downstream() {
     echo "下游设备添加成功！"
     echo "接口: $iface"
     echo "子网: $client_subnet"
-    echo "分配的公网IP: ${public_ips[@]}"
+    echo "分配的公网IP: ${public_ips[*]}"
     show_remaining_public_ips
     log "接口 $iface 添加下游设备"
 }
