@@ -46,3 +46,33 @@ fi
 pass "SNAT pool discovery avoids unverified external public IP"
 
 printf 'All static regression checks passed.\n'
+# Exercise server-side CIDR and Peer route collision checks using isolated configs.
+source "$script"
+tmp_config=$(mktemp -d)
+trap 'rm -rf "$tmp_config"' EXIT
+cat > "$tmp_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.11.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
+EOF
+cat > "$tmp_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.12.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
+EOF
+cidr_overlaps 192.168.88.0/24 192.168.88.128/25 || fail "overlapping CIDRs were not detected"
+if cidr_overlaps 192.168.88.0/24 192.168.100.0/24; then fail "disjoint CIDRs reported as overlapping"; fi
+pass "CIDR range overlap arithmetic"
+assert_cidr_unclaimed 192.168.100.0/24 "$tmp_config" || fail "valid non-overlapping Peer LAN rejected"
+if assert_cidr_unclaimed 192.168.88.128/25 "$tmp_config"; then fail "overlapping Peer LAN accepted"; fi
+if assert_cidr_unclaimed 10.13.0.0/24 "$tmp_config"; then fail "new LAN overlapping an existing interface accepted"; fi
+pass "Peer LAN and interface subnet conflict checks"
+assert_tunnel_ip_available 10.11.0.3 "$tmp_config" || fail "unused tunnel IP rejected"
+if assert_tunnel_ip_available 10.11.0.2 "$tmp_config"; then fail "existing Peer tunnel IP accepted twice"; fi
+if assert_tunnel_ip_available 192.168.88.10 "$tmp_config"; then fail "tunnel IP inside another Peer LAN accepted"; fi
+if assert_tunnel_ip_available 10.12.0.1 "$tmp_config"; then fail "other interface server address accepted as tunnel IP"; fi
+pass "cross-interface tunnel IP uniqueness checks"
