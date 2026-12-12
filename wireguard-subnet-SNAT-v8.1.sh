@@ -237,6 +237,39 @@ is_private_ip() {
     return 1
 }
 
+# Validate every pool entry before it can be reserved for per-device SNAT.
+# Special-purpose and documentation ranges are conservatively rejected.
+is_public_ipv4() {
+    local ip="${1:-}" a b c d
+    validate_ip "$ip" >/dev/null 2>&1 || return 1
+    IFS=. read -r a b c d <<< "$ip"
+    (( 10#$a != 0 && 10#$a != 10 && 10#$a != 127 && 10#$a < 224 )) || return 1
+    (( !(10#$a == 100 && 10#$b >= 64 && 10#$b <= 127) )) || return 1
+    (( !(10#$a == 169 && 10#$b == 254) )) || return 1
+    (( !(10#$a == 172 && 10#$b >= 16 && 10#$b <= 31) )) || return 1
+    (( !(10#$a == 192 && 10#$b == 168) )) || return 1
+    (( !(10#$a == 192 && 10#$b == 0 && (10#$c == 0 || 10#$c == 2)) )) || return 1
+    (( !(10#$a == 192 && 10#$b == 88 && 10#$c == 99) )) || return 1
+    (( !(10#$a == 198 && (10#$b == 18 || 10#$b == 19)) )) || return 1
+    (( !(10#$a == 198 && 10#$b == 51 && 10#$c == 100) )) || return 1
+    (( !(10#$a == 203 && 10#$b == 0 && 10#$c == 113) )) || return 1
+    (( !(10#$a == 255 && 10#$b == 255 && 10#$c == 255 && 10#$d == 255) )) || return 1
+    return 0
+}
+
+validate_public_ip_pool() {
+    local file="${1:-$PUBLIC_IP_FILE}" ip
+    local -A seen=()
+    [ -f "$file" ] || { err "公网 IP 池文件不存在: $file"; return 1; }
+    while IFS= read -r ip || [ -n "$ip" ]; do
+        [ -n "$ip" ] || continue
+        is_public_ipv4 "$ip" || { err "公网 IP 池包含无效或非全球单播地址: $ip"; return 1; }
+        [ -z "${seen[$ip]+x}" ] || { err "公网 IP 池存在重复地址: $ip"; return 1; }
+        seen["$ip"]=1
+    done < "$file"
+    [ "${#seen[@]}" -gt 0 ] || { err "公网 IP 池为空"; return 1; }
+}
+
 #-------------------------------------------------------------------------------
 # 网络辅助
 #-------------------------------------------------------------------------------
@@ -509,7 +542,11 @@ detect_public_ips() {
 
     [ -s "$PUBLIC_IP_FILE" ] || {
         err "未检测到公网 IP, 请手动写入 $PUBLIC_IP_FILE"
-    return 1
+        return 1
+    }
+    validate_public_ip_pool "$PUBLIC_IP_FILE" || {
+        err "检测结果包含不可用于 SNAT 的地址，请修正 $PUBLIC_IP_FILE"
+        return 1
     }
 
     [ -f "$RESERVED_IP_FILE" ] || \
@@ -528,6 +565,7 @@ init_resources() {
     chmod 700 "$STATE_DIR" 2>/dev/null || true
 
     [ -f "$PUBLIC_IP_FILE" ] || detect_public_ips || return 1
+    validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
     [ -f "$RESERVED_IP_FILE" ] || \
         head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE"
 
@@ -853,6 +891,7 @@ add_downstream_impl() {
 
     local wan; wan=$(get_wan_iface)
     [ -n "$wan" ] || { err "无默认 WAN 接口"; return 1; }
+    validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
 
     # 只列出 /24 及更宽的子网 (排除 /32 主机路由)
     local subnets=()
