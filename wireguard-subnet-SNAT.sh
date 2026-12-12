@@ -497,6 +497,12 @@ add_client_locked() {
     validate_subnet "$client_subnet" || return 1
     subnet_conflicts_with_existing || return 1
 
+    local dns_servers
+    read -r -p "客户端 DNS 上游 IPv4（逗号分隔，默认 8.8.8.8,1.1.1.1）: " dns_servers || return 1
+    dns_servers="${dns_servers:-8.8.8.8,1.1.1.1}"
+    validate_dns_servers "$dns_servers" || return 1
+    dns_servers="$DNS_SERVERS_NORMALIZED"
+
     client_private=$(wg genkey)
     client_public=$(echo "$client_private" | wg pubkey)
     server_public=$(wg show "$iface" public-key)
@@ -542,6 +548,7 @@ add_client_locked() {
 [Interface]
 PrivateKey = $client_private
 Address = $client_tunnel_ip/24
+DNS = $dns_servers
 
 [Peer]
 PublicKey = $server_public
