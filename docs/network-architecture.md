@@ -1,0 +1,47 @@
+# WireGuard Lite Network Architecture
+
+## Decision
+
+The project uses one unified IPv4 forwarding path:
+
+**Downstream device -> client router -> WireGuard tunnel -> server routing -> per-device SNAT -> Internet / direct DNS upstream.**
+
+Return traffic is handled by Linux conntrack reverse NAT and the normal route back to the matching WireGuard peer.
+
+## Explicit scope
+
+- All downstream IPv4 Internet traffic, including DNS, is routed through WireGuard.
+- DNS is direct to the DNS servers configured on downstream devices. No local DNS proxy, DNS cache, DNS interception, or DNS-specific NAT subsystem is introduced.
+- Per-device SNAT remains the source of public IPv4 identity.
+- UDP/53 and TCP/53 use the same routing, SNAT, forwarding, and conntrack path as other traffic.
+- DoH and DoT are ordinary application traffic and follow the same full-tunnel route.
+- The client router must not source-NAT downstream LAN addresses before they enter WireGuard.
+- The server peer AllowedIPs must include the client's tunnel /32 and its downstream LAN subnet.
+- The server must have a valid upstream route for every SNAT public IPv4. A configured SNAT address alone does not prove upstream reachability.
+
+## Forwarding and firewall requirements
+
+1. Enable IPv4 forwarding.
+2. Permit authorized WireGuard-to-WAN forwarding.
+3. Permit WAN-to-WireGuard packets only when conntrack marks them ESTABLISHED or RELATED.
+4. Keep client-to-client forwarding closed by default.
+5. Bind per-device SNAT rules to the actual WAN egress interface when the topology is known.
+6. Preserve existing administrator firewall policy; do not flush global firewall chains.
+7. Validate reverse-path filtering and policy routing for multi-WAN / asymmetric-routing environments rather than globally disabling rp_filter.
+
+## Persistence and lifecycle
+
+- Persist only project-managed rules and mappings.
+- Restore SNAT and forwarding rules idempotently.
+- Never start or restart an interface merely because it is currently inactive; preserve administrator stop state.
+- Use a lock for allocation, mapping updates, and restore operations.
+- Do not release a public IP until its rule and mapping cleanup has succeeded.
+
+## Acceptance tests
+
+- Two downstream devices receive distinct public IPv4 egress identities.
+- DNS UDP/53 and TCP/53 requests use the same per-device public IPv4 as ordinary traffic.
+- Conntrack reverses SNAT and the response returns through the correct WireGuard peer.
+- Multiple peers with distinct LAN subnets do not overlap.
+- Missing upstream routing, blocked forwarding, or unreachable DNS is reported as a failure, not a success.
+- Reboot restoration does not start administratively stopped WireGuard interfaces.
