@@ -11,6 +11,20 @@ CLIENT_DIR="$CONFIG_DIR/clients"
 PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
 USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
 LOG_FILE="/var/log/wireguard-lite.log"
+LOCK_FILE="/run/lock/wireguard-lite.lock"
+
+# All operations that mutate interfaces, peer subnets, mappings, or IP reservations
+# share one exclusive lock. The worker runs in a subshell so the FD closes on return.
+run_with_network_lock() {
+    local action="$1"
+    shift
+    mkdir -p "$(dirname "$LOCK_FILE")" || return 1
+    (
+        exec 9>"$LOCK_FILE"
+        flock -x 9 || exit 1
+        "$action" "$@"
+    )
+}
 
 # ========================
 # 初始化函数
@@ -345,6 +359,10 @@ allocate_public_ips() {
 # 核心功能函数
 # ========================
 create_interface() {
+    run_with_network_lock create_interface_locked "$@"
+}
+
+create_interface_locked() {
     init_resources
     echo "正在创建WireGuard接口..."
     log "创建接口开始"
@@ -404,6 +422,10 @@ EOF
 # 添加客户端（路由器）
 # ========================
 add_client() {
+    run_with_network_lock add_client_locked "$@"
+}
+
+add_client_locked() {
     echo "正在添加路由型客户端..."
     log "添加路由型客户端开始"
     
@@ -502,6 +524,10 @@ EOF
 # 下游设备管理（使用SNAT）
 # ========================
 add_downstream() {
+    run_with_network_lock add_downstream_locked "$@"
+}
+
+add_downstream_locked() {
     echo "正在添加下游设备（SNAT）..."
     log "添加下游设备开始"
     
@@ -598,6 +624,10 @@ add_downstream() {
 }
 
 delete_downstream() {
+    run_with_network_lock delete_downstream_locked "$@"
+}
+
+delete_downstream_locked() {
     echo "正在删除下游设备（SNAT）..."
     log "删除下游设备开始"
     
@@ -692,6 +722,10 @@ restart_interface() {
 }
 
 delete_interface() {
+    run_with_network_lock delete_interface_locked "$@"
+}
+
+delete_interface_locked() {
     iface=$(select_interface)
     local select_status=$?
     if [ "$select_status" -ne 0 ]; then
@@ -733,6 +767,10 @@ delete_interface() {
 }
 
 uninstall_wireguard() {
+    run_with_network_lock uninstall_wireguard_locked "$@"
+}
+
+uninstall_wireguard_locked() {
     read -p "确认完全卸载？(y/N) " confirm
     [[ "$confirm" =~ ^[Yy]$ ]] || return
     
