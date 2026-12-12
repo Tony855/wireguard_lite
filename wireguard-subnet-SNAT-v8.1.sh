@@ -358,30 +358,37 @@ _del_forward() {
 _add_input_rule() {
     local wan="$1" port="$2"
     [ -n "$wan" ] && [ -n "$port" ] || return 1
-    iptables -C INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null || \
-        iptables -A INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT
-    # 清理可能存在的旧格式 (无 -i 限制)
-    iptables -D INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null || true
+    iptables -C INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null && return 0
+    iptables -A INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT
 }
 
 # 删除接口的 INPUT 放行规则 (两种格式都尝试)
 _del_input_rule() {
     local wan="$1" port="$2"
-    [ -n "$port" ] || return 0
-    [ -n "$wan" ] && \
-        iptables -D INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null || true
-    iptables -D INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null || true
+    [ -n "$wan" ] && [ -n "$port" ] || return 0
+    while iptables -D INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null; do :; done
 }
 
 save_rules() {
-    mkdir -p "$(dirname "$IPTABLES_RULES")"
-    if ! iptables-save > "$IPTABLES_RULES" 2>/dev/null; then
-        warn "iptables-save 写入 $IPTABLES_RULES 失败"
+    local tmp
+    mkdir -p "$(dirname "$IPTABLES_RULES")" || return 1
+    tmp=$(mktemp "${IPTABLES_RULES}.XXXXXX") || return 1
+    if ! iptables-save > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        warn "iptables-save 导出失败，保留原持久化文件"
+        return 1
+    fi
+    chmod --reference="$IPTABLES_RULES" "$tmp" 2>/dev/null || chmod 600 "$tmp" 2>/dev/null || true
+    if ! mv -f "$tmp" "$IPTABLES_RULES"; then
+        rm -f "$tmp"
+        warn "原子更新 $IPTABLES_RULES 失败"
         return 1
     fi
     if command -v netfilter-persistent >/dev/null 2>&1; then
-        netfilter-persistent save >/dev/null 2>&1 || \
+        netfilter-persistent save >/dev/null 2>&1 || {
             warn "netfilter-persistent save 失败"
+            return 1
+        }
     fi
     return 0
 }
@@ -428,7 +435,7 @@ reconcile_impl() {
         done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
     done
 
-    save_rules
+    save_rules || { err "防火墙持久化失败，reconcile 未完成"; return 1; }
     mkdir -p "$STATE_DIR"
     date +%s > "${STATE_DIR}/last_reconcile"
 
@@ -610,6 +617,9 @@ create_interface_impl() {
     read -rp "接口名 (如 wg1): " iface || return 1
     validate_iface "$iface" || return 1
     conf_exists "$iface" && { err "接口 $iface 已存在"; return 1; }
+    local wan
+    wan=$(get_wan_iface)
+    [ -n "$wan" ] || { err "未找到默认 WAN 接口，拒绝创建无法安全放行的接口"; return 1; }
 
     local server_ip
     read -rp "服务器隧道 IP (如 10.11.0.1): " server_ip || return 1
@@ -640,17 +650,25 @@ EOF
     local mf; mf=$(mapping_file "$iface")
     [ -f "$mf" ] || atomic_write_str "$mf" "{}"
 
-    local wan
-    wan=$(get_wan_iface)
-    if [ -n "$wan" ]; then
-        _add_input_rule "$wan" "$port"
-    else
-        # 退化为无 -i 限制
-        iptables -C INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null || \
-            iptables -A INPUT -p udp --dport "$port" -j ACCEPT
-    fi
+    _add_input_rule "$wan" "$port" || {
+        err "WireGuard INPUT 规则创建失败，清理接口"
+        systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
+        ip link delete "$iface" >/dev/null 2>&1 || true
+        rm -f "${CONFIG_DIR}/$iface.conf" "$mf"
+        rm -rf "${CLIENT_DIR}/$iface"
+        return 1
+    }
 
-    reconcile_impl 1
+    reconcile_impl 1 || {
+        err "防火墙规则重建失败，回收新建接口"
+        _del_input_rule "$wan" "$port"
+        systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
+        ip link delete "$iface" >/dev/null 2>&1 || true
+        rm -f "${CONFIG_DIR}/$iface.conf" "$mf"
+        rm -rf "${CLIENT_DIR}/$iface"
+        save_rules || warn "接口回收后的防火墙持久化失败"
+        return 1
+    }
     ok "接口 $iface 创建成功"
     info "  公钥: ${pub:0:24}..."
     info "  端口: $port"
@@ -1329,6 +1347,7 @@ uninstall_all_impl() {
     read -rp "确认完全卸载？将删除所有本脚本创建的接口和规则 (y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
+    remove_legacy_dnat || { err "清理旧版 DNAT 链失败，停止卸载"; return 1; }
     info "开始卸载..."
 
     local wan f iface
