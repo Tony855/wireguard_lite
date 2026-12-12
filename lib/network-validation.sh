@@ -34,6 +34,31 @@ cidr_to_range() {
         $(( (SUBNET_START >> 8) & 255 )) $(( SUBNET_START & 255 )))
 }
 
+# Validate a comma-separated list of IPv4 DNS resolvers and normalize spacing.
+validate_dns_servers() {
+    local input="${1:-}" item
+    local -a entries=() normalized=()
+    [[ -n "$input" ]] || { echo "DNS 服务器列表不能为空" >&2; return 1; }
+    IFS=',' read -r -a entries <<< "$input"
+    (( ${#entries[@]} >= 1 && ${#entries[@]} <= 4 )) || {
+        echo "DNS 服务器数量必须为 1 至 4 个" >&2
+        return 1
+    }
+    for item in "${entries[@]}"; do
+        item="${item//[[:space:]]/}"
+        ipv4_to_int "$item" || {
+            echo "DNS 服务器 IPv4 无效: $item" >&2
+            return 1
+        }
+        [[ "$item" != "0.0.0.0" ]] || {
+            echo "DNS 服务器不能是 0.0.0.0" >&2
+            return 1
+        }
+        normalized+=("$item")
+    done
+    DNS_SERVERS_NORMALIZED=$(IFS=', '; printf '%s' "${normalized[*]}")
+}
+
 validate_subnet() {
     local input="$1"
     if ! cidr_to_range "$input"; then
