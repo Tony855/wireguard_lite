@@ -243,20 +243,22 @@ is_public_ipv4() {
     local ip="${1:-}" a b c d
     validate_ip "$ip" >/dev/null 2>&1 || return 1
     IFS=. read -r a b c d <<< "$ip"
-    (( 10#$a != 0 && 10#$a != 10 && 10#$a != 127 && 10#$a < 224 )) || return 1
-    (( !(10#$a == 100 && 10#$b >= 64 && 10#$b <= 127) )) || return 1
-    (( !(10#$a == 169 && 10#$b == 254) )) || return 1
-    (( !(10#$a == 172 && 10#$b >= 16 && 10#$b <= 31) )) || return 1
-    (( !(10#$a == 192 && 10#$b == 168) )) || return 1
-    (( !(10#$a == 192 && 10#$b == 0 && (10#$c == 0 || 10#$c == 2)) )) || return 1
-    (( !(10#$a == 192 && 10#$b == 88 && 10#$c == 99) )) || return 1
-    (( !(10#$a == 198 && (10#$b == 18 || 10#$b == 19)) )) || return 1
-    (( !(10#$a == 198 && 10#$b == 51 && 10#$c == 100) )) || return 1
-    (( !(10#$a == 203 && 10#$b == 0 && 10#$c == 113) )) || return 1
-    (( !(10#$a == 255 && 10#$b == 255 && 10#$c == 255 && 10#$d == 255) )) || return 1
+    a=$((10#$a)); b=$((10#$b)); c=$((10#$c)); d=$((10#$d))
+
+    # Only globally routable unicast addresses; reject special-use blocks.
+    (( a != 0 && a != 10 && a != 127 && a < 224 )) || return 1
+    (( a == 100 && b >= 64 && b <= 127 )) && return 1
+    (( a == 169 && b == 254 )) && return 1
+    (( a == 172 && b >= 16 && b <= 31 )) && return 1
+    (( a == 192 && b == 168 )) && return 1
+    (( a == 192 && b == 0 && (c == 0 || c == 2) )) && return 1
+    (( a == 192 && b == 88 && c == 99 )) && return 1
+    (( a == 198 && (b == 18 || b == 19) )) && return 1
+    (( a == 198 && b == 51 && c == 100 )) && return 1
+    (( a == 203 && b == 0 && c == 113 )) && return 1
+    (( a == 255 && b == 255 && c == 255 && d == 255 )) && return 1
     return 0
 }
-
 validate_public_ip_pool() {
     local file="${1:-$PUBLIC_IP_FILE}" ip
     local -A seen=()
