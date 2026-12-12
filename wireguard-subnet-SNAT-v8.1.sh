@@ -227,7 +227,8 @@ validate_dns_servers() {
         [[ "$item" != "0.0.0.0" ]] || { err "DNS 服务器不能是 0.0.0.0"; return 1; }
         normalized+=("$item")
     done
-    DNS_SERVERS_NORMALIZED=$(IFS=', '; printf '%s' "${normalized[*]}")
+    DNS_SERVERS_NORMALIZED=$(printf '%s, ' "${normalized[@]}")
+    DNS_SERVERS_NORMALIZED="${DNS_SERVERS_NORMALIZED%, }"
 }
 
 validate_port() {
