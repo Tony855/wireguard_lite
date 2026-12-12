@@ -976,6 +976,60 @@ add_downstream_impl() {
     info "  内网 IP: ${avail[*]}"
     show_remaining_public_ips
 }
+delete_downstream_impl() {
+    local iface; iface=$(select_interface) || return $?
+    local mf; mf=$(mapping_file "$iface")
+    [ -f "$mf" ] || { err "映射文件不存在"; return 1; }
+    jq -e 'type == "object"' "$mf" >/dev/null 2>&1 || {
+        err "映射文件格式无效: $mf"
+        return 1
+    }
+
+    local wan; wan=$(get_wan_iface)
+    [ -n "$wan" ] || { err "无默认 WAN 接口，拒绝修改映射"; return 1; }
+
+    info "当前映射:"
+    jq -r 'to_entries[] | "  \(.key) => \(.value)"' "$mf"
+
+    local target
+    read -rp "输入内网 IP (或 all): " target || return 1
+    if [ "$target" != "all" ]; then
+        local pub
+        pub=$(jq -r --arg k "$target" '.[$k] // empty' "$mf") || return 1
+        [ -n "$pub" ] || { err "未找到: $target"; return 1; }
+    else
+        [ "$(jq 'length' "$mf")" -gt 0 ] || { info "没有下游映射"; return 0; }
+    fi
+
+    local backup
+    backup=$(mktemp "${mf}.backup.XXXXXX") || return 1
+    cp -p "$mf" "$backup" || { rm -f "$backup"; return 1; }
+
+    if [ "$target" = "all" ]; then
+        atomic_write_str "$mf" "{}" || { mv -f "$backup" "$mf"; return 1; }
+    else
+        atomic_jq "$mf" --arg k "$target" 'del(.[$k])' || {
+            mv -f "$backup" "$mf"
+            err "更新映射失败"
+            return 1
+        }
+    fi
+
+    if ! reconcile_impl 1; then
+        warn "删除后的规则重建失败，恢复原映射"
+        mv -f "$backup" "$mf" || {
+            err "映射回滚失败: $mf"
+            return 1
+        }
+        reconcile_impl 1 || warn "原状态防火墙恢复仍失败，请检查 iptables"
+        return 1
+    fi
+    rm -f "$backup"
+
+    [ "$target" = "all" ] && ok "所有下游映射已删除" || ok "下游映射已删除: $target"
+    show_remaining_public_ips
+}
+
 #-------------------------------------------------------------------------------
 # 状态显示
 #-------------------------------------------------------------------------------
