@@ -42,8 +42,6 @@ allocate_downstream_ips "192.168.50.0/24" 3 || fail "address allocation failed"
 [[ "${DOWNSTREAM_IPS[*]}" == "192.168.50.3 192.168.50.4 192.168.50.5" ]] || fail "allocation reused an existing mapped address: ${DOWNSTREAM_IPS[*]}"
 pass "mapped downstream addresses are not reused"
 
-echo "All network validation tests passed."
-
 # Exact SNAT rule matching and cleanup with mocked iptables state.
 MOCK_RULES=$(cat <<'RULES'
 -A POSTROUTING -s 192.168.1.2/32 -o eth0 -j SNAT --to-source 198.51.100.10
@@ -90,6 +88,8 @@ printf '192.168.1.1\n' > "$TMP_DIR/public-ips.txt"
 if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "private IPv4 accepted in public pool"; fi
 printf '100.64.1.1\n' > "$TMP_DIR/public-ips.txt"
 if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "CGNAT IPv4 accepted in public pool"; fi
+printf '203.0.113.10\n' > "$TMP_DIR/public-ips.txt"
+if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "documentation IPv4 accepted in public pool"; fi
 printf '300.1.1.1\n' > "$TMP_DIR/public-ips.txt"
 if validate_public_ip_pool "$TMP_DIR/public-ips.txt" 2>/dev/null; then fail "invalid IPv4 accepted in public pool"; fi
 printf '8.8.8.8\n8.8.8.8\n' > "$TMP_DIR/public-ips.txt"
