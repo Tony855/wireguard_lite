@@ -199,7 +199,7 @@ grep -Fq 'readonly SCRIPT_VERSION="8.2.1"' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh
 grep -Fq 'readonly SCRIPT_VERSION="8.2.1"' "$SCRIPT_DIR/wireguard-subnet-SNAT-v8.1.sh" || fail "v8.1 compatibility entry point release version is not 8.2.1"
 for script in "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" "$SCRIPT_DIR/wireguard-subnet-SNAT-v8.1.sh"; do
     grep -Fq 'AllowedIPs = 0.0.0.0/0' "$script" || fail "full-tunnel route missing in $(basename "$script")"
-    grep -Fq 'DNS = $dns_servers' "$script" || fail "configured DNS upstream missing in $(basename "$script")"
+    grep -Eq 'DNS = \\$(\\{)?dns_servers(\\})?' "$script" || fail "configured DNS upstream missing in $(basename "$script")"
     if grep -Eq -- '--dport[[:space:]]+53|--sport[[:space:]]+53|--to-ports[[:space:]]+53|--on-port[[:space:]]+53' "$script"; then
         fail "DNS-specific redirect/port translation found in $(basename "$script")"
     fi
