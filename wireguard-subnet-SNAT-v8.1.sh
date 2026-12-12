@@ -217,6 +217,55 @@ validate_port() {
         err "端口无效: ${1:-}"; return 1
     }
 }
+# Server-side IPv4 route overlap validation.
+ipv4_to_uint() {
+    local ip="${1:-}" a b c d
+    validate_ip "$ip" || return 1
+    IFS=. read -r a b c d <<< "$ip"
+    printf '%u\n' "$(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d ))"
+}
+cidr_to_range() {
+    local cidr="${1:-}" ip mask addr bits mask_value first last
+    validate_subnet "$cidr" || return 1
+    ip="${cidr%/*}"; mask="${cidr#*/}"; bits=$((10#$mask))
+    addr=$(ipv4_to_uint "$ip") || return 1
+    if (( bits == 0 )); then mask_value=0; else mask_value=$(( (0xffffffff << (32 - bits)) & 0xffffffff )); fi
+    first=$((addr & mask_value)); last=$((first | (0xffffffff ^ mask_value)))
+    printf '%s %s\n' "$first" "$last"
+}
+cidr_overlaps() {
+    local af al bf bl
+    read -r af al <<< "$(cidr_to_range "$1")" || return 1
+    read -r bf bl <<< "$(cidr_to_range "$2")" || return 1
+    (( af <= bl && bf <= al ))
+}
+list_config_cidrs() {
+    local root="${1:-$CONFIG_DIR}" conf iface section
+    for conf in "$root"/*.conf; do
+        [ -f "$conf" ] || continue; iface=$(basename "$conf" .conf)
+        awk '/^\\[Interface\\]/{s=1;next} /^\\[/{s=0} s && /^[[:space:]]*Address[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'I|%s|%s\n' "$iface" "$section";; esac; done
+        awk '/^\\[Peer\\]/{p=1;next} /^\\[/{p=0} p && /^[[:space:]]*AllowedIPs[[:space:]]*=/{sub(/^[^=]*=/, "");print}' "$conf" | tr ',' '\n' | tr -d '[:space:]' | while IFS= read -r section; do case "$section" in *.*/*) printf 'P|%s|%s\n' "$iface" "$section";; esac; done
+    done
+}
+assert_cidr_unclaimed() {
+    local candidate="$1" root="${2:-$CONFIG_DIR}" row kind iface route
+    while IFS='|' read -r kind iface route; do
+        [ -n "$route" ] || continue
+        cidr_to_range "$route" >/dev/null || { err "现有服务器路由 CIDR 无效: $iface $route"; return 1; }
+        if cidr_overlaps "$candidate" "$route"; then err "路由冲突: $candidate 与 $iface 的 $route 重叠"; return 1; fi
+    done < <(list_config_cidrs "$root")
+    return 0
+}
+assert_tunnel_ip_available() {
+    local candidate="$1" root="${2:-$CONFIG_DIR}" row kind iface route host
+    while IFS='|' read -r kind iface route; do
+        [ -n "$route" ] || continue
+        if [ "$kind" = I ]; then host="${route%/*}"; [ "$host" = "$candidate" ] && { err "隧道 IP $candidate 与接口 $iface 的服务器地址冲突"; return 1; }; continue; fi
+        cidr_to_range "$route" >/dev/null || { err "现有 Peer AllowedIPs 无效: $iface $route"; return 1; }
+        if cidr_overlaps "$candidate/32" "$route"; then err "隧道 IP $candidate 与接口 $iface 的 Peer 路由 $route 冲突"; return 1; fi
+    done < <(list_config_cidrs "$root")
+    return 0
+}
 
 # 判断是否为非公网地址 (含 CGNAT / benchmark / multicast / reserved)
 is_private_ip() {
@@ -634,6 +683,7 @@ create_interface_impl() {
     read -rp "服务器隧道 IP (如 10.11.0.1): " server_ip || return 1
     validate_ip "$server_ip" || return 1
     server_ip="${server_ip}/24"
+    assert_cidr_unclaimed "$server_ip" || return 1
 
     local port priv pub
     port=$(_alloc_listen_port) || { err "无法分配监听端口"; return 1; }
@@ -759,6 +809,7 @@ add_client_impl() {
     local subnet
     read -rp "客户端路由子网 (如 192.168.88.0/24): " subnet || return 1
     validate_subnet "$subnet" || return 1
+    assert_cidr_unclaimed "$subnet" || return 1
 
     # 接口必须运行以获取公钥
     if ! iface_link_exists "$iface"; then
@@ -801,6 +852,7 @@ add_client_impl() {
         [ "$found" -eq 0 ] && { client_ip="$candidate"; break; }
     done
     [ -n "$client_ip" ] || { err "无可用隧道 IP"; return 1; }
+    assert_tunnel_ip_available "$client_ip" || return 1
 
     # 构建新配置
     local tmp_conf
@@ -1530,4 +1582,6 @@ main() {
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
