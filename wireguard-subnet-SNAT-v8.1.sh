@@ -270,6 +270,18 @@ validate_public_ip_pool() {
     [ "${#seen[@]}" -gt 0 ] || { err "公网 IP 池为空"; return 1; }
 }
 
+validate_reserved_public_ip() {
+    [ -f "$RESERVED_IP_FILE" ] || return 0
+    local -a entries=()
+    mapfile -t entries < "$RESERVED_IP_FILE"
+    [ "${#entries[@]}" -eq 1 ] || { err "服务器保留公网 IP 文件必须且只能包含一个地址"; return 1; }
+    is_public_ipv4 "${entries[0]}" || { err "服务器保留地址不是有效全球单播 IPv4"; return 1; }
+    grep -qxF "${entries[0]}" "$PUBLIC_IP_FILE" || {
+        err "服务器保留地址不在公网 IP 池中: ${entries[0]}"
+        return 1
+    }
+}
+
 #-------------------------------------------------------------------------------
 # 网络辅助
 #-------------------------------------------------------------------------------
@@ -561,6 +573,7 @@ init_resources() {
     validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
     [ -f "$RESERVED_IP_FILE" ] || \
         head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE"
+    validate_reserved_public_ip || return 1
 
     ensure_chains
 }
