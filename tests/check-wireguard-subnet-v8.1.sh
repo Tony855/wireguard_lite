@@ -106,6 +106,7 @@ POOL_HARNESS="$(
         sed -n '/^validate_ip() {/,/^}/p' "$SCRIPT"
         sed -n '/^is_public_ipv4() {/,/^}/p' "$SCRIPT"
         sed -n '/^validate_public_ip_pool() {/,/^}/p' "$SCRIPT"
+        sed -n '/^validate_reserved_public_ip() {/,/^}/p' "$SCRIPT"
     }
 )"
 err() { :; }
@@ -129,6 +130,24 @@ if validate_public_ip_pool "$POOL_FILE" >/dev/null 2>&1; then
     fail "empty public IPv4 pool accepted"
 fi
 grep -Fq 'validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1' "$SCRIPT" || fail "initialization does not validate the pool"
+
+PUBLIC_IP_FILE="$POOL_FILE"
+RESERVED_IP_FILE="$POOL_FILE.reserved"
+printf '8.8.8.8\\n1.1.1.1\\n' > "$POOL_FILE"
+printf '8.8.8.8\\n' > "$RESERVED_IP_FILE"
+validate_reserved_public_ip || fail "valid reserved server address rejected"
+printf '9.9.9.9\\n' > "$RESERVED_IP_FILE"
+if validate_reserved_public_ip >/dev/null 2>&1; then
+    fail "reserved server address outside the public pool accepted"
+fi
+printf '8.8.8.8\\n1.1.1.1\\n' > "$POOL_FILE"
+rm -f "$RESERVED_IP_FILE"
+if grep -Eq 'api\\.ipify\\.org|169\\.254\\.169\\.254/latest/meta-data/public-ipv4' "$SCRIPT"; then
+    fail "external NAT identity is still auto-discovered as a SNAT pool address"
+fi
+if [ "$(grep -Fc 'validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1' "$SCRIPT")" -lt 2 ]; then
+    fail "pool validation is not enforced during init and downstream allocation"
+fi
 pass "public IPv4 pool rejects malformed, duplicate, private, special-use and documentation addresses"
 
 echo "v8.1 per-device SNAT / conntrack / no-inbound-DNAT checks passed"
