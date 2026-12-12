@@ -71,8 +71,9 @@ assert_cidr_unclaimed 192.168.100.0/24 "$tmp_config" || fail "valid non-overlapp
 if assert_cidr_unclaimed 192.168.88.128/25 "$tmp_config"; then fail "overlapping Peer LAN accepted"; fi
 if assert_cidr_unclaimed 10.13.0.0/24 "$tmp_config"; then fail "new LAN overlapping an existing interface accepted"; fi
 pass "Peer LAN and interface subnet conflict checks"
-assert_tunnel_ip_available 10.11.0.3 "$tmp_config" || fail "unused tunnel IP rejected"
-if assert_tunnel_ip_available 10.11.0.2 "$tmp_config"; then fail "existing Peer tunnel IP accepted twice"; fi
-if assert_tunnel_ip_available 192.168.88.10 "$tmp_config"; then fail "tunnel IP inside another Peer LAN accepted"; fi
-if assert_tunnel_ip_available 10.12.0.1 "$tmp_config"; then fail "other interface server address accepted as tunnel IP"; fi
+assert_tunnel_ip_available 10.11.0.3 wg0 "$tmp_config" || fail "unused tunnel IP rejected"
+if assert_tunnel_ip_available 10.11.0.2 wg0 "$tmp_config"; then fail "existing Peer tunnel IP accepted twice"; fi
+if assert_tunnel_ip_available 192.168.88.10 wg0 "$tmp_config"; then fail "tunnel IP inside another Peer LAN accepted"; fi
+if assert_tunnel_ip_available 10.12.0.1 wg0 "$tmp_config"; then fail "other interface server address accepted as tunnel IP"; fi
+if assert_tunnel_ip_available 10.12.0.3 wg0 "$tmp_config"; then fail "tunnel IP inside another interface subnet accepted"; fi
 pass "cross-interface tunnel IP uniqueness checks"
