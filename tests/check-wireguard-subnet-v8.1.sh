@@ -8,6 +8,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
 bash -n "$SCRIPT"
+grep -Fq 'readonly SCRIPT_VERSION="8.2.1"' "$SCRIPT" || fail "v8.1 compatibility entry point release version is not 8.2.1"
 
 if grep -Eq '_add_dnat|_del_dnat|CHAIN_DNAT|DNAT --to-destination' "$SCRIPT"; then
     echo "inbound DNAT implementation must not exist" >&2
@@ -40,6 +41,7 @@ debug() { :; }
 eval "$HARNESS"
 
 declare -a MOCK_RULES=()
+MOCK_FAIL_RULE=""
 iptables() {
     local -a args=("$@")
     local i action="" key
@@ -50,6 +52,9 @@ iptables() {
     done
     [ -n "$action" ] || return 0
     key="${args[*]:0:i} ${args[*]:i+1}"
+    if [[ "$action" == "-A" && -n "$MOCK_FAIL_RULE" && "$key" == "$MOCK_FAIL_RULE" ]]; then
+        return 1
+    fi
     case "$action" in
         -C)
             for rule in "${MOCK_RULES[@]}"; do
@@ -98,6 +103,18 @@ fi
 _del_forward wg0 eth0
 [ "${#MOCK_RULES[@]}" -eq 1 ] || fail "interface forwarding cleanup removed global INVALID guard or left interface rules"
 pass "Conntrack blocks unsolicited inbound sessions and cleans interface-specific rules"
+
+# Failure injection: a failed return-path insertion must remove the temporary outbound rule.
+MOCK_RULES=()
+MOCK_FAIL_RULE='WG_FORWARD -i eth0 -o wg9 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT'
+if _add_forward wg9 eth0; then
+    fail "return-path insertion failure was reported as success"
+fi
+unset 'MOCK_FAIL_RULE'
+[ "${#MOCK_RULES[@]}" -eq 1 ] || fail "failed setup left a partial outbound rule"
+[[ "${MOCK_RULES[0]}" == 'WG_FORWARD -m conntrack --ctstate INVALID -j DROP' ]] || fail "failure cleanup removed or altered global INVALID guard"
+pass "return-path failure removes partial per-interface forwarding state"
+
 
 
 # Public IPv4 pool validation: global-unicast only, unique, canonical dotted decimal.
