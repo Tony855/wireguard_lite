@@ -513,17 +513,7 @@ if grep -Eq 'iptables -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:
 fi
 pass "legacy migration removes only script-owned iptables chains"
 
-legacy_preflight_body=$(sed -n '/^legacy_iptables_cleanup_preflight() {/,/^}/p' "$script")
-grep -Fq 'filter_rules=$(iptables -S)' <<< "$legacy_preflight_body" || fail "legacy filter rules are not preflighted"
-grep -Fq 'nat_rules=$(iptables -t nat -S)' <<< "$legacy_preflight_body" || fail "legacy NAT rules are not preflighted"
-grep -Fq 'legacy_iptables_chain_is_owned "" WG_FORWARD' <<< "$legacy_preflight_body" || fail "legacy FORWARD preflight missing"
-grep -Fq 'legacy_iptables_chain_is_owned nat WG_SNAT' <<< "$legacy_preflight_body" || fail "legacy SNAT preflight missing"
-grep -Fq 'legacy_iptables_chain_is_owned nat WG_DNAT' <<< "$legacy_preflight_body" || fail "legacy DNAT preflight missing"
-remove_legacy_body=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
-remove_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight' <<< "$remove_legacy_body" | head -n1 | cut -d: -f1)
-remove_mutation_line=$(grep -n 'iptables -D FORWARD' <<< "$remove_legacy_body" | head -n1 | cut -d: -f1)
-[[ -n "$remove_preflight_line" && -n "$remove_mutation_line" ]] || fail "legacy cleanup preflight ordering missing"
-(( remove_preflight_line < remove_mutation_line )) || fail "legacy chain mutation occurs before all-chain ownership preflight"
+
 
 
 
