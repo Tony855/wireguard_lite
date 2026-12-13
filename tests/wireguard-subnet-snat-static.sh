@@ -67,7 +67,7 @@ pass "mapped-interface preflight preserves active rules"
 # Health checks must not issue an invalid -o "" SNAT query when WAN is absent.
 health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
 snat_probe_line=$(printf '%s\\n' "$health_body" | grep -n 'iptables -t nat -C "$CHAIN_SNAT"' | cut -d: -f1)
-wan_guard_line=$(printf '%s\\n' "$health_body" | grep -n 'if \\[ -n "$wan" \\]; then' | tail -n1 | cut -d: -f1)
+wan_guard_line=$(printf '%s\\n' "$health_body" | grep -nF 'if [ -n "$wan" ]; then' | tail -n1 | cut -d: -f1)
 [[ -n "$snat_probe_line" && -n "$wan_guard_line" ]] || fail "WAN-guarded health SNAT probe missing"
 (( wan_guard_line < snat_probe_line )) || fail "health check probes SNAT with empty WAN"
 pass "health check tolerates missing WAN without malformed SNAT probe"
