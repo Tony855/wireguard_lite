@@ -1217,106 +1217,80 @@ show_interface_status_impl() {
 }
 
 show_firewall_status() {
-    printf '\n%s===== 防火墙状态 =====%s\n' "$C_BLU" "$C_RST"
-    printf '自定义链: %s / %s\n\n' "$CHAIN_SNAT" "$CHAIN_FORWARD"
-    printf 'SNAT:\n'
-    iptables -t nat -S "$CHAIN_SNAT" 2>/dev/null | sed 's/^/  /' || true
-    printf '\nFORWARD:\n'
-    iptables -S "$CHAIN_FORWARD" 2>/dev/null | sed 's/^/  /' || true
-
-    printf '\nconntrack: %s\n' \
-        "$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo N/A)"
+    printf '\n%s===== nftables 防火墙状态 =====%s\n' "$C_BLU" "$C_RST"
+    printf 'inet wg_subnet forward/input:\n'
+    nft -a list table inet wg_subnet 2>/dev/null | sed 's/^/  /' || true
+    printf '\nip wg_subnet_nat postrouting:\n'
+    nft -a list table ip wg_subnet_nat 2>/dev/null | sed 's/^/  /' || true
+    printf '\nconntrack: %s\n' "$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo N/A)"
 }
 
 health_check_impl() {
-    printf '\n%s===== 健康检查 =====%s\n' "$C_BLU" "$C_RST"
-    local issues=0
-
-    if [ -f "${STATE_DIR}/reconcile_failed" ]; then
-        warn "上次 reconcile 规则重建失败，当前 WG 转发处于 fail-closed 状态"
-        issues=$((issues + 1))
-    fi
-
-    iptables -t nat -L "$CHAIN_SNAT" >/dev/null 2>&1 || {
-        warn "链 $CHAIN_SNAT 缺失"; issues=$((issues + 1))
-    }
-    iptables -L "$CHAIN_FORWARD" >/dev/null 2>&1 || {
-        warn "链 $CHAIN_FORWARD 缺失"; issues=$((issues + 1))
-    }
-
-    iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT" 2>/dev/null || {
-        warn "POSTROUTING 未挂载 $CHAIN_SNAT"; issues=$((issues + 1))
-    }
-    iptables -C FORWARD -j "$CHAIN_FORWARD" 2>/dev/null || {
-        warn "FORWARD 未挂载 $CHAIN_FORWARD"; issues=$((issues + 1))
-    }
-
-    local wan; wan=$(get_wan_iface)
+    printf '\n%s===== nftables 健康检查 =====%s\n' "$C_BLU" "$C_RST"
+    local issues=0 wan
+    wan=$(get_wan_iface)
     [ -n "$wan" ] || { warn "未找到默认 WAN 接口"; issues=$((issues + 1)); }
-    if iptables -t nat -C PREROUTING -j WG_DNAT 2>/dev/null; then
-        warn "发现旧版 WG_DNAT 仍挂载 PREROUTING"
+
+    nft list chain inet wg_subnet forward >/dev/null 2>&1 || {
+        warn "nftables forward chain 缺失"; issues=$((issues + 1))
+    }
+    nft list chain inet wg_subnet input >/dev/null 2>&1 || {
+        warn "nftables input chain 缺失"; issues=$((issues + 1))
+    }
+    nft list chain ip wg_subnet_nat postrouting >/dev/null 2>&1 || {
+        warn "nftables SNAT chain 缺失"; issues=$((issues + 1))
+    }
+    if [ -f "\${STATE_DIR}/reconcile_failed" ]; then
+        warn "上次 nftables reconcile 失败: $(cat "\${STATE_DIR}/reconcile_failed" 2>/dev/null)"
         issues=$((issues + 1))
     fi
 
-    local f iface port dip pub
+    local f iface port dip pub forward_rules input_rules nat_rules
+    forward_rules=$(nft -a list chain inet wg_subnet forward 2>/dev/null || true)
+    input_rules=$(nft -a list chain inet wg_subnet input 2>/dev/null || true)
+    nat_rules=$(nft -a list chain ip wg_subnet_nat postrouting 2>/dev/null || true)
     for f in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$f" ] || continue
-        iface=$(basename "$f" | sed 's/^route_mappings_//; s/\.json$//')
+        iface=$(basename "$f" | sed 's/^route_mappings_//; s/[.]json$//')
         conf_exists "$iface" || {
-            warn "接口 $iface 有映射但配置缺失"
-            issues=$((issues + 1))
-            continue
+            warn "接口 $iface 有映射但配置缺失"; issues=$((issues + 1)); continue
         }
-
         port=$(iface_listen_port "$iface")
-        if [ -n "$port" ] && [ -n "$wan" ]; then
-            iptables -C INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null || {
-                warn "缺少受 WAN 接口限制的 INPUT 放行: $iface port=$port"
-                issues=$((issues + 1))
-            }
-        fi
-
         if [ -n "$wan" ]; then
-            iptables -C "$CHAIN_FORWARD" -i "$iface" -o "$wan" -j ACCEPT 2>/dev/null || {
-                warn "缺少 WG 到 WAN 的转发规则: $iface"
-                issues=$((issues + 1))
+            if [ -n "$port" ] && ! grep -Fq "iifname \"$wan\" udp dport $port accept" <<< "$input_rules"; then
+                warn "缺少 nftables INPUT 放行: $iface port=$port"; issues=$((issues + 1))
+            fi
+            grep -Fq "iifname \"$iface\" oifname \"$wan\" accept" <<< "$forward_rules" || {
+                warn "缺少 WG 到 WAN 转发规则: $iface"; issues=$((issues + 1))
             }
-            iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$iface" -m conntrack \
-                --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || {
-                warn "缺少 Conntrack 回程规则: WAN -> $iface"
-                issues=$((issues + 1))
+            grep -Fq "iifname \"$wan\" oifname \"$iface\" ct state established,related accept" <<< "$forward_rules" || {
+                warn "缺少 Conntrack 回程规则: WAN -> $iface"; issues=$((issues + 1))
             }
-            iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$iface" -j DROP 2>/dev/null || {
-                warn "缺少 WAN -> $iface 非回程流量丢弃规则"
-                issues=$((issues + 1))
+            grep -Fq "iifname \"$wan\" oifname \"$iface\" drop" <<< "$forward_rules" || {
+                warn "缺少 WAN -> $iface 非回程丢弃规则"; issues=$((issues + 1))
             }
-            iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$iface" -j ACCEPT 2>/dev/null && {
-                warn "发现不安全的 WAN -> $iface 无状态 ACCEPT 规则"
-                issues=$((issues + 1))
-            }
-
+            if grep -Fq "iifname \"$wan\" oifname \"$iface\" accept" <<< "$forward_rules"; then
+                warn "发现无状态 WAN -> WG ACCEPT 规则: $iface"; issues=$((issues + 1))
+            fi
             while IFS=$'\t' read -r dip pub; do
                 [ -n "$dip" ] && [ -n "$pub" ] || continue
-                iptables -t nat -C "$CHAIN_SNAT" -s "$dip" -o "$wan" \
-                    -j SNAT --to-source "$pub" 2>/dev/null || {
-                    warn "缺少 SNAT: $dip => $pub"
-                    issues=$((issues + 1))
+                grep -Fq "ip saddr $dip oifname \"$wan\" snat to $pub" <<< "$nat_rules" || {
+                    warn "缺少 SNAT: $dip => $pub"; issues=$((issues + 1))
                 }
             done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
         fi
     done
-
     [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = "1" ] || {
         warn "ip_forward 未开启"; issues=$((issues + 1))
     }
-
     if [ "$issues" -eq 0 ]; then
-        ok "健康检查通过"
+        ok "nftables 健康检查通过"
         return 0
     fi
-    warn "发现 $issues 个问题, 建议执行菜单 10 (reconcile)"
+    warn "发现 $issues 个问题，建议执行菜单 10 (reconcile)"
     return 1
 }
+
 diagnose_impl() {
     local iface; iface=$(select_interface) || return $?
 
@@ -1337,9 +1311,9 @@ diagnose_impl() {
         "$(lsmod | grep -q wireguard && echo 已加载 || echo 未加载)"
     printf 'WAN 接口: %s\n' "$(get_wan_iface)"
     printf '监听端口: %s\n' "$(iface_listen_port "$iface")"
-    printf '链计数: SNAT=%s FWD=%s\n' \
-        "$(iptables -t nat -S "$CHAIN_SNAT" 2>/dev/null | grep -c '^-A' || true)" \
-        "$(iptables -S "$CHAIN_FORWARD" 2>/dev/null | grep -c '^-A' || true)"
+    printf '规则计数: SNAT=%s FWD=%s\n' \
+        "$(nft -a list chain ip wg_subnet_nat postrouting 2>/dev/null | grep -c 'add rule' || true)" \
+        "$(nft -a list chain inet wg_subnet forward 2>/dev/null | grep -c 'add rule' || true)"
 }
 
 #-------------------------------------------------------------------------------
