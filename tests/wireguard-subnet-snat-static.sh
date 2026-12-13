@@ -126,6 +126,38 @@ if grep -Fxq wg0 "$owned_state/managed_interfaces" 2>/dev/null; then fail "remov
 rm -rf "$owned_config" "$owned_state"
 pass "managed interface manifest and legacy ownership discovery"
 
+mock_service_active=1
+mock_link_exists=1
+mock_delete_fail=0
+systemctl() {
+    case "$1" in
+        stop) return 0 ;;
+        is-active) [ "$mock_service_active" -eq 1 ] ;;
+        *) return 0 ;;
+    esac
+}
+iface_link_exists() { [ "$mock_link_exists" -eq 1 ]; }
+ip() {
+    if [[ "$1" == link && "$2" == delete ]]; then
+        [ "$mock_delete_fail" -eq 0 ] || return 1
+        mock_link_exists=0
+        return 0
+    fi
+    return 1
+}
+if stop_managed_interface wg0; then fail "active systemd interface was allowed to be deleted"; fi
+[[ "$mock_link_exists" -eq 1 ]] || fail "active interface device was deleted despite stop failure"
+mock_service_active=0
+mock_link_exists=1
+stop_managed_interface wg0 || fail "inactive service with removable link was not stopped"
+[[ "$mock_link_exists" -eq 0 ]] || fail "interface link remained after successful stop"
+mock_link_exists=1
+mock_delete_fail=1
+if stop_managed_interface wg0; then fail "failed link deletion reported success"; fi
+[[ "$mock_link_exists" -eq 1 ]] || fail "failed link deletion changed mocked device state"
+unset -f systemctl iface_link_exists ip
+pass "interface stop refuses active services and propagates link deletion failures"
+
 delete_order=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
 stop_line=$(grep -n 'stop_managed_interface' <<< "$delete_order" | cut -d: -f1)
 reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut -d: -f1)
