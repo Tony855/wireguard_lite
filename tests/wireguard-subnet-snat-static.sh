@@ -70,6 +70,19 @@ if validate_ip 192.0.2.999; then fail "out-of-range IPv4 accepted"; fi
 if validate_ip 192.0.2.123456; then fail "oversized IPv4 octet accepted"; fi
 pass "strict IPv4 octet validation"
 
+# DNS is configurable but remains ordinary full-tunnel traffic (no DNS NAT).
+validate_dns_servers "8.8.8.8, 1.1.1.1" || fail "valid DNS resolver list rejected"
+[[ "$DNS_SERVERS_NORMALIZED" == "8.8.8.8, 1.1.1.1" ]] || fail "DNS resolver normalization failed"
+validate_dns_servers "9.9.9.9" || fail "single custom DNS resolver rejected"
+[[ "$DNS_SERVERS_NORMALIZED" == "9.9.9.9" ]] || fail "single DNS resolver was not preserved"
+if validate_dns_servers "8.8.8.8,not-an-ip"; then fail "invalid DNS resolver accepted"; fi
+if validate_dns_servers "0.0.0.0"; then fail "unspecified DNS resolver accepted"; fi
+if validate_dns_servers "8.8.8.8,1.1.1.1,9.9.9.9,4.2.2.2,4.2.2.1"; then fail "more than four DNS resolvers accepted"; fi
+grep -Fq 'DNS = ${dns_servers}' "$script" || fail "generated client profile does not use selected DNS upstreams"
+grep -Fq 'AllowedIPs = 0.0.0.0/0' "$script" || fail "client profile is not full tunnel"
+pass "custom DNS resolver validation and full-tunnel profile generation"
+
+
 # Generate an isolated multi-interface nftables ruleset.
 tmp_config=$(mktemp -d)
 trap 'rm -rf "$tmp_config"' EXIT
