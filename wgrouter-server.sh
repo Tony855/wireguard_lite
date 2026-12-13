@@ -42,7 +42,7 @@ install_dependencies() {
     fi
 
     # 安装核心依赖
-    if ! apt-get install -y --install-recommends wireguard-tools iptables iptables-persistent sipcalc qrencode curl iftop; then
+    if ! apt-get install -y --install-recommends wireguard-tools iptables iptables-persistent sipcalc qrencode curl iftop python3; then
         echo "错误: 依赖安装失败"
         log "依赖安装失败"
         exit 1
@@ -380,14 +380,15 @@ delete_client() {
     # 从服务器配置中移除Peer
     tmp_conf=$(mktemp /tmp/wg_conf.XXXXXX)
     awk -v client="$client_name" '
-        BEGIN { skip = 0 }
-        /^\[Peer\]/ { 
-            if (skip) { skip = 0 }
-            else { save = 1 }
+        /^\[Peer\][[:space:]]*$/ {
+            if (skip) skip = 0
+            in_peer = 1
         }
-        /^# '${client_name}'$/ { skip = 1; next }
-        skip { next }
-        { if (save) print }
+        in_peer && $0 == "# " client {
+            skip = 1
+            next
+        }
+        !skip { print }
     ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf"
 
     # 删除关联的iptables规则
@@ -517,7 +518,7 @@ try:
 except OSError:
     sys.exit(1)
 for line in lines:
-    m=re.match(r"^\\s*AllowedIPs\\s*=\\s*(.*)$", line, re.IGNORECASE)
+    m=re.match(r"^\s*AllowedIPs\s*=\s*(.*)$", line, re.IGNORECASE)
     if not m: continue
     for item in m.group(1).split(","):
         item=item.strip()
