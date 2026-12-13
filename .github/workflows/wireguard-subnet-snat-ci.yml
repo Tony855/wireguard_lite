@@ -25,10 +25,11 @@ jobs:
       - name: Bash syntax
         run: bash -n wireguard-subnet-SNAT-v8.1.sh
 
-      - name: Install ShellCheck
+      - name: Install ShellCheck and nftables CLI
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck
+          sudo apt-get install -y shellcheck nftables
+          nft --version
 
       - name: ShellCheck errors
         run: |
