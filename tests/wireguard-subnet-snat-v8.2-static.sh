@@ -21,6 +21,38 @@ pass "interactive menu exits with option 0 and preserves feature numbering"
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
 type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
 
+# Persistence unit ownership accepts marked and exact legacy v8.2 units only.
+unit_fixture=$(mktemp -d)
+printf '%s\n' '# Managed-By: wg-subnet' '[Service]' "ExecStart=${SELF_INSTALL_PATH} --reconcile" > "$unit_fixture/managed.service"
+persistence_unit_owned "$unit_fixture/managed.service" service || fail "managed service unit rejected"
+if persistence_unit_owned "$unit_fixture/managed.service" timer; then
+    fail "marked service unit accepted as a timer"
+fi
+printf '%s\n' '[Unit]' 'Description=WireGuard Subnet reconcile (native nftables rules)' '[Service]' "ExecStart=${SELF_INSTALL_PATH} --reconcile" > "$unit_fixture/legacy.service"
+persistence_unit_owned "$unit_fixture/legacy.service" service || fail "legacy service unit rejected"
+printf '%s\n' '[Unit]' 'Description=Unrelated service' '[Service]' 'ExecStart=/usr/bin/true' > "$unit_fixture/foreign.service"
+if persistence_unit_owned "$unit_fixture/foreign.service" service; then fail "foreign service unit treated as script-owned"; fi
+printf '%s\n' '[Unit]' 'Description=Periodic WireGuard Subnet reconcile' '[Timer]' "Unit=${SVC_NAME}.service" > "$unit_fixture/legacy.timer"
+persistence_unit_owned "$unit_fixture/legacy.timer" timer || fail "legacy timer unit rejected"
+if persistence_unit_owned "$unit_fixture/legacy.timer" service; then fail "timer unit accepted as service"; fi
+rm -rf "$unit_fixture"
+pass "systemd unit ownership accepts managed/legacy units and rejects foreign units"
+
+install_service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
+line_number() { grep -nF "$1" <<< "$2" | head -n1 | cut -d: -f1; }
+stop_timer_line=$(line_number 'systemctl stop "$SVC_NAME.timer"' "$install_service_body")
+disable_timer_line=$(line_number 'systemctl disable "$SVC_NAME.timer"' "$install_service_body")
+start_reconcile_line=$(line_number 'systemctl start "$SVC_NAME.service"' "$install_service_body")
+enable_timer_line=$(line_number 'systemctl enable "$SVC_NAME.timer"' "$install_service_body")
+restart_timer_line=$(line_number 'systemctl restart "$SVC_NAME.timer"' "$install_service_body")
+[[ -n "$stop_timer_line" && -n "$disable_timer_line" && -n "$start_reconcile_line" && -n "$enable_timer_line" && -n "$restart_timer_line" ]] || fail "persistence lifecycle steps missing"
+(( stop_timer_line < disable_timer_line && disable_timer_line < start_reconcile_line && start_reconcile_line < enable_timer_line && enable_timer_line < restart_timer_line )) || fail "timer enabled before successful first reconcile"
+uninstall_service_body=$(sed -n '/^uninstall_persistence_service() {/,/^}/p' "$script")
+ownership_preflight_line=$(line_number 'persistence_unit_owned "$SVC_FILE" service' "$uninstall_service_body")
+stop_uninstall_line=$(line_number 'systemctl stop "$timer_unit"' "$uninstall_service_body")
+[[ -n "$ownership_preflight_line" && -n "$stop_uninstall_line" ]] && (( ownership_preflight_line < stop_uninstall_line )) || fail "service removal mutates units before ownership preflight"
+pass "persistence update and removal ordering is fail-closed"
+
 # Fresh-install regression: with no persisted pool, initialization must finish
 # before persistence installation can trigger the first reconcile.
 install_order_fixture=$(mktemp -d)
@@ -451,8 +483,9 @@ uninstall_stop_line=$(grep -n 'stop_managed_interface "$iface"' <<< "$uninstall_
 uninstall_nft_preflight_line=$(grep -n 'nft_table_ownership_valid' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
 uninstall_iptables_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight ||' <<< "$uninstall_body" | cut -d: -f1)
 uninstall_persistence_preflight_line=$(grep -n 'cleanup_legacy_iptables_persistence "" preflight ||' <<< "$uninstall_body" | cut -d: -f1)
-[[ -n "$uninstall_stop_line" && -n "$uninstall_nft_preflight_line" && -n "$uninstall_iptables_preflight_line" && -n "$uninstall_persistence_preflight_line" ]] || fail "full uninstall preflight stages are incomplete"
-(( uninstall_nft_preflight_line < uninstall_stop_line && uninstall_iptables_preflight_line < uninstall_stop_line && uninstall_persistence_preflight_line < uninstall_stop_line )) || fail "uninstall stops interfaces before all firewall ownership preflights"
+uninstall_systemd_preflight_line=$(grep -n 'persistence_unit_owned "$SVC_FILE" service' <<< "$uninstall_body" | cut -d: -f1)
+[[ -n "$uninstall_stop_line" && -n "$uninstall_nft_preflight_line" && -n "$uninstall_iptables_preflight_line" && -n "$uninstall_persistence_preflight_line" && -n "$uninstall_systemd_preflight_line" ]] || fail "full uninstall preflight stages are incomplete"
+(( uninstall_nft_preflight_line < uninstall_stop_line && uninstall_iptables_preflight_line < uninstall_stop_line && uninstall_persistence_preflight_line < uninstall_stop_line && uninstall_systemd_preflight_line < uninstall_stop_line )) || fail "uninstall stops interfaces before all resource ownership preflights"
 if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall_body"; then
     fail "uninstall deletes shared WireGuard directory or shared packages"
 fi
