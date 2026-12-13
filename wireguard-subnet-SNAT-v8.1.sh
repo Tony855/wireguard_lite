@@ -462,6 +462,13 @@ _del_input_rule() { return 0; }
 # Runtime state is restored at boot by the owned systemd reconcile service.
 save_rules() { return 0; }
 
+# nft -f submits all flush/add operations in one kernel transaction.
+apply_nft_batch() {
+    local batch="$1"
+    nft -c -f "$batch" || return 1
+    nft -f "$batch" || return 1
+}
+
 reconcile_impl() {
     local quiet="${1:-0}"
     command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
@@ -498,16 +505,10 @@ reconcile_impl() {
         err "生成 nftables 规则事务失败，保留当前活动规则"
         return 1
     fi
-    if ! nft -c -f "$batch" >/dev/null 2>&1; then
+    if ! apply_nft_batch "$batch"; then
         rm -f "$batch"
-        printf '%s\n' "nftables batch validation failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
-        err "nftables 规则预检失败，旧规则保持不变"
-        return 1
-    fi
-    if ! nft -f "$batch"; then
-        rm -f "$batch"
-        printf '%s\n' "nftables transaction failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
-        err "nftables 事务应用失败，内核应保留事务前规则；请检查 nftables 错误"
+        printf '%s\\n' "nftables transaction validation/application failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        err "nftables 事务验证或应用失败；内核事务失败时保留事务前规则，请检查 nftables 错误"
         return 1
     fi
     rm -f "$batch"
