@@ -206,6 +206,18 @@ unset -f nft
 rm -rf "$ownership_fixture"
 pass "nftables table, chain and rule ownership fail-closed checks"
 
+ensure_nftables_body=$(sed -n '/^ensure_nftables() {/,/^}/p' "$script")
+ensure_ownership_line=$(grep -n 'nft_table_ownership_valid' <<< "$ensure_nftables_body" | head -n1 | cut -d: -f1)
+ensure_create_table_line=$(grep -n 'nft add table ip wg_subnet' <<< "$ensure_nftables_body" | cut -d: -f1)
+[[ -n "$ensure_ownership_line" && -n "$ensure_create_table_line" ]] || fail "nftables initialization ownership preflight missing"
+(( ensure_ownership_line < ensure_create_table_line )) || fail "nftables table mutation occurs before ownership preflight"
+uninstall_nft_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
+uninstall_ownership_line=$(grep -n 'nft_table_ownership_valid' <<< "$uninstall_nft_body" | cut -d: -f1)
+uninstall_delete_table_line=$(grep -n 'nft delete table ip wg_subnet' <<< "$uninstall_nft_body" | cut -d: -f1)
+[[ -n "$uninstall_ownership_line" && -n "$uninstall_delete_table_line" ]] || fail "nftables uninstall ownership preflight missing"
+(( uninstall_ownership_line < uninstall_delete_table_line )) || fail "nftables table deletion occurs before ownership preflight"
+
+
 
 # Repeated WAN transitions must always render a complete replacement batch.
 for transition_wan in eth1 eth0 eth1; do
