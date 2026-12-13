@@ -910,160 +910,17 @@ WARNING
     command -v iptables-save >/dev/null 2>&1 || { echo "错误: 缺少 iptables-save，停止卸载。" >&2; return 1; }
     for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
         [[ -f "$route_mapping" ]] || continue
-        jq -e 'type == "object" and all(to_entries[]; (.key | type == "string") and (.value | type == "string"))' "$route_mapping" >/dev/null || { echo "错误: 映射文件格式无效: $route_mapping" >&2; return 1; }
-        while IFS=
-    for iface in "${interfaces[@]}"; do
-        if ! systemctl disable --now "wg-quick@$iface" >/dev/null 2>&1; then
-            if command -v wg-quick >/dev/null 2>&1; then
-                wg-quick down "$iface" >/dev/null 2>&1 || ip link delete "$iface" >/dev/null 2>&1 || {
-                    echo "错误: 无法停止 WireGuard 接口 $iface，停止卸载。" >&2
-                    return 1
-                }
-            else
-                ip link delete "$iface" >/dev/null 2>&1 || {
-                    echo "错误: 无法停止 WireGuard 接口 $iface，停止卸载。" >&2
-                    return 1
-                }
-            fi
-        fi
-    done
-
-    wan_iface=$(get_default_wan_interface)
-    # Remove per-device SNAT and interface-specific forwarding rules.
-    for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
-        [[ -f "$route_mapping" ]] || continue
-        jq -e 'type == "object"' "$route_mapping" >/dev/null || {
-            echo "错误: 映射文件格式无效，停止卸载: $route_mapping" >&2
+        jq -e 'type == "object" and all(to_entries[]; (.key | type == "string") and (.value | type == "string"))' "$route_mapping" >/dev/null || {
+            echo "错误: 映射文件格式无效: $route_mapping" >&2
             return 1
         }
-        while IFS=$'\t' read -r dip pub; do
+        while read -r dip pub; do
             [[ -n "$dip" && -n "$pub" ]] || continue
             ipv4_to_int "$dip" && ipv4_to_int "$pub" || {
-                echo "错误: 映射包含无效 IPv4: $dip -> $pub" >&2
+                echo "错误: 映射 IPv4 无效: $dip -> $pub" >&2
                 return 1
             }
-            remove_device_snat "$dip" "$pub" || {
-                echo "错误: 清理 SNAT 失败: $dip -> $pub" >&2
-                return 1
-            }
-        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
-        iface=$(basename "$route_mapping" | sed 's/^route_mappings_//; s/\.json$//')
-        remove_interface_forward_rules "$iface" || {
-            echo "错误: 清理接口 $iface 的历史 WAN 转发规则失败。" >&2
-            return 1
-        }
-    done
-
-    # Remove all WireGuard Lite scheduled and boot-time restoration hooks.
-    cron_tmp=$(mktemp) || return 1
-    if crontab -l > "$cron_tmp" 2>/dev/null; then
-        awk 'index($0, "/usr/local/bin/restore-wg-snat.sh") == 0' "$cron_tmp" > "${cron_tmp}.next" || {
-            rm -f "$cron_tmp" "${cron_tmp}.next"
-            return 1
-        }
-        crontab "${cron_tmp}.next" || {
-            rm -f "$cron_tmp" "${cron_tmp}.next"
-            echo "错误: 无法清理 WireGuard Lite 定时任务。" >&2
-            return 1
-        }
-    fi
-    rm -f "$cron_tmp" "${cron_tmp}.next"
-    systemctl disable --now wg-snat-restore.service >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/wg-snat-restore.service /usr/local/bin/restore-wg-snat.sh
-
-    # Delete global persistence files as explicitly confirmed; do not flush unrelated
-    # live firewall chains, which could expose SSH/Web services.
-    rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6 /etc/iptables/ip6tables.rules
-    systemctl daemon-reload || return 1
-
-    # Remove only sysctl settings recorded as newly added by this installer.
-    if [[ -f "$SYSCTL_OWNED_FILE" && -f /etc/sysctl.conf ]]; then
-        sysctl_tmp=$(mktemp) || return 1
-        awk 'NR==FNR { owned[$0]=1; next } !($0 in owned)' "$SYSCTL_OWNED_FILE" /etc/sysctl.conf > "$sysctl_tmp" || { rm -f "$sysctl_tmp"; return 1; }
-        cat "$sysctl_tmp" > /etc/sysctl.conf || { rm -f "$sysctl_tmp"; return 1; }
-        rm -f "$sysctl_tmp" "$SYSCTL_OWNED_FILE"
-    fi
-    rm -rf "$(dirname "$SYSCTL_OWNED_FILE")"
-    rm -rf "$CONFIG_DIR" || return 1
-    rm -f /var/log/wireguard-lite.log /run/lock/wireguard-lite.lock
-    rm -f /etc/apt/sources.list.d/backports.list
-    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.list
-    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.sources
-
-    if command -v apt-get >/dev/null 2>&1; then
-        export DEBIAN_FRONTEND=noninteractive
-        for pkg in "${package_candidates[@]}"; do
-            if dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null | grep -qx installed; then
-                installed_packages+=("$pkg")
-            fi
-        done
-        if (( ${#installed_packages[@]} > 0 )); then
-        apt-get purge -y "${installed_packages[@]}" || {
-            echo "错误: 软件包清理失败；请检查 apt 输出。" >&2
-            return 1
-        }
-        fi
-        apt-get autoremove -y --purge || {
-            echo "错误: 孤立依赖清理失败。" >&2
-            return 1
-        }
-    fi
-
-    echo "WireGuard 完全卸载完成：接口、配置、客户端数据、IP池、映射、恢复任务和持久化防火墙文件已清理。"
-    echo "iptables 核心软件包及非 WireGuard 活动防火墙规则予以保留，避免破坏系统网络管理。"
-}
-
-# ========================
-# 主菜单
-# ========================
-main_menu() {
-    echo "WireGuard Lite v${SCRIPT_VERSION} — Standard Routing + SNAT + Conntrack"
-    PS3='请选择操作: '
-    options=(
-        "安装依赖"
-        "创建接口" 
-        "添加客户端（路由器）"
-        "添加下游设备"
-        "删除下游设备"
-        "查看路由映射"
-        "重启接口"
-        "删除接口"
-        "完全卸载"
-        "退出"
-    )
-    
-    while true; do
-        select opt in "${options[@]}"; do
-            case $REPLY in
-                1) install_dependencies ;;
-                2) create_interface ;;
-                3) add_client ;;
-                4) add_downstream ;;
-                5) delete_downstream ;;
-                6) show_mappings ;;
-                7) restart_interface ;;
-                8) delete_interface ;;
-                9) uninstall_wireguard ;;
-                10) exit 0 ;;
-                *) echo "无效选项" ;;
-            esac
-            break
-        done
-    done
-}
-
-# ========================
-# 脚本入口
-# ========================
-mkdir -p "$CONFIG_DIR"
-mkdir -p "$CLIENT_DIR"
-touch "$LOG_FILE"
-chmod 600 "$LOG_FILE"
-init_resources
-main_menu\\t' read -r dip pub; do
-            [[ -n "$dip" && -n "$pub" ]] || continue
-            ipv4_to_int "$dip" && ipv4_to_int "$pub" || { echo "错误: 映射 IPv4 无效: $dip -> $pub" >&2; return 1; }
-        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping") || return 1
+        done < <(jq -r 'to_entries[] | "\(.key) \(.value)"' "$route_mapping") || return 1
     done
 
     # Stop and disable all wg-quick instances before deleting their configuration.
