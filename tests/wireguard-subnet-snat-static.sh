@@ -228,8 +228,8 @@ pass "used public IP lookup honors config root under set -u"
  "$legacy_rules_file"; then
     fail "script-owned legacy chains or hooks remain in persisted rules"
 fi
-grep -Fq '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
-grep -Fq '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
+grep -Fq -- '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
+grep -Fq -- '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
 rm -f "$legacy_rules_file"
 pass "legacy persistence cleanup preserves unrelated firewall rules"
 rm -rf "$tmp_config"
