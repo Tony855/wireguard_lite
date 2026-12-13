@@ -530,7 +530,7 @@ build_nft_batch() {
                 [ -n "$dip" ] && [ -n "$pub" ] || continue
                 validate_ip "$dip" || return 1
                 validate_ip "$pub" || return 1
-                printf 'add rule ip wg_subnet postrouting ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$dip" "$wan" "$pub"
+                printf 'add rule ip wg_subnet postrouting iifname "%s" ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$iface" "$dip" "$wan" "$pub"
             done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         done
     } > "$output"
@@ -1466,7 +1466,7 @@ health_check_impl() {
             fi
             while IFS=$'\t' read -r dip pub; do
                 [ -n "$dip" ] && [ -n "$pub" ] || continue
-                grep -Fq "ip saddr $dip oifname \"$wan\" snat to $pub" <<< "$nat_rules" || {
+                grep -Fq "iifname \"$iface\" ip saddr $dip oifname \"$wan\" snat to $pub" <<< "$nat_rules" || {
                     warn "缺少 SNAT: $dip => $pub"; issues=$((issues + 1))
                 }
             done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
