@@ -33,21 +33,21 @@ source "$script"
 # WireGuard configurations while retaining manifest and legacy-map discovery.
 ownership_config=$(mktemp -d)
 ownership_state=$(mktemp -d)
-cat > "$ownership_config/wg-owned.conf" <<'EOF'
+cat > "$ownership_config/wgowned.conf" <<'EOF'
 # Managed-By: wg-subnet
 [Interface]
 Address = 10.40.0.1/24
 EOF
-cat > "$ownership_config/wg-unowned.conf" <<'EOF'
+cat > "$ownership_config/wgunowned.conf" <<'EOF'
 [Interface]
 Address = 10.41.0.1/24
 EOF
-printf '%s\\n' '{}' > "$ownership_config/route_mappings_wg-legacy.json"
-printf '%s\\n' 'wg-manifest' > "$ownership_state/managed_interfaces"
-is_managed_interface wg-owned "$ownership_config" "$ownership_state" || fail "marked interface not recognized as managed"
-is_managed_interface wg-legacy "$ownership_config" "$ownership_state" || fail "legacy mapping interface not recognized as managed"
-is_managed_interface wg-manifest "$ownership_config" "$ownership_state" || fail "manifest interface not recognized as managed"
-if is_managed_interface wg-unowned "$ownership_config" "$ownership_state"; then
+printf '%s\\n' '{}' > "$ownership_config/route_mappings_wglegacy.json"
+printf '%s\\n' 'wgmanifest' > "$ownership_state/managed_interfaces"
+is_managed_interface wgowned "$ownership_config" "$ownership_state" || fail "marked interface not recognized as managed"
+is_managed_interface wglegacy "$ownership_config" "$ownership_state" || fail "legacy mapping interface not recognized as managed"
+is_managed_interface wgmanifest "$ownership_config" "$ownership_state" || fail "manifest interface not recognized as managed"
+if is_managed_interface wgunowned "$ownership_config" "$ownership_state"; then
     fail "unowned WireGuard config incorrectly recognized as managed"
 fi
 rm -rf "$ownership_config" "$ownership_state"
