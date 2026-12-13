@@ -480,12 +480,9 @@ save_rules() {
         warn "原子更新 $IPTABLES_RULES 失败"
         return 1
     fi
-    if command -v netfilter-persistent >/dev/null 2>&1; then
-        netfilter-persistent save >/dev/null 2>&1 || {
-            warn "netfilter-persistent save 失败"
-            return 1
-        }
-    fi
+    # IPTABLES_RULES is the persistence target consumed by netfilter-persistent.
+    # The atomic rename above is the commit point; do not run a second writer
+    # after it, because a later failure cannot restore the previous file.
     return 0
 }
 
