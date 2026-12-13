@@ -503,17 +503,24 @@ reconcile_impl() {
         return 1
     fi
 
-    ensure_chains || { err "初始化 WireGuard 防火墙链失败"; return 1; }
-    flush_wg_chains || { err "清理 WireGuard 防火墙链失败"; return 1; }
-
     local mf iface count=0
+    # Validate every mapped interface before touching the active firewall chains.
+    # A stale mapping file must not silently erase its forwarding/NAT rules.
     for mf in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$mf" ] || continue
         iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
         conf_exists "$iface" || {
-            warn "映射文件 $mf 对应接口 $iface 配置缺失, 跳过"
-            continue
+            err "映射文件 $mf 对应接口 $iface 配置缺失，保留当前防火墙规则"
+            return 1
         }
+    done
+
+    ensure_chains || { err "初始化 WireGuard 防火墙链失败"; return 1; }
+    flush_wg_chains || { err "清理 WireGuard 防火墙链失败"; return 1; }
+
+    for mf in "$CONFIG_DIR"/route_mappings_*.json; do
+        [ -f "$mf" ] || continue
+        iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
 
         _add_forward "$iface" "$wan" || {
             err "FORWARD 规则恢复失败: $iface"
