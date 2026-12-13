@@ -100,15 +100,25 @@ PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
 USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
 LOG_FILE="$tmp_root/delete.log"
 mkdir -p "$CONFIG_DIR"
-printf '%s\n' '198.51.100.40' > "$USED_IP_FILE"
-printf '%s\n' '198.51.100.40' > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
-printf '%s\n' '[Interface]' > "$CONFIG_DIR/$FIXED_IFACE.conf"
+printf '%s\\n' '198.51.100.40' > "$USED_IP_FILE"
+printf '%s\\n' '198.51.100.40' > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
+cat > "$CONFIG_DIR/$FIXED_IFACE.conf" <<'EOF'
+[Interface]
+Address = 10.222.222.1/24
+PreUp = iptables -t nat -A POSTROUTING -s 10.222.222.0/24 -o eth0 -j SNAT --to-source 198.51.100.40
+EOF
 systemctl() { return 0; }
-iptables-save() { printf '%s\\n' '-A POSTROUTING -s 10.222.222.0/24 -o eth0 -j SNAT --to-source 198.51.100.40'; }
-iptables() { :; }
+IPTABLES_LOG="$tmp_root/delete-iptables.log"
+: > "$IPTABLES_LOG"
+iptables-save() {
+    printf '%s\\n' "iptables-save was called" >> "$IPTABLES_LOG"
+    printf '%s\\n' '-A POSTROUTING -s 10.222.222.0/24 -o eth1 -j SNAT --to-source 203.0.113.99'
+}
+iptables() { printf '%s\\n' "$*" >> "$IPTABLES_LOG"; }
 delete_interface <<< 'y' >/dev/null
 [[ ! -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]]
 [[ ! -e "$CONFIG_DIR/${FIXED_IFACE}_public_ip" ]]
 [[ ! -s "$USED_IP_FILE" ]]
+[[ "$(cat "$IPTABLES_LOG")" == "-t nat -D POSTROUTING -s 10.222.222.0/24 -o eth0 -j SNAT --to-source 198.51.100.40" ]]
 
 echo "WireGuard interface public-IP lifecycle regression checks passed"
