@@ -9,6 +9,9 @@ pass() { printf 'PASS: %s\n' "$*"; }
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 
+# Load function definitions without entering the interactive menu.
+source "$script"
+
 # Strict IPv4 parsing must not accept ambiguous octet forms or overflow values.
 validate_ip 192.0.2.1 || fail "canonical IPv4 rejected"
 if validate_ip 192.000.2.1; then fail "leading-zero IPv4 accepted"; fi
@@ -54,7 +57,6 @@ pass "SNAT pool discovery avoids unverified external public IP"
 
 printf 'All static regression checks passed.\n'
 # Exercise server-side CIDR and Peer route collision checks using isolated configs.
-source "$script"
 tmp_config=$(mktemp -d)
 trap 'rm -rf "$tmp_config"' EXIT
 cat > "$tmp_config/wg0.conf" <<'EOF'
