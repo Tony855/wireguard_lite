@@ -9,6 +9,21 @@ pass() { printf 'PASS: %s\n' "$*"; }
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 source "$script"
+
+# Base-chain ownership requires exact type, hook, priority, and policy.
+valid_forward_dump='type filter hook forward priority filter; policy accept;'
+valid_input_dump='type filter hook input priority filter; policy accept;'
+valid_nat_dump='type nat hook postrouting priority srcnat; policy accept;'
+nft_chain_definition_valid forward "$valid_forward_dump" || fail "canonical forward chain definition rejected"
+nft_chain_definition_valid input "$valid_input_dump" || fail "canonical input chain definition rejected"
+nft_chain_definition_valid postrouting "$valid_nat_dump" || fail "canonical postrouting chain definition rejected"
+if nft_chain_definition_valid forward "${valid_forward_dump/priority filter/priority raw}"; then fail "wrong forward priority accepted"; fi
+if nft_chain_definition_valid forward "${valid_forward_dump/policy accept/policy drop}"; then fail "wrong forward policy accepted"; fi
+if nft_chain_definition_valid input "${valid_input_dump/hook input/hook forward}"; then fail "wrong input hook accepted"; fi
+if nft_chain_definition_valid postrouting "${valid_nat_dump/type nat/type filter}"; then fail "wrong postrouting type accepted"; fi
+if nft_chain_definition_valid postrouting "${valid_nat_dump/priority srcnat/priority filter}"; then fail "wrong postrouting priority accepted"; fi
+if nft_chain_definition_valid postrouting "${valid_nat_dump/policy accept/policy drop}"; then fail "wrong postrouting policy accepted"; fi
+pass "nftables chain validation enforces exact type, hook, priority, and policy"
 # The interactive menu uses 0 as the sole exit selection; feature numbers stay 1-16.
 grep -Fq '0) 退出' "$script" || fail "menu does not expose 0 as exit"
 grep -Fq '选择 [0-16]:' "$script" || fail "menu input prompt does not advertise 0-16"
@@ -578,9 +593,9 @@ fi
 grep -Fq 'nftables wireguard-tools qrencode curl jq' <<< "$install_body" || fail "installer package set is incomplete"
 pass "installer does not alter global apt repository configuration"
 health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
-grep -Fq "type filter hook forward" <<< "$health_body" || fail "health check does not validate forward base-chain type"
-grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does not validate input base-chain type"
-grep -Fq "type nat hook postrouting" <<< "$health_body" || fail "health check does not validate NAT base-chain type"
+grep -Fq 'nft_chain_definition_valid forward "$forward_chain_dump"' <<< "$health_body" || fail "health check does not validate forward base-chain definition"
+grep -Fq 'nft_chain_definition_valid input "$input_chain_dump"' <<< "$health_body" || fail "health check does not validate input base-chain definition"
+grep -Fq 'nft_chain_definition_valid postrouting "$postrouting_chain_dump"' <<< "$health_body" || fail "health check does not validate NAT base-chain definition"
 grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
 grep -Fq '发现已移除的 DNAT 或 DNS 拦截规则' <<< "$health_body" || fail "health check does not detect forbidden DNAT or DNS interception rules"
 grep -Fq "printf '%s\\\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
