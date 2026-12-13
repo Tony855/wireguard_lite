@@ -28,6 +28,13 @@ grep -Fq '_remove_legacy_dnat' "$SCRIPT"
 grep -Fq 'save_rules || { err "保存防火墙规则或持久化失败"; return 1; }' "$SCRIPT" || fail "reconcile ignores firewall persistence failure"
 grep -Fq 'WireGuard INPUT 端口规则恢复失败' "$SCRIPT" || fail "reconcile ignores INPUT rule failure"
 grep -Fq 'Validate all persisted mappings before flushing' "$SCRIPT" || fail "reconcile flushes working chains before mapping preflight"
+grep -Fq '[[ "$confirm" == "YES" ]]' "$SCRIPT" || fail "uninstall does not require uppercase YES"
+grep -Fq 'rm -rf "$CONFIG_DIR"' "$SCRIPT" || fail "uninstall does not remove the complete WireGuard config tree"
+grep -Fq 'rm -f "$IPTABLES_RULES" /etc/iptables/rules.v6 /etc/iptables/ip6tables.rules' "$SCRIPT" || fail "uninstall does not remove firewall persistence files"
+grep -Fq 'NR==FNR { owned[$0]=1; next }' "$SCRIPT" || fail "uninstall does not preserve sysctl settings it did not add"
+grep -Fq 'apt-get purge -y' "$SCRIPT" || fail "uninstall does not purge WireGuard/persistence packages"
+if grep -Fq 'apt-get autoremove' "$SCRIPT"; then fail "uninstall must not autoremove shared dependencies"; fi
+if grep -Eq 'iptables[[:space:]]+-F[[:space:]]+FORWARD|iptables[[:space:]]+-t[[:space:]]+nat[[:space:]]+-F[[:space:]]+POSTROUTING' "$SCRIPT"; then fail "uninstall flushes global firewall chains"; fi
 grep -Fq 'iptables -t nat -D PREROUTING -j WG_DNAT' "$SCRIPT"
 
 # Exercise the actual firewall helper functions with a stateful iptables mock.
