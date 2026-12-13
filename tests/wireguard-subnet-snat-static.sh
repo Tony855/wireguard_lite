@@ -86,8 +86,10 @@ pass "WAN outage preflight preserves active firewall rules"
 # Mapping files whose WireGuard interface config is missing must fail preflight
 # before the active SNAT/FORWARD chains are flushed.
 mapped_iface_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'conf_exists "$iface"' | head -n1 | cut -d: -f1)
-[[ -n "$mapped_iface_check_line" ]] || fail "mapped-interface preflight missing"
-(( mapped_iface_check_line < chain_init_line && mapped_iface_check_line < flush_line )) || fail "missing mapped interface can be discovered after firewall flush"
+mapped_iface_name_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'validate_iface "$iface"' | head -n1 | cut -d: -f1)
+mapped_port_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'validate_port "$preflight_port"' | head -n1 | cut -d: -f1)
+[[ -n "$mapped_iface_check_line" && -n "$mapped_iface_name_check_line" && -n "$mapped_port_check_line" ]] || fail "mapped-interface metadata preflight missing"
+(( mapped_iface_name_check_line < chain_init_line && mapped_iface_check_line < chain_init_line && mapped_port_check_line < chain_init_line && mapped_iface_check_line < flush_line )) || fail "invalid mapped interface metadata can be discovered after firewall mutation"
 if grep -A5 -F 'conf_exists "$iface" || {' <<< "$reconcile_body" | grep -Fq 'continue'; then
     fail "missing mapped interface is silently skipped during reconcile"
 fi
