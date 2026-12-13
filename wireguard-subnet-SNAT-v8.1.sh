@@ -441,6 +441,29 @@ build_nft_batch() {
 
 # One-time migration cleanup: remove only the old, script-owned iptables
 # chains and their exact jump hooks. Never flush a built-in chain or ruleset.
+cleanup_legacy_iptables_persistence() {
+    local rules_file="\${1:-/etc/iptables/rules.v4}" tmp
+    [ -f "$rules_file" ] || return 0
+    tmp=$(mktemp "\${rules_file}.XXXXXX") || return 1
+    if ! awk '
+        /^:WG_(SNAT|FORWARD|DNAT)[[:space:]]/ { next }
+        /^-A WG_(SNAT|FORWARD|DNAT)([[:space:]]|$)/ { next }
+        /^-A POSTROUTING -j WG_SNAT([[:space:]]|$)/ { next }
+        /^-A FORWARD -j WG_FORWARD([[:space:]]|$)/ { next }
+        /^-A PREROUTING -j WG_DNAT([[:space:]]|$)/ { next }
+        { print }
+    ' "$rules_file" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if cmp -s "$rules_file" "$tmp"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    chmod --reference="$rules_file" "$tmp" 2>/dev/null || chmod 600 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$rules_file"
+}
+
 remove_legacy_iptables_rules() {
     command -v iptables >/dev/null 2>&1 || return 0
     while iptables -t nat -C POSTROUTING -j WG_SNAT 2>/dev/null; do
@@ -517,8 +540,13 @@ reconcile_impl() {
     rm -f "$batch"
 
     remove_legacy_iptables_rules || {
-        printf '%s\n' "legacy iptables cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        printf '%s\n' "legacy iptables runtime cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
         err "nftables 已应用，但旧版专属 iptables 链清理失败"
+        return 1
+    }
+    cleanup_legacy_iptables_persistence || {
+        printf '%s\n' "legacy iptables persistence cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        err "旧版 rules.v4 中的专属链清理失败，保留原文件并报告错误"
         return 1
     }
     date +%s > "${STATE_DIR}/last_reconcile"
@@ -1517,6 +1545,7 @@ uninstall_all_impl() {
     uninstall_persistence_service
     nft delete table ip wg_subnet 2>/dev/null || true
     remove_legacy_iptables_rules || warn "旧版专属 iptables 链未能完全清理"
+    cleanup_legacy_iptables_persistence || warn "旧版 rules.v4 专属链清理失败"
 
     rm -f "$PUBLIC_IP_FILE"
     rm -rf "$STATE_DIR"
