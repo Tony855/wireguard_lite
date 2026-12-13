@@ -1605,12 +1605,35 @@ EOF
 }
 
 uninstall_persistence_service() {
-    systemctl stop    "$SVC_NAME.timer"   2>/dev/null || true
-    systemctl disable "$SVC_NAME.timer"   2>/dev/null || true
-    systemctl stop    "$SVC_NAME.service" 2>/dev/null || true
-    systemctl disable "$SVC_NAME.service" 2>/dev/null || true
-    rm -f "$TIMER_FILE" "$SVC_FILE"
-    systemctl daemon-reload
+    systemctl stop "$SVC_NAME.timer" 2>/dev/null || {
+        err "无法停止自愈定时器，保留 systemd 文件"
+        return 1
+    }
+    systemctl stop "$SVC_NAME.service" 2>/dev/null || {
+        err "无法停止自愈服务，保留 systemd 文件"
+        return 1
+    }
+    systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 || {
+        err "无法禁用自愈定时器，保留 systemd 文件"
+        return 1
+    }
+    systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 || {
+        err "无法禁用自愈服务，保留 systemd 文件"
+        return 1
+    }
+    if systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null ||
+       systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null; then
+        err "自愈服务或定时器仍在运行，拒绝删除 systemd 文件"
+        return 1
+    fi
+    rm -f "$TIMER_FILE" "$SVC_FILE" || {
+        err "删除自愈 systemd 文件失败"
+        return 1
+    }
+    systemctl daemon-reload || {
+        err "systemd daemon-reload 失败"
+        return 1
+    }
     ok "自愈服务已移除"
 }
 
@@ -1634,26 +1657,35 @@ uninstall_all_impl() {
         }
     done
 
-    uninstall_persistence_service
-
-    if nft list table ip wg_subnet >/dev/null 2>&1; then
-        nft delete table ip wg_subnet || {
-            err "无法删除本脚本 nftables 表，保留接口配置和状态以便重试"
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || {
+            err "无法禁用接口自启动，保留接口配置: $iface"
             return 1
         }
-    fi
+    done
+
+    uninstall_persistence_service || {
+        err "无法安全移除自愈服务，保留接口配置和防火墙规则"
+        return 1
+    }
     remove_legacy_iptables_rules || {
-        err "旧版专属 iptables 链清理失败，保留配置以便重试"
+        err "旧版专属 iptables 链清理失败，保留 nftables 和接口配置以便重试"
         return 1
     }
     cleanup_legacy_iptables_persistence || {
-        err "旧版 rules.v4 清理失败，保留配置以便重试"
+        err "旧版 rules.v4 清理失败，保留 nftables 和接口配置以便重试"
         return 1
     }
+    if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft delete table ip wg_subnet || {
+            err "无法删除本脚本 nftables 表，接口配置仍保留；请修复后重试"
+            return 1
+        }
+    fi
 
     for iface in "${interfaces[@]}"; do
         [ -n "$iface" ] || continue
-        systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || true
         rm -f "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json"
         rm -rf "${CLIENT_DIR}/${iface}"
     done
