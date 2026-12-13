@@ -490,6 +490,7 @@ reconcile_impl() {
     done
 
     ensure_nftables || { err "初始化 nftables 专属表/链失败"; return 1; }
+    mkdir -p "$STATE_DIR" || return 1
     local batch
     batch=$(mktemp "${STATE_DIR}/nft-reconcile.XXXXXX") || return 1
     if ! build_nft_batch "$batch" "$wan"; then
@@ -1240,8 +1241,8 @@ health_check_impl() {
     nft list chain ip wg_subnet_nat postrouting >/dev/null 2>&1 || {
         warn "nftables SNAT chain 缺失"; issues=$((issues + 1))
     }
-    if [ -f "\${STATE_DIR}/reconcile_failed" ]; then
-        warn "上次 nftables reconcile 失败: $(cat "\${STATE_DIR}/reconcile_failed" 2>/dev/null)"
+    if [ -f "${STATE_DIR}/reconcile_failed" ]; then
+        warn "上次 nftables reconcile 失败: $(cat "${STATE_DIR}/reconcile_failed" 2>/dev/null)"
         issues=$((issues + 1))
     fi
 
@@ -1499,58 +1500,33 @@ uninstall_persistence_service() {
 # 完全卸载
 #-------------------------------------------------------------------------------
 uninstall_all_impl() {
-    read -rp "确认完全卸载？将删除所有本脚本创建的接口和规则 (y/N) " c || return 1
+    read -rp "确认完全卸载？将删除本脚本创建的 WireGuard 接口、配置和 nftables 专属规则 (y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
-    remove_legacy_dnat || { err "清理旧版 DNAT 链失败，停止卸载"; return 1; }
     info "开始卸载..."
-
-    local wan f iface
-    wan=$(get_wan_iface)
-
+    local f iface
     for f in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$f" ] || continue
-        iface=$(basename "$f" | sed 's/^route_mappings_//; s/\.json$//')
-
+        iface=$(basename "$f" | sed 's/^route_mappings_//; s/[.]json$//')
         info "处理接口 $iface..."
-        while IFS=$'\t' read -r dip pub; do
-            [ -n "$dip" ] || continue
-            _del_snat "$dip" "$pub" "$wan"
-        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
-
-        _del_forward "$iface" "$wan"
-
-        local port
-        port=$(iface_listen_port "$iface")
-        [ -n "$port" ] && _del_input_rule "$wan" "$port"
-
-        systemctl stop    "wg-quick@${iface}" 2>/dev/null || true
-        systemctl disable "wg-quick@${iface}" 2>/dev/null || true
+        systemctl stop "wg-quick@\${iface}" 2>/dev/null || true
+        systemctl disable "wg-quick@\${iface}" 2>/dev/null || true
         if iface_link_exists "$iface"; then
             ip link delete "$iface" 2>/dev/null || true
         fi
-
-        rm -f "${CONFIG_DIR}/${iface}.conf"
-        rm -rf "${CLIENT_DIR}/${iface}"
-        rm -f "$f"
+        rm -f "\${CONFIG_DIR}/\${iface}.conf" "$f"
+        rm -rf "\${CLIENT_DIR}/\${iface}"
     done
 
     uninstall_persistence_service
-
-    iptables -t nat -D POSTROUTING -j "$CHAIN_SNAT"    2>/dev/null || true
-    iptables         -D FORWARD    -j "$CHAIN_FORWARD" 2>/dev/null || true
-
-    iptables -t nat -F "$CHAIN_SNAT"    2>/dev/null || true
-    iptables -t nat -X "$CHAIN_SNAT"    2>/dev/null || true
-    iptables         -F "$CHAIN_FORWARD" 2>/dev/null || true
-    iptables         -X "$CHAIN_FORWARD" 2>/dev/null || true
+    nft delete table inet wg_subnet 2>/dev/null || true
+    nft delete table ip wg_subnet_nat 2>/dev/null || true
+    remove_legacy_iptables_rules || warn "旧版专属 iptables 链未能完全清理"
 
     rm -f "$PUBLIC_IP_FILE"
     rm -rf "$STATE_DIR"
     rmdir "$CLIENT_DIR" 2>/dev/null || true
-
-    save_rules
-    ok "卸载完成"
+    ok "本脚本资源卸载完成；未删除系统其他 nftables/iptables 规则或共享依赖"
 }
 
 #-------------------------------------------------------------------------------
