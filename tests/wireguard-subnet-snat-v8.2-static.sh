@@ -10,6 +10,62 @@ bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 source "$script"
 
+# Systemd boot recovery: enable the timer only after the first reconcile succeeds.
+(
+    mock_calls=()
+    mock_fail_action=""
+    systemctl() {
+        mock_calls+=("$1${2:+ $2}")
+        [[ "$1" != "$mock_fail_action" ]] || return 1
+        return 0
+    }
+    err() { :; }
+    ok() { :; }
+
+    activate_persistence_service wg-subnet-test || exit 1
+    expected_calls='daemon-reload start wg-subnet-test.service enable wg-subnet-test.service enable wg-subnet-test.timer restart wg-subnet-test.timer'
+    [[ "${mock_calls[*]}" == "$expected_calls" ]] || {
+        printf 'unexpected systemd activation order: %s\\n' "${mock_calls[*]}" >&2
+        exit 1
+    }
+
+    mock_calls=()
+    mock_fail_action=start
+    if activate_persistence_service wg-subnet-test; then
+        printf 'failed first reconcile unexpectedly enabled persistence\\n' >&2
+        exit 1
+    fi
+    [[ "${mock_calls[*]}" == 'daemon-reload start wg-subnet-test.service' ]] || {
+        printf 'timer/service enabled after failed first reconcile: %s\\n' "${mock_calls[*]}" >&2
+        exit 1
+    }
+
+    mock_calls=()
+    mock_fail_action=daemon-reload
+    if activate_persistence_service wg-subnet-test; then
+        printf 'daemon-reload failure unexpectedly activated persistence\\n' >&2
+        exit 1
+    fi
+    [[ "${#mock_calls[@]}" -eq 1 ]] || exit 1
+
+    mock_calls=()
+    mock_fail_action=enable
+    if activate_persistence_service wg-subnet-test; then
+        printf 'timer enable failure unexpectedly succeeded\\n' >&2
+        exit 1
+    fi
+    [[ "${mock_calls[*]}" == 'daemon-reload start wg-subnet-test.service enable wg-subnet-test.service enable wg-subnet-test.timer' ]] || exit 1
+) || fail "systemd boot recovery activation ordering/failure handling"
+
+failure_marker_dir=$(mktemp -d)
+record_reconcile_failure "$failure_marker_dir" || fail "reconcile failure marker was not created"
+grep -Fq 'reconcile command failed before a detailed failure reason was recorded' "$failure_marker_dir/reconcile_failed" || fail "generic reconcile failure marker content missing"
+printf '%s\\n' 'nftables transaction validation/application failed' > "$failure_marker_dir/reconcile_failed"
+record_reconcile_failure "$failure_marker_dir" || fail "existing reconcile failure marker handling failed"
+grep -Fq 'nftables transaction validation/application failed' "$failure_marker_dir/reconcile_failed" || fail "detailed reconcile failure reason was overwritten"
+rm -rf "$failure_marker_dir"
+pass "reconcile failure marker preserves detailed causes and covers early failures"
+
 # Generated-versus-kernel comparison must preserve order and multiplicity.
 parity_tmp=$(mktemp -d)
 parity_batch="$parity_tmp/expected.nft"
@@ -601,6 +657,16 @@ grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninst
     [ "$mock_rm_called" -eq 0 ] || { printf 'systemd files removed while timer active\\n' >&2; exit 1; }
 ) || fail "systemd uninstall does not safely handle missing/active units"
 pass "systemd uninstall handles absent units and refuses active-unit cleanup"
+persistence_install=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
+grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$persistence_install" || fail "persistence installer bypasses gated activation helper"
+grep -Fq 'After=network-online.target wg-quick.target nftables.service' <<< "$persistence_install" || fail "boot reconcile does not wait for network/WireGuard/nftables ordering"
+grep -Fq 'OnBootSec=2min' <<< "$persistence_install" || fail "boot reconcile timer delay missing"
+grep -Fq 'OnUnitActiveSec=15min' <<< "$persistence_install" || fail "periodic reconcile interval missing"
+grep -Fq 'Persistent=true' <<< "$persistence_install" || fail "persistent boot timer behavior missing"
+reconcile_cli_body=$(sed -n '/^reconcile_cli() {/,/^}/p' "$script")
+grep -Fq 'record_reconcile_failure "$STATE_DIR"' <<< "$reconcile_cli_body" || fail "reconcile CLI does not record preflight/lock failures"
+pass "systemd boot ordering and reconcile failure marker wiring"
+
 grep -Fq 'uninstall_persistence_service ||' <<< "$uninstall_body" || fail "full uninstall ignores systemd cleanup failure"
 legacy_cleanup_line=$(grep -n 'remove_legacy_iptables_rules' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
 nft_delete_line=$(grep -n 'nft delete table ip wg_subnet' <<< "$uninstall_body" | cut -d: -f1)
