@@ -5,6 +5,11 @@ set -euo pipefail
 # SNAT return path. The wg1 veth pair models the routed WireGuard interface;
 # this validates Linux routing/conntrack, not WireGuard cryptography or RouterOS.
 
+SCRIPT="${1:-wgrouter-server.sh}"
+[[ -f "$SCRIPT" ]] || { echo "missing script: $SCRIPT" >&2; exit 1; }
+eval "$(sed -n '/^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
+FIXED_IFACE="wg1"
+
 for cmd in ip iptables python3; do
     command -v "$cmd" >/dev/null 2>&1 || {
         echo "missing required command: $cmd" >&2
@@ -31,6 +36,10 @@ rule_mark="wgrouter-netns-test"
 old_forward="$(sysctl -n net.ipv4.ip_forward)"
 cleanup() {
     set +e
+    iptables -w -t nat -D PREROUTING -i "$ext_host" -p tcp --dport 18081 -m comment --comment "wgrouter-dnat-netns-$suffix" -j DNAT --to-destination 192.168.10.100:8080 2>/dev/null
+    iptables -w -t nat -D POSTROUTING -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate DNAT -m comment --comment "wgrouter-dnat-netns-$suffix" -j SNAT --to-source 10.222.222.1 2>/dev/null
+    iptables -w -D FORWARD -i "$ext_host" -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "wgrouter-dnat-netns-$suffix" -j ACCEPT 2>/dev/null
+    iptables -w -D FORWARD -i wg1 -o "$ext_host" -p tcp -s 192.168.10.100 --sport 8080 -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "wgrouter-dnat-netns-$suffix" -j ACCEPT 2>/dev/null
     iptables -w -D FORWARD -i "$ext_host" -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$rule_mark" -j ACCEPT 2>/dev/null
     iptables -w -D FORWARD -i wg1 -o "$ext_host" -p tcp -s 192.168.10.100 --sport 8080 -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$rule_mark" -j ACCEPT 2>/dev/null
     iptables -w -t nat -D POSTROUTING -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate DNAT -m comment --comment "$rule_mark" -j SNAT --to-source 10.222.222.1 2>/dev/null
@@ -119,6 +128,28 @@ s.close()
 done
 kill "$server_pid" 2>/dev/null || :
 wait "$server_pid" 2>/dev/null || :
+
+# Exercise the actual generated wg-quick PostUp/PostDown command strings.
+hook_output="$(dnat_hook_lines "netns-$suffix" tcp "$ext_host" 18081 192.168.10.100 8080 10.222.222.1)"
+while IFS= read -r hook_line; do
+    case "$hook_line" in
+        "PostUp = "*) eval "${hook_line#PostUp = }" ;;
+    esac
+done <<< "$hook_output"
+hook_mark="wgrouter-dnat-netns-$suffix"
+[[ "$(iptables-save | grep -Fc "$hook_mark")" == "4" ]] || {
+    echo "generated PostUp hooks did not install all four rules" >&2
+    exit 1
+}
+while IFS= read -r hook_line; do
+    case "$hook_line" in
+        "PostDown = "*) eval "${hook_line#PostDown = }" ;;
+    esac
+done <<< "$hook_output"
+if iptables-save | grep -Fq "$hook_mark"; then
+    echo "generated PostDown hooks did not remove all owned rules" >&2
+    exit 1
+fi
 
 # Start a fresh target listener for the actual request/response assertion.
 ip netns exec "$ns_lan" python3 -u -c '
