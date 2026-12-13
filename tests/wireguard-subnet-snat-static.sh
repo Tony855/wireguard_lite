@@ -12,6 +12,35 @@ pass "bash syntax"
 # Load function definitions without entering the interactive menu.
 source "$script"
 
+# A failed rule rebuild must install one top-priority DROP and leave a
+# persistent diagnostic marker. Repeated failures must not stack DROP rules.
+mock_drop_file=$(mktemp)
+mock_failure_file=$(mktemp)
+rm -f "$mock_drop_file" "$mock_failure_file"
+mock_insert_count=0
+iptables() {
+    if [[ "$1" == "-t" && "$2" == "filter" && "$3" == "-C" ]]; then
+        [[ -f "$mock_drop_file" ]]
+        return $?
+    fi
+    if [[ "$1" == "-t" && "$2" == "filter" && "$3" == "-I" &&
+          "$4" == "WG_FORWARD" && "$5" == "1" && "$6" == "-j" && "$7" == "DROP" ]]; then
+        mock_insert_count=$((mock_insert_count + 1))
+        : > "$mock_drop_file"
+        return 0
+    fi
+    return 1
+}
+save_rules() { return 0; }
+reconcile_fail_closed "injected rule failure" "$mock_failure_file" || :
+reconcile_fail_closed "repeated injected rule failure" "$mock_failure_file" || :
+[[ -f "$mock_drop_file" && -f "$mock_failure_file" ]] || fail "fail-closed marker or DROP missing"
+[[ "$mock_insert_count" -eq 1 ]] || fail "fail-closed DROP was inserted more than once"
+grep -Fq "repeated injected rule failure" "$mock_failure_file" || fail "latest reconcile failure reason not recorded"
+rm -f "$mock_drop_file" "$mock_failure_file"
+unset -f iptables save_rules
+pass "partial reconcile failure installs idempotent fail-closed DROP"
+
 # Strict IPv4 parsing must not accept ambiguous octet forms or overflow values.
 validate_ip 192.0.2.1 || fail "canonical IPv4 rejected"
 if validate_ip 192.000.2.1; then fail "leading-zero IPv4 accepted"; fi
@@ -63,6 +92,14 @@ if grep -A5 -F 'conf_exists "$iface" || {' <<< "$reconcile_body" | grep -Fq 'con
     fail "missing mapped interface is silently skipped during reconcile"
 fi
 pass "mapped-interface preflight preserves active rules"
+
+# Rule-add failures after the chain flush must invoke fail-closed protection,
+# and health checks must expose the persisted failure marker.
+reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
+grep -Fq 'reconcile_fail_closed "FORWARD 规则恢复失败' <<< "$reconcile_body" || fail "FORWARD failure lacks fail-closed handling"
+grep -Fq 'reconcile_fail_closed "SNAT 恢复失败' <<< "$reconcile_body" || fail "SNAT failure lacks fail-closed handling"
+grep -Fq 'reconcile_failed' "$script" || fail "reconcile failure marker missing"
+pass "reconcile rule-add failures fail closed and remain diagnosable"
 
 # Health checks must not issue an invalid -o "" SNAT query when WAN is absent.
 health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
