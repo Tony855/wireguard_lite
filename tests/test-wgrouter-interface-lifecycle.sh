@@ -115,7 +115,9 @@ iptables-save() {
     printf '%s\n' '-A POSTROUTING -s 10.222.222.0/24 -o eth1 -j SNAT --to-source 203.0.113.99'
 }
 iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
+set -x
 delete_interface <<< 'y' >/dev/null
+set +x
 [[ ! -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]]
 [[ ! -e "$CONFIG_DIR/${FIXED_IFACE}_public_ip" ]]
 [[ ! -s "$USED_IP_FILE" ]]
