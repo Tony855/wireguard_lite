@@ -288,7 +288,7 @@ assert_peer_subnet_unambiguous() {
 }
 
 assert_tunnel_ip_available() {
-    local candidate="$1" current_iface="$2" root="${3:-$CONFIG_DIR}" row kind iface route hostassert_tunnel_ip_available() {
+    local candidate="$1" current_iface="$2" root="${3:-$CONFIG_DIR}" row kind iface route host
     local candidate="$1" current_iface="$2" root="${3:-$CONFIG_DIR}" row kind iface route host
     while IFS='|' read -r kind iface route; do
         [ -n "$route" ] || continue
