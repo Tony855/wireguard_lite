@@ -32,6 +32,7 @@ HARNESS="$(
 eval "$HARNESS"
 MOCK_RULES=()
 MOCK_FAIL_RETURN=false
+MOCK_FAIL_SNAT=false
 log() { :; }
 ip() { printf 'default via 192.0.2.1 dev eth0\n'; }
 sysctl() { return 0; }
@@ -56,6 +57,7 @@ iptables() {
         return 1
     fi
     if [[ "$action" == "-I" && "$key" == *"-o wg0"* && "$key" == *"ESTABLISHED,RELATED"* && "$MOCK_FAIL_RETURN" == true ]]; then return 1; fi
+    if [[ "$action" == "-I" && "$key" == *"POSTROUTING"* && "$MOCK_FAIL_SNAT" == true ]]; then return 1; fi
     if [[ "$action" == "-I" ]]; then MOCK_RULES=("$key" "${MOCK_RULES[@]}"); return 0; fi
     if [[ "$action" == "-D" ]]; then
         local -a next=(); local removed=false
@@ -88,3 +90,9 @@ MOCK_FAIL_RETURN=false
 ensure_device_snat wg0 192.168.50.2 198.51.100.10 eth0 || fail "per-device SNAT setup failed"
 [[ "${#MOCK_RULES[@]}" -eq 1 ]] || fail "per-device SNAT was not added exactly once"
 pass "main entry point verifies per-device SNAT insertion"
+
+MOCK_RULES=()
+MOCK_FAIL_SNAT=true
+if ensure_device_snat wg0 192.168.50.3 198.51.100.11 eth0; then fail "SNAT insertion failure was reported as success"; fi
+[[ "${#MOCK_RULES[@]}" -eq 0 ]] || fail "failed SNAT insertion left a rule"
+pass "main entry point propagates SNAT insertion failure"
