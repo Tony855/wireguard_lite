@@ -21,6 +21,32 @@ pass "interactive menu exits with option 0 and preserves feature numbering"
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
 type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
 
+# Fresh-install regression: with no persisted pool, initialization must finish
+# before persistence installation can trigger the first reconcile.
+install_order_fixture=$(mktemp -d)
+install_order_pool="$install_order_fixture/public_ips.txt"
+install_order_reserved="$install_order_fixture/reserved_ip"
+install_order_events="$install_order_fixture/events"
+apt-get() { :; }
+optimize_system() { printf '%s\n' optimize >> "$install_order_events"; }
+install_self() { printf '%s\n' self >> "$install_order_events"; }
+init_resources() {
+    [[ ! -e "$install_order_pool" && ! -e "$install_order_reserved" ]] || return 1
+    printf '%s\n' '198.51.100.10' > "$install_order_pool"
+    printf '%s\n' '198.51.100.10' > "$install_order_reserved"
+    printf '%s\n' init >> "$install_order_events"
+}
+install_persistence_service() {
+    [[ -s "$install_order_pool" && -s "$install_order_reserved" ]] || return 1
+    printf '%s\n' reconcile >> "$install_order_events"
+}
+install_dependencies || fail "fresh install failed with an initially absent SNAT pool"
+[[ "$(paste -sd, "$install_order_events")" == "optimize,self,init,reconcile" ]] || \
+    fail "first reconcile ran before public IP pool/reserved address initialization"
+unset -f apt-get optimize_system install_self init_resources install_persistence_service
+rm -rf "$install_order_fixture"
+pass "fresh install initializes SNAT pool and reserved address before first reconcile"
+
 # Atomic replacement failures must preserve the original file and clean temp files.
 atomic_fixture=$(mktemp -d)
 atomic_file="$atomic_fixture/state.json"

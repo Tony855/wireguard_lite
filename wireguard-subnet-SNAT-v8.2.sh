@@ -1815,6 +1815,12 @@ install_dependencies() {
     }
     optimize_system || return 1
     install_self || return 1
+    # A fresh install has no persisted SNAT pool yet. Initialize and validate
+    # pool/reserved-IP/mapping state before the service's first reconcile.
+    init_resources || {
+        err "公网 IP 池或映射状态初始化失败，未安装自愈服务"
+        return 1
+    }
     install_persistence_service || return 1
     ok "依赖安装完成"
 }
