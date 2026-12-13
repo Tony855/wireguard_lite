@@ -717,6 +717,7 @@ init_resources() {
     done < "$PUBLIC_IP_FILE"
     [ -f "$RESERVED_IP_FILE" ] || \
         head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE" || return 1
+    validate_public_ip_state || return 1
 
     ensure_chains
 }
