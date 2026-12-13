@@ -501,7 +501,7 @@ reconcile_impl() {
 
     # Validate all persisted mappings before flushing the currently working chains.
     validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
-    local mf iface dip pub port mapping_line
+    local mf iface dip pub port
     for mf in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$mf" ] || continue
         jq -e 'type == "object" and all(to_entries[]; (.key | type == "string") and (.value | type == "string"))' "$mf" >/dev/null || {
