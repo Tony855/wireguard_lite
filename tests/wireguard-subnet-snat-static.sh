@@ -35,6 +35,15 @@ grep -Fq 'iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT"' "$script" || \
     fail "POSTROUTING SNAT hook missing"
 pass "SNAT-only outbound NAT"
 
+# Persistence must have one atomic writer; a post-rename helper failure must not
+# report failure after the previous rules file has already been replaced.
+grep -Fq 'iptables-save > "$tmp"' "$script" || fail "atomic iptables-save staging missing"
+grep -Fq 'mv -f "$tmp" "$IPTABLES_RULES"' "$script" || fail "atomic persistence rename missing"
+if grep -Fq 'netfilter-persistent save' "$script"; then
+    fail "second persistence writer can fail after replacing the previous rules file"
+fi
+pass "single-writer atomic firewall persistence"
+
 if grep -Eq -- '(^|[[:space:]])-j[[:space:]]+DNAT|--to-destination|CHAIN_DNAT|_add_dnat|_del_dnat' "$script"; then
     fail "active DNAT implementation remains"
 fi
