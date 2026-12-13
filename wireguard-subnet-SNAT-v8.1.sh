@@ -406,6 +406,16 @@ list_managed_interfaces() {
     printf "%s\n" "${!seen[@]}" | sort
 }
 
+# Refuse destructive operations on WireGuard configs not owned by this tool.
+is_managed_interface() {
+    local iface="${1:-}" config_root="${2:-$CONFIG_DIR}" state_root="${3:-$STATE_DIR}" candidate
+    validate_iface "$iface" || return 1
+    while IFS= read -r candidate; do
+        [ "$candidate" = "$iface" ] && return 0
+    done < <(list_managed_interfaces "$config_root" "$state_root")
+    return 1
+}
+
 stop_managed_interface() {
     local iface="$1"
     validate_iface "$iface" || return 1
@@ -989,6 +999,10 @@ restart_interface_impl() {
 delete_interface_impl() {
     local iface mf staged_mapping="" wan
     iface=$(select_interface) || return $?
+    is_managed_interface "$iface" || {
+        err "接口 $iface 不属于本脚本管理，拒绝删除其配置和网络设备"
+        return 1
+    }
     read -rp "确认删除接口 $iface？(y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
