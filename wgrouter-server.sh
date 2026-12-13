@@ -452,12 +452,8 @@ delete_client() {
         !skip { print }
     ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf"
 
-    # 删除关联的iptables规则
-    ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
-    nat_ips=$(iptables-save -t nat | grep "SNAT --to-source" | grep " -s $client_ip/24 " | awk '{print $NF}')
-    for nat_ip in $nat_ips; do
-        iptables -t nat -D POSTROUTING -s "$client_ip/24" -o "$ext_if" -j SNAT --to-source "$nat_ip"
-    done
+    # Clients share the interface-level SNAT rule. Do not sweep NAT rules
+    # by a client /24: that can match unrelated or shared subnet rules.
 
     # 保存配置
     mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
