@@ -202,8 +202,8 @@ pass "public IPv4 pool rejects malformed, duplicate, private, special-use and do
 CHAIN_HARNESS="$(
     {
         printf '%s\\n' 'CHAIN_SNAT="WG_SNAT"' 'CHAIN_FORWARD="WG_FORWARD"'
-        sed -n '/^_remove_legacy_dnat() {/,/^}/p' "$SCRIPT"
-        sed -n '/^ensure_chains() {/,/^}/p' "$SCRIPT"
+        sed -n '/^_remove_legacy_dnat/,/^}/p' "$SCRIPT"
+        sed -n '/^ensure_chains/,/^}/p' "$SCRIPT"
     }
 )"
 eval "$CHAIN_HARNESS"
