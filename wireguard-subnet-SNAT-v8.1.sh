@@ -1488,53 +1488,23 @@ diagnose_impl() {
 # 依赖安装
 #-------------------------------------------------------------------------------
 install_dependencies() {
-    info "安装依赖..."
+    info "安装最小运行依赖..."
     export DEBIAN_FRONTEND=noninteractive
-
     [ -f /etc/os-release ] || { err "无法识别系统"; return 1; }
     # shellcheck disable=SC1091
     . /etc/os-release
-    local OS="${ID:-}" VER="${VERSION_ID:-}"
-
-    apt-get update >/dev/null 2>&1 || { err "apt update 失败"; return 1; }
-
-    apt-get install -y --no-install-recommends \
-        nftables qrencode curl jq \
-        >/dev/null 2>&1 || { err "nftables 基础依赖安装失败"; return 1; }
-
-    case "$OS" in
-        debian)
-            if [[ "$VER" == "10" || "$VER" == "11" ]]; then
-                # 老版本 Debian 需要 backports
-                echo "deb http://deb.debian.org/debian ${VERSION_CODENAME}-backports main" \
-                    > /etc/apt/sources.list.d/backports.list
-                apt-get update >/dev/null 2>&1
-                apt-get install -y -t "${VERSION_CODENAME}-backports" \
-                    wireguard-tools >/dev/null 2>&1 || true
-            else
-                apt-get install -y wireguard-tools >/dev/null 2>&1 || true
-            fi
-            ;;
-        ubuntu)
-            # 现代 Ubuntu 已自带 wireguard-tools, 无需 PPA
-            if ! apt-get install -y wireguard-tools >/dev/null 2>&1; then
-                warn "默认源安装失败, 尝试启用 universe 后重试"
-                add-apt-repository -y universe >/dev/null 2>&1 || true
-                apt-get update >/dev/null 2>&1
-                apt-get install -y wireguard-tools >/dev/null 2>&1 || \
-                    warn "wireguard-tools 安装失败, 请手动安装"
-            fi
-            ;;
-        *)
-            err "不支持的系统: $OS"
-            return 1
-            ;;
+    case "${ID:-}" in
+        debian|ubuntu) ;;
+        *) err "仅支持 Debian/Ubuntu；未修改软件源"; return 1 ;;
     esac
-
-    optimize_system
-    install_self
-    install_persistence_service
-
+    apt-get update >/dev/null 2>&1 || { err "apt update 失败"; return 1; }
+    apt-get install -y --no-install-recommends nftables wireguard-tools qrencode curl jq || {
+        err "运行依赖安装失败；请检查当前系统软件源，不会自动添加或覆盖第三方软件源"
+        return 1
+    }
+    optimize_system || return 1
+    install_self || return 1
+    install_persistence_service || return 1
     ok "依赖安装完成"
 }
 
