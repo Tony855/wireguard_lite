@@ -265,6 +265,45 @@ rm -f "$tmp_config/route_mappings_wg1.json"
 printf '%s\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.json"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping to unapproved public IP accepted"; fi
 pass "SNAT pool and persisted mapping integrity checks"
+
+# Integrated multi-interface/multi-peer regression: every downstream device
+# receives a unique SNAT address and DNS remains ordinary full-tunnel traffic.
+integration_config=$(mktemp -d)
+integration_pool=$(mktemp)
+integration_reserved=$(mktemp)
+cat > "$integration_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.21.0.1/24
+ListenPort = 51830
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.21.0.2/32
+EOF
+cat > "$integration_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.22.0.1/24
+ListenPort = 51831
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.22.0.2/32
+EOF
+printf '%s\n' 8.8.8.8 1.1.1.1 9.9.9.9 > "$integration_pool"
+printf '%s\n' 8.8.8.8 > "$integration_reserved"
+printf '%s\n' '{"192.168.88.2":"8.8.8.8","192.168.88.3":"9.9.9.9"}' > "$integration_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$integration_config/route_mappings_wg1.json"
+validate_public_ip_state "$integration_config" "$integration_pool" "$integration_reserved" || fail "integrated multi-interface public IP validation failed"
+integration_batch=$(mktemp)
+build_nft_batch "$integration_batch" eth0 "$integration_config" || fail "integrated multi-interface nftables batch failed"
+[[ "$(grep -c 'snat to' "$integration_batch")" -eq 3 ]] || fail "integrated ruleset does not contain three independent SNAT mappings"
+for iface in wg0 wg1; do
+    grep -Fq "iifname \"$iface\" oifname \"eth0\" accept" "$integration_batch" || fail "missing full-tunnel forwarding for $iface"
+    grep -Fq "iifname \"eth0\" oifname \"$iface\" ct state established,related accept" "$integration_batch" || fail "missing conntrack return for $iface"
+    grep -Fq "iifname \"eth0\" oifname \"$iface\" drop" "$integration_batch" || fail "missing unsolicited WAN ingress drop for $iface"
+done
+if grep -Eiq 'dnat|redirect|dport 53|sport 53|flush ruleset' "$integration_batch"; then
+    fail "integrated ruleset contains DNAT, DNS interception or global flush"
+fi
+rm -f "$integration_batch" "$integration_pool" "$integration_reserved"
+rm -rf "$integration_config"
+pass "integrated multi-interface, multi-peer, per-device SNAT and DNS full-tunnel regression"
 cat > "$tmp_config/wg0.conf" <<'EOF'
 [Interface]
 Address = 10.11.0.1/24
