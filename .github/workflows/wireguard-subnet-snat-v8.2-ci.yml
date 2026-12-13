@@ -9,6 +9,7 @@ on:
       - tests/wireguard-subnet-snat-v8.2-static.sh
       - .github/workflows/wireguard-subnet-snat-v8.2-ci.yml
       - README-v8.2.md
+      - README.md
       - docs/v8.2-*.md
   workflow_dispatch:
 
