@@ -617,19 +617,43 @@ for line in lines:
 sys.exit(1)
 PY
 }
+dnat_delete_iptables_rule() {
+    local table="$1" chain="$2" check_rc
+    shift 2
+    local -a table_args=()
+    [[ -n "$table" ]] && table_args=(-t "$table")
+
+    if iptables "${table_args[@]}" -C "$chain" "$@" 2>/dev/null; then
+        iptables "${table_args[@]}" -D "$chain" "$@" || return 1
+    else
+        check_rc=$?
+        # iptables exit 1 means the exact rule is already absent; other
+        # failures indicate a real cleanup problem and must be reported.
+        [[ "$check_rc" -eq 1 ]] || return "$check_rc"
+    fi
+}
+
 dnat_apply_rule() {
     local action="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6" id="$7" snat_ip="$8"
-    local mark="wgrouter-dnat-$id" forward_action="$action"
+    local forward_action="$action" rc=0
+    local mark="wgrouter-dnat-$id"
     local -a forward_position=()
     if [[ "$action" == "-A" ]]; then
         forward_action="-I"
         forward_position=(1)
     fi
-    local rc=0
-    iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
-    iptables -t nat "$action" POSTROUTING -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate DNAT -m comment --comment "$mark" -j SNAT --to-source "$snat_ip" || rc=1
-    iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
-    iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+
+    if [[ "$action" == "-D" ]]; then
+        dnat_delete_iptables_rule nat PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
+        dnat_delete_iptables_rule nat POSTROUTING -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate DNAT -m comment --comment "$mark" -j SNAT --to-source "$snat_ip" || rc=1
+        dnat_delete_iptables_rule "" FORWARD -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+        dnat_delete_iptables_rule "" FORWARD -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    else
+        iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
+        iptables -t nat "$action" POSTROUTING -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate DNAT -m comment --comment "$mark" -j SNAT --to-source "$snat_ip" || rc=1
+        iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+        iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    fi
     return "$rc"
 }
 dnat_hook_lines() {
