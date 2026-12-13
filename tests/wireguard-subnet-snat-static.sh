@@ -88,6 +88,11 @@ if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fa
 printf '%s\\n' '8.8.8.8' > "$reserved_file"
 printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid persisted mapping rejected"
+printf '%s\\n' '{"192.168.88.0":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "network address accepted as downstream host"; fi
+printf '%s\\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping outside owning Peer LAN accepted"; fi
+printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 printf '%s\\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate public IP mapping across interfaces accepted"; fi
 rm -f "$tmp_config/route_mappings_wg1.json"
