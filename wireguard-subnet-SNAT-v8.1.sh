@@ -1605,25 +1605,35 @@ EOF
 }
 
 uninstall_persistence_service() {
-    systemctl stop "$SVC_NAME.timer" 2>/dev/null || {
-        err "无法停止自愈定时器，保留 systemd 文件"
+    local timer_unit="$SVC_NAME.timer" service_unit="$SVC_NAME.service"
+
+    # Missing units are acceptable (for example, uninstall before first install).
+    # A failed stop/disable is fatal only when systemd still reports the unit active/enabled.
+    if ! systemctl stop "$timer_unit" 2>/dev/null &&
+       systemctl is-active --quiet "$timer_unit" 2>/dev/null; then
+        err "无法停止仍在运行的自愈定时器，保留 systemd 文件"
         return 1
-    }
-    systemctl stop "$SVC_NAME.service" 2>/dev/null || {
-        err "无法停止自愈服务，保留 systemd 文件"
+    fi
+    if ! systemctl stop "$service_unit" 2>/dev/null &&
+       systemctl is-active --quiet "$service_unit" 2>/dev/null; then
+        err "无法停止仍在运行的自愈服务，保留 systemd 文件"
         return 1
-    }
-    systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 || {
-        err "无法禁用自愈定时器，保留 systemd 文件"
+    fi
+    if ! systemctl disable "$timer_unit" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$timer_unit" 2>/dev/null; then
+        err "无法禁用仍启用的自愈定时器，保留 systemd 文件"
         return 1
-    }
-    systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 || {
-        err "无法禁用自愈服务，保留 systemd 文件"
+    fi
+    if ! systemctl disable "$service_unit" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$service_unit" 2>/dev/null; then
+        err "无法禁用仍启用的自愈服务，保留 systemd 文件"
         return 1
-    }
-    if systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null ||
-       systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null; then
-        err "自愈服务或定时器仍在运行，拒绝删除 systemd 文件"
+    fi
+    if systemctl is-active --quiet "$timer_unit" 2>/dev/null ||
+       systemctl is-active --quiet "$service_unit" 2>/dev/null ||
+       systemctl is-enabled --quiet "$timer_unit" 2>/dev/null ||
+       systemctl is-enabled --quiet "$service_unit" 2>/dev/null; then
+        err "自愈服务或定时器仍处于 active/enabled 状态，拒绝删除 systemd 文件"
         return 1
     fi
     rm -f "$TIMER_FILE" "$SVC_FILE" || {
