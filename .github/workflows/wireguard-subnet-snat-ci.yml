@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - audit/wireguard-subnet-snat-v8.1
+      - integration/wireguard-snat-main-sync
   pull_request:
     paths:
       - wireguard-subnet-SNAT.sh
