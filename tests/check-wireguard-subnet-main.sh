@@ -71,7 +71,8 @@ iptables() {
     fi
     return 2
 }
-wan=$(ensure_forwarding_rules wg0) || fail "standard forward/return rules failed"
+ensure_forwarding_rules wg0 >/dev/null || fail "standard forward/return rules failed"
+wan=$(get_default_wan_interface)
 [[ "$wan" == eth0 ]] || fail "default WAN interface detection failed"
 [[ "${#MOCK_RULES[@]}" -eq 3 ]] || fail "expected outbound, conntrack return, and inbound deny rules"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'FORWARD -i wg0 -o eth0 -j ACCEPT' || fail "WireGuard outbound rule missing"
