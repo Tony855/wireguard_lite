@@ -85,8 +85,8 @@ ip netns exec "$ns_router" sysctl -w net.ipv4.ip_forward=1 >/dev/null
 
 iptables -w -t nat -A PREROUTING -i "$ext_host" -p tcp --dport 18080 -m comment --comment "$rule_mark" -j DNAT --to-destination 192.168.10.100:8080
 iptables -w -t nat -A POSTROUTING -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate DNAT -m comment --comment "$rule_mark" -j SNAT --to-source 10.222.222.1
-iptables -w -A FORWARD -i "$ext_host" -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$rule_mark" -j ACCEPT
-iptables -w -A FORWARD -i wg1 -o "$ext_host" -p tcp -s 192.168.10.100 --sport 8080 -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$rule_mark" -j ACCEPT
+iptables -w -I FORWARD 1 -i "$ext_host" -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$rule_mark" -j ACCEPT
+iptables -w -I FORWARD 1 -i wg1 -o "$ext_host" -p tcp -s 192.168.10.100 --sport 8080 -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$rule_mark" -j ACCEPT
 
 ip netns exec "$ns_lan" python3 -u -c '
 import socket
