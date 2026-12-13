@@ -1608,6 +1608,7 @@ uninstall_persistence_service() {
     systemctl stop    "$SVC_NAME.timer"   2>/dev/null || true
     systemctl disable "$SVC_NAME.timer"   2>/dev/null || true
     systemctl stop    "$SVC_NAME.service" 2>/dev/null || true
+    systemctl disable "$SVC_NAME.service" 2>/dev/null || true
     rm -f "$TIMER_FILE" "$SVC_FILE"
     systemctl daemon-reload
     ok "自愈服务已移除"
