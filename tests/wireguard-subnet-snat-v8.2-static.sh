@@ -13,10 +13,10 @@ source "$script"
 # Systemd boot recovery: enable the timer only after the first reconcile succeeds.
 (
     mock_calls=()
-    mock_fail_action=""
+    mock_fail_target=""
     systemctl() {
         mock_calls+=("$1${2:+ $2}")
-        [[ "$1" != "$mock_fail_action" ]] || return 1
+        [[ "$1 $2" != "$mock_fail_target" ]] || return 1
         return 0
     }
     err() { :; }
@@ -30,7 +30,7 @@ source "$script"
     }
 
     mock_calls=()
-    mock_fail_action=start
+    mock_fail_target="start wg-subnet-test.service"
     if activate_persistence_service wg-subnet-test; then
         printf 'failed first reconcile unexpectedly enabled persistence\\n' >&2
         exit 1
@@ -41,7 +41,7 @@ source "$script"
     }
 
     mock_calls=()
-    mock_fail_action=daemon-reload
+    mock_fail_target="daemon-reload "
     if activate_persistence_service wg-subnet-test; then
         printf 'daemon-reload failure unexpectedly activated persistence\\n' >&2
         exit 1
@@ -49,7 +49,7 @@ source "$script"
     [[ "${#mock_calls[@]}" -eq 1 ]] || exit 1
 
     mock_calls=()
-    mock_fail_action=enable
+    mock_fail_target="enable wg-subnet-test.timer"
     if activate_persistence_service wg-subnet-test; then
         printf 'timer enable failure unexpectedly succeeded\\n' >&2
         exit 1
