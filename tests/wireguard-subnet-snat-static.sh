@@ -131,11 +131,11 @@ nft() {
 mock_batch=$(mktemp)
 if apply_nft_batch "$mock_batch"; then fail "transaction failure was reported as success"; fi
 [[ "$mock_active_ruleset" == 'previous-ruleset:wg0+wg1' ]] || fail "failed nft transaction changed the modeled active ruleset"
-[[ "\${#mock_nft_calls[@]}" -eq 2 ]] || fail "failed nft transaction did not perform check then apply"
+[[ "${#mock_nft_calls[@]}" -eq 2 ]] || fail "failed nft transaction did not perform check then apply"
 mock_nft_calls=()
 mock_check_fail=1
 if apply_nft_batch "$mock_batch"; then fail "nft syntax-check failure was reported as success"; fi
-[[ "\${#mock_nft_calls[@]}" -eq 1 && "\${mock_nft_calls[0]}" == "-c -f $mock_batch" ]] || fail "nft apply ran after syntax-check failure"
+[[ "${#mock_nft_calls[@]}" -eq 1 && "${mock_nft_calls[0]}" == "-c -f $mock_batch" ]] || fail "nft apply ran after syntax-check failure"
 [[ "$mock_active_ruleset" == 'previous-ruleset:wg0+wg1' ]] || fail "failed nft precheck changed the modeled active ruleset"
 unset -f nft
 rm -f "$mock_batch"
