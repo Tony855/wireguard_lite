@@ -1701,6 +1701,41 @@ show_firewall_status() {
     printf '\nconntrack: %s\n' "$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo N/A)"
 }
 
+# Compare the rendered rule sequence with the kernel read-back sequence.
+# Normalization removes only the ownership comment and nft handle; expressions,
+# duplicate count, and order remain significant.
+nft_chain_rules_match_expected() {
+    local chain="$1" batch="$2" expected actual raw
+    expected=$(mktemp) || return 1
+    actual=$(mktemp) || { rm -f "$expected"; return 1; }
+    raw=$(mktemp) || { rm -f "$expected" "$actual"; return 1; }
+
+    sed -n "s/^add rule ip wg_subnet ${chain} //p" "$batch" |
+        sed -E 's/[[:space:]]+comment "wg-subnet-managed"$//' |
+        sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' > "$expected"
+
+    if ! nft -a list chain ip wg_subnet "$chain" > "$raw" 2>/dev/null; then
+        rm -f "$expected" "$actual" "$raw"
+        return 1
+    fi
+    awk '
+        /^[[:space:]]*(table|chain|type|policy)[[:space:]]/ { next }
+        /^[[:space:]]*[{}][[:space:]]*$/ { next }
+        NF { print }
+    ' "$raw" |
+        sed -E 's/[[:space:]]+comment "wg-subnet-managed"([[:space:]]+# handle [0-9]+)?[[:space:]]*$//' |
+        sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' > "$actual"
+
+    if ! cmp -s "$expected" "$actual"; then
+        warn "nftables $chain 规则与配置生成结果不一致（包含顺序、重复或缺失差异）"
+        diff -u "$expected" "$actual" >&2 || true
+        rm -f "$expected" "$actual" "$raw"
+        return 1
+    fi
+    rm -f "$expected" "$actual" "$raw"
+    return 0
+}
+
 health_check_impl() {
     printf '\n%s===== nftables 健康检查 =====%s\n' "$C_BLU" "$C_RST"
     local issues=0 wan forward_chain_dump input_chain_dump postrouting_chain_dump
@@ -1748,40 +1783,31 @@ health_check_impl() {
         issues=$((issues + 1))
     fi
 
-    local f iface port dip pub forward_rules input_rules nat_rules
-    forward_rules=$(nft -a list chain ip wg_subnet forward 2>/dev/null || true)
-    input_rules=$(nft -a list chain ip wg_subnet input 2>/dev/null || true)
-    nat_rules=$(nft -a list chain ip wg_subnet postrouting 2>/dev/null || true)
+    if [ -n "$wan" ]; then
+        expected_batch=$(mktemp) || {
+            warn "无法创建 nftables 规则一致性检查临时文件"; issues=$((issues + 1))
+            expected_batch=
+        }
+        if [ -n "$expected_batch" ]; then
+            if ! build_nft_batch "$expected_batch" "$wan" "$CONFIG_DIR"; then
+                warn "无法根据当前映射配置生成预期 nftables 规则"
+                issues=$((issues + 1))
+            else
+                for chain in input forward postrouting; do
+                    nft_chain_rules_match_expected "$chain" "$expected_batch" || issues=$((issues + 1))
+                done
+            fi
+            rm -f "$expected_batch"
+        fi
+    fi
+
+    # Mapping files must still refer to an existing WireGuard interface config.
     for f in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$f" ] || continue
         iface=$(basename "$f" | sed 's/^route_mappings_//; s/[.]json$//')
         conf_exists "$iface" || {
-            warn "接口 $iface 有映射但配置缺失"; issues=$((issues + 1)); continue
+            warn "接口 $iface 有映射但配置缺失"; issues=$((issues + 1))
         }
-        port=$(iface_listen_port "$iface")
-        if [ -n "$wan" ]; then
-            if [ -n "$port" ] && ! grep -Fq "iifname \"$wan\" udp dport $port accept" <<< "$input_rules"; then
-                warn "缺少 nftables INPUT 放行: $iface port=$port"; issues=$((issues + 1))
-            fi
-            grep -Fq "iifname \"$iface\" oifname \"$wan\" accept" <<< "$forward_rules" || {
-                warn "缺少 WG 到 WAN 转发规则: $iface"; issues=$((issues + 1))
-            }
-            grep -Fq "iifname \"$wan\" oifname \"$iface\" ct state established,related accept" <<< "$forward_rules" || {
-                warn "缺少 Conntrack 回程规则: WAN -> $iface"; issues=$((issues + 1))
-            }
-            grep -Fq "iifname \"$wan\" oifname \"$iface\" drop" <<< "$forward_rules" || {
-                warn "缺少 WAN -> $iface 非回程丢弃规则"; issues=$((issues + 1))
-            }
-            if grep -Fq "iifname \"$wan\" oifname \"$iface\" accept" <<< "$forward_rules"; then
-                warn "发现无状态 WAN -> WG ACCEPT 规则: $iface"; issues=$((issues + 1))
-            fi
-            while IFS=$'\t' read -r dip pub; do
-                [ -n "$dip" ] && [ -n "$pub" ] || continue
-                grep -Fq "iifname \"$iface\" ip saddr $dip oifname \"$wan\" snat to $pub" <<< "$nat_rules" || {
-                    warn "缺少 SNAT: $dip => $pub"; issues=$((issues + 1))
-                }
-            done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
-        fi
     done
     [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = "1" ] || {
         warn "ip_forward 未开启"; issues=$((issues + 1))

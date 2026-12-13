@@ -62,4 +62,7 @@ grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 198.51.100.20' <<< "$load
 if grep -Eiq 'dnat|redirect|dport 53|sport 53' <<< "$loaded"; then
     fail "loaded rules contain forbidden DNAT or DNS interception"
 fi
-pass "generated nftables batch parses, loads into kernel, and matches read-back rules"
+for chain in input forward postrouting; do
+    nft_chain_rules_match_expected "$chain" "$batch" || fail "kernel read-back differs from generated $chain rule sequence"
+done
+pass "generated nftables batch parses, loads into kernel, and exactly matches ordered read-back rules"

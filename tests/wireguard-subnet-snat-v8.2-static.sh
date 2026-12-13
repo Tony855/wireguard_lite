@@ -10,6 +10,48 @@ bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 source "$script"
 
+# Generated-versus-kernel comparison must preserve order and multiplicity.
+parity_tmp=$(mktemp -d)
+parity_batch="$parity_tmp/expected.nft"
+parity_actual="$parity_tmp/actual.txt"
+cat > "$parity_batch" <<'EOF'
+add rule ip wg_subnet forward iifname "wg0" oifname "eth0" accept comment "wg-subnet-managed"
+add rule ip wg_subnet forward iifname "eth0" oifname "wg0" ct state established,related accept comment "wg-subnet-managed"
+EOF
+cat > "$parity_actual" <<'EOF'
+table ip wg_subnet {
+ chain forward {
+  type filter hook forward priority filter; policy accept;
+  iifname "wg0" oifname "eth0" accept comment "wg-subnet-managed" # handle 10
+  iifname "eth0" oifname "wg0" ct state established,related accept comment "wg-subnet-managed" # handle 11
+ }
+}
+EOF
+mock_nft_forward="$parity_actual"
+nft() {
+    if [[ "$*" == "-a list chain ip wg_subnet forward" ]]; then cat "$mock_nft_forward"; else return 1; fi
+}
+nft_chain_rules_match_expected forward "$parity_batch" || fail "matching kernel rule sequence rejected"
+# Rebuild a valid chain dump with the rules in reverse order.
+{
+    sed -n '1,3p' "$parity_actual"
+    sed -n '5p' "$parity_actual"
+    sed -n '4p' "$parity_actual"
+    sed -n '6,7p' "$parity_actual"
+} > "$parity_tmp/reordered"
+mock_nft_forward="$parity_tmp/reordered"
+if nft_chain_rules_match_expected forward "$parity_batch"; then fail "reordered kernel rules accepted"; fi
+{
+    sed -n '1,5p' "$parity_actual"
+    sed -n '4p' "$parity_actual"
+    sed -n '6,7p' "$parity_actual"
+} > "$parity_tmp/duplicated"
+mock_nft_forward="$parity_tmp/duplicated"
+if nft_chain_rules_match_expected forward "$parity_batch"; then fail "duplicate kernel rule accepted"; fi
+unset -f nft
+rm -rf "$parity_tmp"
+pass "nftables expected-versus-actual comparison detects ordering and duplicate drift"
+
 # Base-chain ownership requires exact type, hook, priority, and policy.
 valid_forward_dump='type filter hook forward priority filter; policy accept;'
 valid_input_dump='type filter hook input priority filter; policy accept;'
@@ -598,6 +640,7 @@ grep -Fq 'nft_chain_definition_valid input "$input_chain_dump"' <<< "$health_bod
 grep -Fq 'nft_chain_definition_valid postrouting "$postrouting_chain_dump"' <<< "$health_body" || fail "health check does not validate NAT base-chain definition"
 grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
 grep -Fq '发现已移除的 DNAT 或 DNS 拦截规则' <<< "$health_body" || fail "health check does not detect forbidden DNAT or DNS interception rules"
+grep -Fq 'nft_chain_rules_match_expected "$chain" "$expected_batch"' <<< "$health_body" || fail "health check does not compare generated and kernel rule sequences"
 grep -Fq "printf '%s\\\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
 grep -Fq "printf '%s\n' \"nftables transaction validation/application failed\"" "$script" || fail "reconcile failure marker write missing"
 pass "nftables base-chain, stale-WAN and failure-marker health checks"
