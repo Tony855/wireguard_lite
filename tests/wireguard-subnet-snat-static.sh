@@ -173,8 +173,43 @@ if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall
 fi
 grep -Fq 'SYSCTL_FILE' <<< "$uninstall_body" || fail "uninstall does not remove its owned sysctl drop-in"
 persistence_uninstall=$(sed -n '/^uninstall_persistence_service() {/,/^}/p' "$script")
-grep -Fq 'systemctl disable "$SVC_NAME.service"' <<< "$persistence_uninstall" || fail "uninstall leaves an enabled systemd service symlink"
-grep -Fq 'systemctl is-active --quiet "$SVC_NAME.timer"' <<< "$persistence_uninstall" || fail "uninstall does not verify timer is stopped"
+grep -Fq 'systemctl disable "$service_unit"' <<< "$persistence_uninstall" || fail "uninstall leaves an enabled systemd service symlink"
+grep -Fq 'systemctl is-active --quiet "$timer_unit"' <<< "$persistence_uninstall" || fail "uninstall does not verify timer is stopped"
+grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninstall" || fail "uninstall does not verify service is disabled"
+
+# Mock systemd to prove a never-installed unit is harmless and an active unit
+# that refuses to stop prevents deletion of the service files.
+(
+    mock_fail_stop=0
+    mock_active=0
+    mock_rm_called=0
+    systemctl() {
+        case "$1 $2 $3" in
+            "stop wg-subnet-reconcile.timer")
+                [ "$mock_fail_stop" -eq 0 ] || return 1
+                return 0 ;;
+            "stop wg-subnet-reconcile.service") return 0 ;;
+            "disable wg-subnet-reconcile.timer"|"disable wg-subnet-reconcile.service") return 0 ;;
+            "is-active --quiet wg-subnet-reconcile.timer")
+                [ "$mock_active" -eq 1 ] ;;
+            "is-active --quiet wg-subnet-reconcile.service") return 1 ;;
+            "is-enabled --quiet wg-subnet-reconcile.timer"|"is-enabled --quiet wg-subnet-reconcile.service") return 1 ;;
+            "daemon-reload  ") return 0 ;;
+            *) return 0 ;;
+        esac
+    }
+    rm() { mock_rm_called=1; return 0; }
+    ok() { :; }
+    err() { :; }
+    # Missing/inactive units can be cleaned without treating "not found" as fatal.
+    uninstall_persistence_service || exit 1
+    mock_fail_stop=1
+    mock_active=1
+    mock_rm_called=0
+    if uninstall_persistence_service; then exit 1; fi
+    [ "$mock_rm_called" -eq 0 ] || exit 1
+) || fail "systemd uninstall does not safely handle missing/active units"
+pass "systemd uninstall handles absent units and refuses active-unit cleanup"
 grep -Fq 'uninstall_persistence_service ||' <<< "$uninstall_body" || fail "full uninstall ignores systemd cleanup failure"
 legacy_cleanup_line=$(grep -n 'remove_legacy_iptables_rules' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
 nft_delete_line=$(grep -n 'nft delete table ip wg_subnet' <<< "$uninstall_body" | cut -d: -f1)
