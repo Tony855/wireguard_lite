@@ -552,6 +552,10 @@ nft_table_ownership_valid() {
 
     for chain in forward input postrouting; do
         if nft list chain ip wg_subnet "$chain" >/dev/null 2>&1; then
+            chain_dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || {
+                err "无法读取 ip wg_subnet $chain 链"
+                return 1
+            }
             if ! nft_chain_definition_valid "$chain" "$chain_dump"; then
                 err "ip wg_subnet $chain 链的类型、Hook、Priority 或 Policy 异常，拒绝覆盖"
                 return 1
