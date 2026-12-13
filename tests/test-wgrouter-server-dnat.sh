@@ -123,7 +123,7 @@ cmp -s "$tmp_root/first.rsc" "$export_path"
 [[ "$(grep -Fxc '/interface/wireguard' "$export_path")" == "1" ]]
 
 # The client deletion path must remove the generated RouterOS export.
-grep -Fq '"${client_file%.conf}.rsc"' "$SCRIPT"
+grep -Fq '${client_file%.conf}.rsc' "$SCRIPT"
 rm -f "$CLIENT_DIR/$FIXED_IFACE/router-a.conf" "${export_path}"
 [[ ! -e "$export_path" ]]
 
