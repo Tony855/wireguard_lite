@@ -14,6 +14,14 @@ pass "single canonical implementation and compatibility delegation"
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 source "$script"
+# The interactive menu uses 0 as the sole exit selection; feature numbers stay 1-16.
+grep -Fq '0) 退出' "$script" || fail "menu does not expose 0 as exit"
+grep -Fq '选择 [0-16]:' "$script" || fail "menu input prompt does not advertise 0-16"
+grep -Fq '0)  info "再见"; exit 0 ;;' "$script" || fail "menu option 0 does not exit cleanly"
+if grep -Fq '17) 退出' "$script" || grep -Fq '17) info "再见"' "$script"; then
+    fail "legacy menu exit option 17 remains"
+fi
+pass "interactive menu exits with option 0 and preserves feature numbering"
 # Ensure helper functions are loaded before exercising their failure paths.
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
 type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
