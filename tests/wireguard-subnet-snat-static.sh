@@ -516,7 +516,55 @@ pass "legacy migration removes only script-owned iptables chains"
 # Legacy firewall ownership must be checked for every chain before any chain
 # is removed; a foreign later chain must not cause partial legacy cleanup.
 legacy_preflight_fixture=$(mktemp -d)
-legacy_filter_rules=
+cat > "$legacy_preflight_fixture/filter.rules" <<'EOF'
+-N WG_FORWARD
+-A WG_FORWARD -i wg0 -o eth0 -j ACCEPT
+EOF
+cat > "$legacy_preflight_fixture/nat.rules" <<'EOF'
+-N WG_SNAT
+-A WG_SNAT -s 10.0.0.2 -o eth0 -j SNAT --to-source 198.51.100.2
+-N WG_DNAT
+-A WG_DNAT -d 198.51.100.3 -j DNAT --to-destination 10.0.0.3
+EOF
+legacy_mutations=0
+iptables() {
+    case "$*" in
+        "-S") cat "$legacy_preflight_fixture/filter.rules" ;;
+        "-t nat -S") cat "$legacy_preflight_fixture/nat.rules" ;;
+        "-S WG_FORWARD"|"-t nat -S WG_SNAT"|"-t nat -S WG_DNAT") return 0 ;;
+        *) legacy_mutations=$((legacy_mutations + 1)); return 0 ;;
+    esac
+}
+legacy_iptables_chain_is_owned() {
+    case "$2" in
+        WG_FORWARD|WG_DNAT) return 0 ;;
+        WG_SNAT) return 1 ;;
+        *) return 1 ;;
+    esac
+}
+if remove_legacy_iptables_rules; then fail "foreign later legacy chain did not block cleanup"; fi
+[[ "$legacy_mutations" -eq 0 ]] || fail "legacy cleanup mutated an earlier chain before checking later ownership"
+unset -f iptables legacy_iptables_chain_is_owned
+legacy_valid_file="$legacy_preflight_fixture/rules.v4"
+cat > "$legacy_valid_file" <<'EOF'
+*filter
+:FORWARD ACCEPT [0:0]
+:WG_FORWARD - [0:0]
+-A WG_FORWARD -i wg0 -o eth0 -j ACCEPT
+-A FORWARD -j WG_FORWARD
+COMMIT
+*nat
+:POSTROUTING ACCEPT [0:0]
+:WG_SNAT - [0:0]
+-A WG_SNAT -s 10.0.0.2 -o eth0 -j SNAT --to-source 198.51.100.2
+-A POSTROUTING -j WG_SNAT
+COMMIT
+EOF
+cp "$legacy_valid_file" "$legacy_valid_file.expected"
+cleanup_legacy_iptables_persistence "$legacy_valid_file" preflight || fail "valid legacy persistence preflight rejected"
+cmp -s "$legacy_valid_file" "$legacy_valid_file.expected" || fail "persistence preflight modified rules.v4"
+rm -rf "$legacy_preflight_fixture"
+pass "legacy runtime and persistence ownership preflight is non-mutating and all-or-nothing"
 
 # Ambiguous same-name chains are not proof of ownership: leave the
 # persisted firewall file byte-for-byte intact and fail closed.
