@@ -1595,11 +1595,26 @@ Unit=${SVC_NAME}.service
 WantedBy=timers.target
 EOF
 
-    systemctl daemon-reload
-    systemctl enable  "$SVC_NAME.service" >/dev/null 2>&1 || true
-    systemctl enable  "$SVC_NAME.timer" >/dev/null 2>&1 || true
-    systemctl restart "$SVC_NAME.timer" >/dev/null 2>&1 || true
-    systemctl start   "$SVC_NAME.service" >/dev/null 2>&1 || true
+    systemctl daemon-reload || {
+        err "systemd daemon-reload 失败"
+        return 1
+    }
+    systemctl enable "$SVC_NAME.service" >/dev/null 2>&1 || {
+        err "无法启用自愈服务"
+        return 1
+    }
+    systemctl enable "$SVC_NAME.timer" >/dev/null 2>&1 || {
+        err "无法启用自愈定时器"
+        return 1
+    }
+    systemctl start "$SVC_NAME.service" || {
+        err "自愈服务首次 reconcile 失败；请检查 WAN、映射和 nftables 状态"
+        return 1
+    }
+    systemctl restart "$SVC_NAME.timer" >/dev/null 2>&1 || {
+        err "无法启动自愈定时器"
+        return 1
+    }
 
     ok "自愈服务已安装 (每 15 分钟 reconcile)"
 }
