@@ -160,6 +160,7 @@ iptables-save() { printf '%s\n' '-A POSTROUTING -s 10.222.222.2/24 -o eth0 -j SN
 iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
 wg() { return 0; }
 wg-quick() { return 0; }
+set -x
 delete_client <<< 'router-a'
 grep -Fq '[Interface]' "$CONFIG_DIR/$FIXED_IFACE.conf"
 grep -Fq '# router-b' "$CONFIG_DIR/$FIXED_IFACE.conf"
@@ -170,12 +171,13 @@ fi
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf" ]]
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf.png" ]]
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.rsc" ]]
+set +x
 
 # Exercise exact iptables arguments for add/delete and persistent hooks.
 eval "$(sed -n '/^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
 FIXED_IFACE="wg1"
 IPTABLES_LOG="$tmp_root/iptables.log"
-iptables() { printf '%s\\n' "$*" >> "$IPTABLES_LOG"; }
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
 : > "$IPTABLES_LOG"
 dnat_apply_rule -A tcp eth0 8080 192.168.10.100 80 test-8080 10.222.222.1
 [[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
