@@ -1422,7 +1422,7 @@ add_client_impl() {
         [ "$found" -eq 0 ] && { client_ip="$candidate"; break; }
     done
     [ -n "$client_ip" ] || { err "无可用隧道 IP"; return 1; }
-    assert_tunnel_ip_available "$client_ip" || return 1
+    assert_tunnel_ip_available "$client_ip" "$iface" || return 1
 
     # 构建新配置
     local tmp_conf
