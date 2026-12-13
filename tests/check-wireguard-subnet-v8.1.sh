@@ -310,4 +310,37 @@ save_rules() { return 0; }
 reconcile_impl 1 || fail "reconcile failed with valid mappings and successful mocked operations"
 pass "reconcile preflights JSON and propagates INPUT/persistence failures"
 
+# Dynamic uninstall guards: cancellation, malformed JSON preflight, and stop failure.
+UNINSTALL_HARNESS="$(sed -n '/^uninstall_all_impl/,/^}/p' "$SCRIPT")"
+eval "$UNINSTALL_HARNESS"
+UNINSTALL_DIR="${POOL_FILE}.uninstall"
+CONFIG_DIR="$UNINSTALL_DIR/config"
+STATE_DIR="$UNINSTALL_DIR/state"
+mkdir -p "$CONFIG_DIR"
+MOCK_SYSTEMCTL_CALLS=0
+MOCK_IPTABLES_CALLS=0
+systemctl() { MOCK_SYSTEMCTL_CALLS=$((MOCK_SYSTEMCTL_CALLS + 1)); return 1; }
+iptables() { MOCK_IPTABLES_CALLS=$((MOCK_IPTABLES_CALLS + 1)); return 1; }
+uninstall_persistence_service() { return 0; }
+if ! uninstall_all_impl <<<"NO"; then fail "uninstall cancellation returned failure"; fi
+[[ "$MOCK_SYSTEMCTL_CALLS" -eq 0 && "$MOCK_IPTABLES_CALLS" -eq 0 ]] || fail "uninstall cancellation performed destructive operations"
+touch "$CONFIG_DIR/wg0.conf"
+printf '%s' '{invalid json' > "$CONFIG_DIR/route_mappings_wg0.json"
+MOCK_SYSTEMCTL_CALLS=0
+MOCK_IPTABLES_CALLS=0
+if uninstall_all_impl <<<"YES"; then fail "uninstall accepted malformed mapping JSON"; fi
+[[ "$MOCK_SYSTEMCTL_CALLS" -eq 0 && "$MOCK_IPTABLES_CALLS" -eq 0 ]] || fail "malformed JSON was detected after system/firewall mutation"
+[[ -f "$CONFIG_DIR/wg0.conf" && -f "$CONFIG_DIR/route_mappings_wg0.json" ]] || fail "malformed mapping preflight deleted configuration"
+cat > "$CONFIG_DIR/route_mappings_wg0.json" <<'JSON'
+{"192.168.88.2":"198.51.100.10"}
+JSON
+get_wan_iface() { echo eth0; }
+iface_link_exists() { return 0; }
+ip() { return 1; }
+MOCK_SYSTEMCTL_CALLS=0
+if uninstall_all_impl <<<"YES"; then fail "uninstall ignored an active interface stop failure"; fi
+[[ "$MOCK_SYSTEMCTL_CALLS" -gt 0 ]] || fail "uninstall did not attempt to stop the interface"
+[[ -f "$CONFIG_DIR/wg0.conf" && -f "$CONFIG_DIR/route_mappings_wg0.json" ]] || fail "stop failure deleted interface configuration"
+pass "uninstall cancellation, JSON preflight, and interface-stop failure are fail-safe"
+
 echo "v8.1 per-device SNAT / conntrack / no-inbound-DNAT checks passed"
