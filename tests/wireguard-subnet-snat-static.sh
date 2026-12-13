@@ -42,8 +42,8 @@ cat > "$ownership_config/wgunowned.conf" <<'EOF'
 [Interface]
 Address = 10.41.0.1/24
 EOF
-printf '%s\\n' '{}' > "$ownership_config/route_mappings_wglegacy.json"
-printf '%s\\n' 'wgmanifest' > "$ownership_state/managed_interfaces"
+printf '%s\n' '{}' > "$ownership_config/route_mappings_wglegacy.json"
+printf '%s\n' 'wgmanifest' > "$ownership_state/managed_interfaces"
 is_managed_interface wgowned "$ownership_config" "$ownership_state" || fail "marked interface not recognized as managed"
 is_managed_interface wglegacy "$ownership_config" "$ownership_state" || fail "legacy mapping interface not recognized as managed"
 is_managed_interface wgmanifest "$ownership_config" "$ownership_state" || fail "manifest interface not recognized as managed"
