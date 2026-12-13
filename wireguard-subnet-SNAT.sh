@@ -1,5 +1,11 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/network-validation.sh"
+
+# WireGuard Lite Standard Routing + SNAT + Conntrack — release 8.2.1
+readonly SCRIPT_VERSION="8.2.1"
+
 # ========================
 # 配置参数
 # ========================
@@ -8,6 +14,22 @@ CLIENT_DIR="$CONFIG_DIR/clients"
 PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
 USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
 LOG_FILE="/var/log/wireguard-lite.log"
+LOCK_FILE="/run/lock/wireguard-lite.lock"
+SYSCTL_OWNED_FILE="/var/lib/wireguard-lite/sysctl-owned"
+BACKPORTS_OWNED_FILE="/var/lib/wireguard-lite/backports-created"
+
+# All operations that mutate interfaces, peer subnets, mappings, or IP reservations
+# share one exclusive lock. The worker runs in a subshell so the FD closes on return.
+run_with_network_lock() {
+    local action="$1"
+    shift
+    mkdir -p "$(dirname "$LOCK_FILE")" || return 1
+    (
+        exec 9>"$LOCK_FILE"
+        flock -x 9 || exit 1
+        "$action" "$@"
+    )
+}
 
 # ========================
 # 初始化函数
@@ -23,6 +45,61 @@ init_resources() {
         local route_mapping="$CONFIG_DIR/route_mappings_${iface}.json"
         [ ! -f "$route_mapping" ] && echo "{}" > "$route_mapping"
     done
+}
+
+
+# ========================
+# 标准路由 / SNAT / Conntrack
+# ========================
+get_default_wan_interface() {
+    ip -4 route show default 2>/dev/null |
+        awk '{for (i=1; i<=NF; i++) if ($i == "dev") {print $(i+1); exit}}'
+}
+
+ensure_forwarding_rules() {
+    local iface="$1" wan outbound_added=0 return_added=0 deny_added=0
+    wan=$(get_default_wan_interface)
+    [ -n "$wan" ] || { echo "错误: 未检测到 IPv4 默认出口路由" >&2; return 1; }
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null || return 1
+
+    # Deny every WAN->WireGuard state except established/related. Insert the
+    # exception above the deny rule so this also works with FORWARD policy ACCEPT.
+    if ! iptables -C FORWARD -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null; then
+        iptables -I FORWARD 1 -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP || return 1
+        deny_added=1
+    fi
+    if ! iptables -C FORWARD -i "$wan" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
+        if ! iptables -I FORWARD 1 -i "$wan" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; then
+            [ "$deny_added" -eq 0 ] || iptables -D FORWARD -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null || log "回程放行失败且拒绝规则清理失败"
+            return 1
+        fi
+        return_added=1
+    fi
+    if ! iptables -C FORWARD -i "$iface" -o "$wan" -j ACCEPT 2>/dev/null; then
+        if ! iptables -I FORWARD 1 -i "$iface" -o "$wan" -j ACCEPT; then
+            [ "$return_added" -eq 0 ] || iptables -D FORWARD -i "$wan" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || log "出站规则失败且回程放行清理失败"
+            [ "$deny_added" -eq 0 ] || iptables -D FORWARD -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null || log "出站规则失败且拒绝规则清理失败"
+            return 1
+        fi
+        outbound_added=1
+    fi
+    printf '%s\n' "$wan"
+}
+
+ensure_device_snat() {
+    local iface="$1" dip="$2" pub="$3" wan="$4"
+    [ -n "$wan" ] || return 1
+    if ! iptables -t nat -C POSTROUTING -s "$dip" -o "$wan" \
+        -j SNAT --to-source "$pub" 2>/dev/null; then
+        iptables -t nat -I POSTROUTING 1 -s "$dip" -o "$wan" \
+            -j SNAT --to-source "$pub" || return 1
+    fi
+    iptables -t nat -C POSTROUTING -s "$dip" -o "$wan" \
+        -j SNAT --to-source "$pub" 2>/dev/null
+}
+
+remove_device_snat() {
+    remove_managed_device_snat "$1" "$2"
 }
 
 # ========================
@@ -47,14 +124,12 @@ detect_public_ips() {
         fi
     done < <(ip -4 addr show 2>/dev/null | grep 'inet ' | awk '{print $2}' | cut -d'/' -f1)
 
-    if [ ${#public_ips[@]} -eq 0 ]; then
-        log "尝试通过metadata获取云厂商公网IP"
-        cloud_ip=$(curl -s --connect-timeout 2 http://169.254.169.254/latest/meta-data/public-ipv4 || true)
-        [ -n "$cloud_ip" ] && public_ips+=("$cloud_ip")
-    fi
+    # Do not use metadata/NAT egress identities as per-device SNAT addresses.
+    # Only locally assigned addresses are auto-discovered; provider-routed extras are manual.
 
     if [ ${#public_ips[@]} -gt 0 ]; then
         printf "%s\n" "${public_ips[@]}" > "$PUBLIC_IP_FILE"
+        validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
         echo "检测到公网IP：${public_ips[*]}"
         log "公网IP已保存"
     else
@@ -71,12 +146,7 @@ log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
 
-validate_subnet() {
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || {
-        echo "错误: 子网格式无效（示例：192.168.1.0/24）"
-        return 1
-    }
-}
+
 
 show_remaining_public_ips() {
     remaining=($(comm -23 <(sort "$PUBLIC_IP_FILE") <(sort "$USED_IP_FILE")))
@@ -93,7 +163,7 @@ list_interfaces() {
 select_interface() {
     local interfaces=($(list_interfaces))
     if [ ${#interfaces[@]} -eq 0 ]; then
-        echo "没有可用的WireGuard接口，请先创建一个。"
+        echo "没有可用的WireGuard接口，请先创建一个。" >&2
         return 1
     fi
 
@@ -124,42 +194,45 @@ get_route_mapping() {
 install_persistence() {
     # 创建规则恢复脚本
     cat > /usr/local/bin/restore-wg-snat.sh <<'EOF'
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
+
 CONFIG_DIR="/etc/wireguard"
 LOG_FILE="/var/log/wireguard-lite.log"
+LOCK_FILE="/run/lock/wireguard-lite.lock"
+mkdir -p "$(dirname "$LOCK_FILE")"
+exec 9>"$LOCK_FILE"
+flock -x 9
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"; }
 
-log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
-}
+WAN_IFACE=$(ip -4 route show default 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
+[ -n "$WAN_IFACE" ] || { log "错误: 未检测到IPv4默认出口，跳过规则恢复"; exit 1; }
+sysctl -w net.ipv4.ip_forward=1 >/dev/null
 
-# 恢复所有接口的SNAT规则
 for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
-    [ ! -f "$route_mapping" ] && continue
-    
-    # 从文件名中提取接口名称
-    iface=$(basename "$route_mapping" | sed 's/route_mappings_//; s/\.json//')
-    
-    jq -r 'to_entries[] | "\(.key) \(.value)"' "$route_mapping" | while read -r dip pub; do
-        # 检查规则是否存在
-        if ! iptables -t nat -C POSTROUTING -s "$dip" -j SNAT --to-source "$pub" 2>/dev/null; then
-            log "恢复丢失的SNAT规则[$iface]: $dip => $pub"
-            # 修复：使用-I插入到链的顶部
-            iptables -t nat -I POSTROUTING 1 -s "$dip" -j SNAT --to-source "$pub"
-        fi
-    done
+    [ -f "$route_mapping" ] || continue
+    jq -e 'type == "object" and all(to_entries[]; (.key | type == "string") and (.value | type == "string"))' "$route_mapping" >/dev/null || {
+        log "错误: 映射文件无效: $route_mapping"
+        exit 1
+    }
 done
 
-# 重启所有WireGuard接口（仅当服务未运行时）
-for iface_conf in /etc/wireguard/*.conf; do
-    iface_name=$(basename "$iface_conf" .conf)
-    if [[ "$iface_name" == "wg-snat-restore" ]]; then
-        continue  # 跳过我们的服务配置文件
-    fi
-    
-    if ! systemctl is-active --quiet "wg-quick@$iface_name"; then
-        log "重启WireGuard接口: $iface_name"
-        systemctl restart "wg-quick@$iface_name"
-    fi
+for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
+    [ -f "$route_mapping" ] || continue
+    iface=$(basename "$route_mapping" | sed 's/^route_mappings_//; s/\.json$//')
+    [[ "$iface" =~ ^[a-zA-Z0-9_=+.-]{1,15}$ ]] || { log "错误: 接口名无效: $iface"; exit 1; }
+    iptables -C FORWARD -i "$WAN_IFACE" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$WAN_IFACE" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
+    iptables -C FORWARD -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    iptables -C FORWARD -i "$iface" -o "$WAN_IFACE" -j ACCEPT 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$iface" -o "$WAN_IFACE" -j ACCEPT
+    while read -r dip pub; do
+        [ -n "$dip" ] && [ -n "$pub" ] || continue
+        iptables -t nat -C POSTROUTING -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub" 2>/dev/null ||
+            iptables -t nat -I POSTROUTING 1 -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub"
+        iptables -t nat -C POSTROUTING -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub" 2>/dev/null
+    done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
 done
 EOF
 
@@ -219,7 +292,7 @@ install_dependencies() {
     # 安装通用依赖
     apt-get install -y --no-install-recommends \
         iptables iptables-persistent \
-        sipcalc qrencode curl jq cron iftop >/dev/null 2>&1
+        sipcalc qrencode curl jq cron iftop util-linux >/dev/null 2>&1
         
     # 安装WireGuard
     if [[ "$OS" == "debian" ]]; then
@@ -227,8 +300,12 @@ install_dependencies() {
         
         # 对于Debian 10 (Buster) 和 11 (Bullseye)
         if [[ "$VERSION" == "10" || "$VERSION" == "11" ]]; then
-            # 添加backports源
-            echo "deb http://deb.debian.org/debian ${VERSION_CODENAME}-backports main" > /etc/apt/sources.list.d/backports.list
+            # Create backports only if the host does not already own a source file.
+            if [[ ! -e /etc/apt/sources.list.d/backports.list ]]; then
+                echo "deb http://deb.debian.org/debian ${VERSION_CODENAME}-backports main" > /etc/apt/sources.list.d/backports.list || return 1
+                mkdir -p "$(dirname "$BACKPORTS_OWNED_FILE")" || return 1
+                touch "$BACKPORTS_OWNED_FILE" || return 1
+            fi
             apt-get update >/dev/null 2>&1
             apt-get install -y -t ${VERSION_CODENAME}-backports wireguard-tools >/dev/null 2>&1
         else
@@ -237,12 +314,10 @@ install_dependencies() {
         fi
     elif [[ "$OS" == "ubuntu" ]]; then
         echo "检测到Ubuntu系统 $VERSION"
-        
-        # 安装PPA支持
-        apt-get install -y software-properties-common >/dev/null 2>&1
-        add-apt-repository -y ppa:wireguard/wireguard >/dev/null 2>&1
-        apt-get update >/dev/null 2>&1
-        apt-get install -y wireguard-tools >/dev/null 2>&1
+        apt-get install -y wireguard-tools >/dev/null 2>&1 || {
+            echo "错误: 当前 Ubuntu 软件源无法安装 wireguard-tools。" >&2
+            return 1
+        }
     else
         echo "错误: 不支持的操作系统: $OS"
         log "不支持的操作系统: $OS"
@@ -251,7 +326,7 @@ install_dependencies() {
 
     # 检查所有包是否安装成功
     local missing=()
-    for pkg in wireguard-tools iptables iptables-persistent sipcalc qrencode curl jq cron iftop; do
+    for pkg in wireguard-tools iptables iptables-persistent sipcalc qrencode curl jq cron iftop util-linux; do
         if ! dpkg -s "$pkg" >/dev/null 2>&1; then
             missing+=("$pkg")
         fi
@@ -273,7 +348,12 @@ install_dependencies() {
         "net.ipv4.tcp_congestion_control=bbr"
     )
     for param in "${sysctl_conf[@]}"; do
-        grep -qxF "$param" /etc/sysctl.conf || echo "$param" >> /etc/sysctl.conf
+        if ! grep -qxF "$param" /etc/sysctl.conf; then
+            mkdir -p "$(dirname "$SYSCTL_OWNED_FILE")" || return 1
+            touch "$SYSCTL_OWNED_FILE" || return 1
+            echo "$param" >> "$SYSCTL_OWNED_FILE" || return 1
+            echo "$param" >> /etc/sysctl.conf || return 1
+        fi
     done
     sysctl -p >/dev/null 2>&1
 
@@ -288,21 +368,67 @@ install_dependencies() {
 # IP分配管理
 # ========================
 allocate_public_ips() {
-    local count=$1
-    available=($(comm -23 <(sort "$PUBLIC_IP_FILE") <(sort "$USED_IP_FILE")))
-    [ ${#available[@]} -lt $count ] && {
-        echo "错误: 公网IP不足（需要 $count，剩余 ${#available[@]}）"
+    local count="$1"
+    validate_public_ip_pool "$PUBLIC_IP_FILE" || return 1
+    local -a available ips
+    mapfile -t available < <(comm -23 <(sort -u "$PUBLIC_IP_FILE") <(sort -u "$USED_IP_FILE"))
+    if (( ${#available[@]} < count )); then
+        echo "错误: 公网IP不足（需要 $count，剩余 ${#available[@]}）" >&2
+        return 1
+    fi
+    mapfile -t ips < <(shuf -e "${available[@]}" -n "$count")
+    (( ${#ips[@]} == count )) || {
+        echo "错误: 公网IP分配结果数量不正确" >&2
         return 1
     }
-    ips=($(shuf -e "${available[@]}" -n $count))
-    printf "%s\n" "${ips[@]}" >> "$USED_IP_FILE"
-    echo "${ips[@]}"
+    printf "%s\n" "${ips[@]}" >> "$USED_IP_FILE" || return 1
+    printf "%s " "${ips[@]}"
+}
+
+rollback_downstream_allocation() {
+    local map dip pub cleanup_failed=false used_tmp
+    for map in "${mappings[@]}"; do
+        dip="${map%%:*}"
+        pub="${map#*:}"
+        if ! remove_device_snat "$dip" "$pub"; then
+            cleanup_failed=true
+            echo "错误: 回滚 SNAT 清理失败，保留公网IP占用: $pub" >&2
+        fi
+    done
+    if [[ "$cleanup_failed" == true ]]; then
+        return 1
+    fi
+    iptables-save > /etc/iptables/rules.v4 || {
+        echo "错误: 回滚后防火墙规则保存失败，保留公网IP占用" >&2
+        return 1
+    }
+    netfilter-persistent save >/dev/null || {
+        echo "错误: 回滚后持久化失败，保留公网IP占用" >&2
+        return 1
+    }
+    for pub in "${public_ips[@]}"; do
+        used_tmp=$(mktemp "${USED_IP_FILE}.XXXXXX") || return 1
+        awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "$used_tmp" || {
+            rm -f "$used_tmp"
+            return 1
+        }
+        chmod --reference="$USED_IP_FILE" "$used_tmp" 2>/dev/null || true
+        mv "$used_tmp" "$USED_IP_FILE" || {
+            rm -f "$used_tmp"
+            return 1
+        }
+    done
+    return 0
 }
 
 # ========================
 # 核心功能函数
 # ========================
 create_interface() {
+    run_with_network_lock create_interface_locked "$@"
+}
+
+create_interface_locked() {
     init_resources
     echo "正在创建WireGuard接口..."
     log "创建接口开始"
@@ -362,13 +488,18 @@ EOF
 # 添加客户端（路由器）
 # ========================
 add_client() {
+    run_with_network_lock add_client_locked "$@"
+}
+
+add_client_locked() {
     echo "正在添加路由型客户端..."
     log "添加路由型客户端开始"
     
     # 选择接口
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
@@ -389,6 +520,13 @@ add_client() {
 
     read -p "请输入客户端需路由的子网（例如192.168.1.0/24）: " client_subnet
     validate_subnet "$client_subnet" || return 1
+    subnet_conflicts_with_existing || return 1
+
+    local dns_servers
+    read -r -p "客户端 DNS 上游 IPv4（逗号分隔，默认 8.8.8.8,1.1.1.1）: " dns_servers || return 1
+    dns_servers="${dns_servers:-8.8.8.8,1.1.1.1}"
+    validate_dns_servers "$dns_servers" || return 1
+    dns_servers="$DNS_SERVERS_NORMALIZED"
 
     client_private=$(wg genkey)
     client_public=$(echo "$client_private" | wg pubkey)
@@ -435,6 +573,7 @@ add_client() {
 [Interface]
 PrivateKey = $client_private
 Address = $client_tunnel_ip/24
+DNS = $dns_servers
 
 [Peer]
 PublicKey = $server_public
@@ -458,13 +597,18 @@ EOF
 # 下游设备管理（使用SNAT）
 # ========================
 add_downstream() {
+    run_with_network_lock add_downstream_locked "$@"
+}
+
+add_downstream_locked() {
     echo "正在添加下游设备（SNAT）..."
     log "添加下游设备开始"
     
     # 选择接口
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
@@ -479,10 +623,9 @@ add_downstream() {
 
     read -p "输入客户端子网（例如192.168.1.0/24）: " client_subnet
     validate_subnet "$client_subnet" || return 1
-
-    # 检查子网掩码必须为24
-    mask=$(echo "$client_subnet" | cut -d'/' -f2)
-    if [ "$mask" -ne 24 ]; then
+    subnet_is_peer_allowed "$iface" "$client_subnet" || return 1
+    cidr_to_range "$client_subnet" || return 1
+    if [ "$SUBNET_PREFIX" -ne 24 ]; then
         echo "错误: 下游设备只支持/24子网"
         return 1
     fi
@@ -497,41 +640,65 @@ add_downstream() {
         return 1
     }
 
-    public_ips=($(allocate_public_ips "$ip_count")) || {
-        echo "$public_ips"
+    [ "$ip_count" -le 253 ] || {
+        echo "错误: /24 子网最多只能分配 253 个地址（.2 至 .254）"
         return 1
     }
+    allocate_downstream_ips "$client_subnet" "$ip_count" || return 1
 
-    base_ip=$(echo "$client_subnet" | awk -F'[./]' '{print $1"."$2"."$3"."}')
+    local wan_iface
+    wan_iface=$(ensure_forwarding_rules "$iface") || return 1
+
+    local allocated_output
+    allocated_output=$(allocate_public_ips "$ip_count") || return 1
+    read -r -a public_ips <<< "$allocated_output"
     mappings=()
 
-    for i in $(seq 1 $ip_count); do
-        downstream_ip="${base_ip}$((i+1))"  # 从.2开始分配
+    for i in $(seq 1 "$ip_count"); do
+        downstream_ip="${DOWNSTREAM_IPS[$((i-1))]}"
         public_ip="${public_ips[$((i-1))]}"
 
-        # 删除可能存在的旧规则
-        iptables -t nat -D POSTROUTING -s "$downstream_ip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-        
-        # 修复：使用-I插入到链的顶部
-        iptables -t nat -I POSTROUTING 1 -s "$downstream_ip" -j SNAT --to-source "$public_ip"
-        
-        # 添加永久规则
-        iptables-save > /etc/iptables/rules.v4
-        
         mappings+=("$downstream_ip:$public_ip")
+        ensure_device_snat "$iface" "$downstream_ip" "$public_ip" "$wan_iface" || {
+            echo "错误: SNAT规则添加或验证失败: $downstream_ip" >&2
+            rollback_downstream_allocation || echo "警告: 回滚未完全完成，公网IP占用记录已保留" >&2
+            return 1
+        }
     done
 
-    # 保存规则
-    netfilter-persistent save >/dev/null
-
-    # 更新映射文件
-    local route_mapping=$(get_route_mapping "$iface")
+    local route_mapping tmp_mapping tmp_next map dip pub
+    route_mapping=$(get_route_mapping "$iface")
+    tmp_mapping=$(mktemp "${route_mapping}.XXXXXX") || {
+        rollback_downstream_allocation
+        return 1
+    }
+    cp "$route_mapping" "$tmp_mapping" || {
+        rm -f "$tmp_mapping"
+        rollback_downstream_allocation
+        return 1
+    }
     for map in "${mappings[@]}"; do
-        dip=$(echo "$map" | cut -d: -f1)
-        pub=$(echo "$map" | cut -d: -f2)
-        jq --arg dip "$dip" --arg pub "$pub" \
-           '. + { ($dip): $pub }' "$route_mapping" > tmp.json && mv tmp.json "$route_mapping"
+        dip="${map%%:*}"
+        pub="${map#*:}"
+        tmp_next="${tmp_mapping}.next"
+        if ! jq --arg dip "$dip" --arg pub "$pub" '. + { ($dip): $pub }' "$tmp_mapping" > "$tmp_next"; then
+            rm -f "$tmp_mapping" "$tmp_next"
+            rollback_downstream_allocation
+            return 1
+        fi
+        mv "$tmp_next" "$tmp_mapping" || {
+            rm -f "$tmp_mapping" "$tmp_next"
+            rollback_downstream_allocation
+            return 1
+        }
     done
+    if ! iptables-save > /etc/iptables/rules.v4 ||
+       ! netfilter-persistent save >/dev/null ||
+       ! mv "$tmp_mapping" "$route_mapping"; then
+        rm -f "$tmp_mapping" "${tmp_mapping}.next"
+        rollback_downstream_allocation
+        return 1
+    fi
 
     # 确保持久化机制已安装
     if [ ! -f "/usr/local/bin/restore-wg-snat.sh" ]; then
@@ -541,62 +708,63 @@ add_downstream() {
     echo "下游设备添加成功！"
     echo "接口: $iface"
     echo "子网: $client_subnet"
-    echo "分配的公网IP: ${public_ips[@]}"
+    echo "分配的公网IP: ${public_ips[*]}"
     show_remaining_public_ips
     log "接口 $iface 添加下游设备"
 }
 
 delete_downstream() {
+    run_with_network_lock delete_downstream_locked "$@"
+}
+
+delete_downstream_locked() {
     echo "正在删除下游设备（SNAT）..."
     log "删除下游设备开始"
-    
-    # 选择接口
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
-    fi
-    
-    [ -z "$iface" ] && {
-        echo "错误: 未选择接口"
+    local select_status=$?
+    (( select_status == 0 )) || return "$select_status"
+    [ -n "$iface" ] && [ -f "$CONFIG_DIR/$iface.conf" ] || return 1
+    local route_mapping
+    route_mapping=$(get_route_mapping "$iface")
+    [ -f "$route_mapping" ] && jq -e 'type == "object"' "$route_mapping" >/dev/null || {
+        echo "错误: 映射文件不存在或格式无效" >&2
         return 1
     }
-    
-    local route_mapping=$(get_route_mapping "$iface")
-
-    read -p "输入下游设备私有IP（或输入 all 删除所有）: " downstream_ip
-
-    if [ "$downstream_ip" = "all" ]; then
-        jq -r 'keys[]' "$route_mapping" | while read -r dip; do
-            public_ip=$(jq -r ".\"$dip\"" "$route_mapping")
-            # 删除SNAT规则
-            iptables -t nat -D POSTROUTING -s "$dip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-            sed -i "/^$public_ip$/d" "$USED_IP_FILE"
-        done
-
-        echo "{}" > "$route_mapping"
-        echo "已删除所有下游设备"
-        show_remaining_public_ips
-        log "接口 $iface 所有下游设备已删除"
+    read -r -p "输入下游设备私有IP（或输入 all 删除所有）: " downstream_ip
+    local dip pub tmp_mapping used_tmp
+    local -a entries=() released=()
+    if [[ "$downstream_ip" == all ]]; then
+        while IFS=$'\t' read -r dip pub; do
+            [[ -n "$dip" && -n "$pub" ]] && entries+=("$dip:$pub")
+        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
     else
-        public_ip=$(jq -r ".\"$downstream_ip\"" "$route_mapping")
-        [ -z "$public_ip" ] || [ "$public_ip" = "null" ] && {
-            echo "错误: 未找到映射记录"
-            return 1
-        }
-
-        # 删除SNAT规则
-        iptables -t nat -D POSTROUTING -s "$downstream_ip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-        sed -i "/^$public_ip$/d" "$USED_IP_FILE"
-        jq "del(.\"$downstream_ip\")" "$route_mapping" > tmp.json && mv tmp.json "$route_mapping"
-        
-        echo "已删除下游设备 $downstream_ip"
-        show_remaining_public_ips
-        log "接口 $iface 下游设备 $downstream_ip 已删除"
+        pub=$(jq -r --arg dip "$downstream_ip" '.[$dip] // empty' "$route_mapping") || return 1
+        [ -n "$pub" ] || { echo "错误: 未找到映射记录" >&2; return 1; }
+        entries+=("$downstream_ip:$pub")
     fi
-
-    # 保存规则
-    netfilter-persistent save >/dev/null
-    iptables-save > /etc/iptables/rules.v4
+    (( ${#entries[@]} > 0 )) || { echo "没有需要删除的映射"; return 0; }
+    for entry in "${entries[@]}"; do
+        dip="${entry%%:*}"; pub="${entry#*:}"
+        remove_device_snat "$dip" "$pub" || return 1
+        released+=("$pub")
+    done
+    iptables-save > /etc/iptables/rules.v4 || { echo "错误: iptables-save 失败，保留IP占用" >&2; return 1; }
+    netfilter-persistent save >/dev/null || { echo "错误: 防火墙持久化失败，保留IP占用" >&2; return 1; }
+    tmp_mapping=$(mktemp "${route_mapping}.XXXXXX") || return 1
+    if [[ "$downstream_ip" == all ]]; then
+        printf '{}\n' > "$tmp_mapping"
+    else
+        jq --arg dip "$downstream_ip" 'del(.[$dip])' "$route_mapping" > "$tmp_mapping" || { rm -f "$tmp_mapping"; return 1; }
+    fi
+    mv "$tmp_mapping" "$route_mapping" || { rm -f "$tmp_mapping"; return 1; }
+    for pub in "${released[@]}"; do
+        used_tmp=$(mktemp "${USED_IP_FILE}.XXXXXX") || return 1
+        awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "$used_tmp" || { rm -f "$used_tmp"; return 1; }
+        mv "$used_tmp" "$USED_IP_FILE" || return 1
+    done
+    echo "下游设备映射删除成功"
+    show_remaining_public_ips
+    log "接口 $iface 下游设备映射删除成功"
 }
 
 # ========================
@@ -625,9 +793,14 @@ show_mappings() {
 }
 
 restart_interface() {
+    run_with_network_lock restart_interface_locked "$@"
+}
+
+restart_interface_locked() {
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
+    local select_status=$?
+    if [ "$select_status" -ne 0 ]; then
+        return "$select_status"
     fi
     
     [ -z "$iface" ] && {
@@ -639,96 +812,246 @@ restart_interface() {
 }
 
 delete_interface() {
+    run_with_network_lock delete_interface_locked "$@"
+}
+
+delete_interface_locked() {
     iface=$(select_interface)
-    if [ $? -ne 0 ]; then
-        return $?
-    fi
-    
-    [ -z "$iface" ] && {
-        echo "错误: 未选择接口"
+    local select_status=$?
+    (( select_status == 0 )) || return "$select_status"
+    [ -n "$iface" ] && [ -f "$CONFIG_DIR/$iface.conf" ] || return 1
+    read -r -p "确认删除接口 $iface？(y/N) " confirm
+    [[ "$confirm" =~ ^[Yy]$ ]] || return 0
+    local route_mapping dip pub tmp_mapping used_tmp
+    local -a released=()
+    # Stop forwarding before removing its NAT state; if stop fails, leave all state intact.
+    systemctl stop "wg-quick@$iface" || {
+        echo "错误: 接口停止失败，保留接口配置与映射" >&2
         return 1
     }
-    
-    read -p "确认删除接口 $iface？(y/N) " confirm
-    [[ "$confirm" =~ ^[Yy]$ ]] || return
-    
-    # 清除该接口的所有下游设备映射
-    local route_mapping=$(get_route_mapping "$iface")
+    route_mapping=$(get_route_mapping "$iface")
     if [ -f "$route_mapping" ]; then
-        count=$(jq 'length' "$route_mapping")
-        if [ "$count" -gt 0 ]; then
-            echo "正在清除接口 $iface 的下游设备映射..."
-            jq -r 'keys[]' "$route_mapping" | while read -r dip; do
-                public_ip=$(jq -r ".\"$dip\"" "$route_mapping")
-                iptables -t nat -D POSTROUTING -s "$dip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-                sed -i "/^$public_ip$/d" "$USED_IP_FILE"
-            done
-            echo "已删除 $count 个下游设备映射"
-        fi
+        jq -e 'type == "object"' "$route_mapping" >/dev/null || { echo "错误: 映射文件格式无效，拒绝删除接口" >&2; return 1; }
+        while IFS=$'\t' read -r dip pub; do
+            [[ -n "$dip" && -n "$pub" ]] || continue
+            remove_device_snat "$dip" "$pub" || return 1
+            released+=("$pub")
+        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
+        iptables-save > /etc/iptables/rules.v4 || { echo "错误: iptables-save 失败，保留接口和IP占用" >&2; return 1; }
+        netfilter-persistent save >/dev/null || { echo "错误: 防火墙持久化失败，保留接口和IP占用" >&2; return 1; }
+        tmp_mapping=$(mktemp "${route_mapping}.XXXXXX") || return 1
+        printf '{}\n' > "$tmp_mapping"
+        mv "$tmp_mapping" "$route_mapping" || { rm -f "$tmp_mapping"; return 1; }
+        for pub in "${released[@]}"; do
+            used_tmp=$(mktemp "${USED_IP_FILE}.XXXXXX") || return 1
+            awk -v ip="$pub" '$0 != ip' "$USED_IP_FILE" > "$used_tmp" || { rm -f "$used_tmp"; return 1; }
+            mv "$used_tmp" "$USED_IP_FILE" || return 1
+        done
     fi
-    
-    systemctl stop "wg-quick@$iface"
-    rm -f "$CONFIG_DIR/$iface.conf"
-    rm -f "$route_mapping"
-    
-    # 删除客户端配置目录
-    rm -rf "$CLIENT_DIR/$iface"
-    
+    rm -f "$CONFIG_DIR/$iface.conf" || return 1
+    rm -f "$route_mapping" || return 1
+    rm -rf "$CLIENT_DIR/$iface" || return 1
     echo "接口 $iface 已删除"
     log "接口 $iface 已删除"
 }
 
-uninstall_wireguard() {
-    read -p "确认完全卸载？(y/N) " confirm
-    [[ "$confirm" =~ ^[Yy]$ ]] || return
-    
-    # 清除所有接口的下游设备映射
-    for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
-        [ ! -f "$route_mapping" ] && continue
-        
-        iface=$(basename "$route_mapping" | sed 's/route_mappings_//; s/\.json//')
-        count=$(jq 'length' "$route_mapping")
-        if [ "$count" -gt 0 ]; then
-            echo "正在清除接口 $iface 的下游设备映射..."
-            jq -r 'keys[]' "$route_mapping" | while read -r dip; do
-                public_ip=$(jq -r ".\"$dip\"" "$route_mapping")
-                iptables -t nat -D POSTROUTING -s "$dip" -j SNAT --to-source "$public_ip" 2>/dev/null || true
-                sed -i "/^$public_ip$/d" "$USED_IP_FILE"
+remove_interface_forward_rules() {
+    local iface="$1" line in_iface="" out_iface="" ctstate="" target="" rules invert_state=false i
+    local -a args=()
+    local changed
+    while :; do
+        rules=$(iptables-save) || { echo "错误: 无法读取当前防火墙规则" >&2; return 1; }
+        changed=false
+        while IFS= read -r line; do
+            [[ "$line" == "-A FORWARD "* ]] || continue
+            args=()
+            read -r -a args <<< "${line#-A FORWARD }"
+            in_iface="" out_iface="" ctstate="" target="" invert_state=false
+            for ((i=0; i<${#args[@]}; i++)); do
+                case "${args[$i]}" in
+                    -i) (( i + 1 < ${#args[@]} )) && in_iface="${args[$((i+1))]}" ;;
+                    -o) (( i + 1 < ${#args[@]} )) && out_iface="${args[$((i+1))]}" ;;
+                    --ctstate) (( i + 1 < ${#args[@]} )) && ctstate="${args[$((i+1))]}" ;;
+                    -j) (( i + 1 < ${#args[@]} )) && target="${args[$((i+1))]}" ;;
+                    !) invert_state=true ;;
+                esac
             done
+            if { [[ "$target" == "ACCEPT" && "$in_iface" == "$iface" && -n "$out_iface" && -z "$ctstate" ]] ||
+                 [[ "$target" == "ACCEPT" && "$out_iface" == "$iface" && -n "$in_iface" && "$ctstate" == "ESTABLISHED,RELATED" ]] ||
+                 [[ "$target" == "DROP" && "$out_iface" == "$iface" && -n "$in_iface" && "$ctstate" == "ESTABLISHED,RELATED" && "$invert_state" == true ]]; }; then
+                iptables -D FORWARD "${args[@]}" || return 1
+                changed=true
+                break
+            fi
+        done <<< "$rules"
+        [[ "$changed" == true ]] || break
+    done
+}
+
+uninstall_wireguard() {
+    run_with_network_lock uninstall_wireguard_locked "$@"
+}
+
+uninstall_wireguard_locked() {
+    cat <<'WARNING'
+警告：此操作将彻底卸载本机 WireGuard，包括所有接口、客户端配置、
+WireGuard Lite 数据、相关防火墙持久化文件及 WireGuard 相关软件包。
+这可能影响本机其他服务使用的 WireGuard、iptables-persistent/netfilter-persistent。
+请输入大写 YES 确认，其他输入均取消。
+WARNING
+    read -r -p "输入 YES 执行完全卸载: " confirm
+    [[ "$confirm" == "YES" ]] || {
+        echo "已取消卸载。"
+        return 0
+    }
+
+    local conf iface route_mapping dip pub cron_tmp wan_iface sysctl_tmp
+    local -a interfaces=()
+    local -a package_candidates=(wireguard wireguard-tools wireguard-dkms wireguard-kmod wireguard-go iptables-persistent netfilter-persistent)
+    local -a installed_packages=()
+
+    # Discover every configured or currently active WireGuard interface.
+    for conf in "$CONFIG_DIR"/*.conf; do
+        [[ -f "$conf" ]] || continue
+        iface=$(basename "$conf" .conf)
+        [[ "$iface" =~ ^[a-zA-Z0-9_=+.-]+$ ]] || {
+            echo "错误: 接口配置文件名异常，停止卸载: $conf" >&2
+            return 1
+        }
+        interfaces+=("$iface")
+    done
+    if command -v wg >/dev/null 2>&1; then
+        while IFS= read -r iface; do
+            [[ -n "$iface" ]] || continue
+            [[ " ${interfaces[*]} " == *" $iface "* ]] || interfaces+=("$iface")
+        done < <(wg show interfaces 2>/dev/null | tr ' ' '\n')
+    fi
+
+    # Validate every mapping before stopping interfaces or mutating firewall state.
+    command -v jq >/dev/null 2>&1 || { echo "错误: 缺少 jq，停止卸载。" >&2; return 1; }
+    command -v iptables-save >/dev/null 2>&1 || { echo "错误: 缺少 iptables-save，停止卸载。" >&2; return 1; }
+    for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
+        [[ -f "$route_mapping" ]] || continue
+        jq -e 'type == "object" and all(to_entries[]; (.key | type == "string") and (.value | type == "string"))' "$route_mapping" >/dev/null || {
+            echo "错误: 映射文件格式无效: $route_mapping" >&2
+            return 1
+        }
+        while read -r dip pub; do
+            [[ -n "$dip" && -n "$pub" ]] || continue
+            ipv4_to_int "$dip" && ipv4_to_int "$pub" || {
+                echo "错误: 映射 IPv4 无效: $dip -> $pub" >&2
+                return 1
+            }
+        done < <(jq -r 'to_entries[] | "\(.key) \(.value)"' "$route_mapping") || return 1
+    done
+
+    # Stop and disable all wg-quick instances before deleting their configuration.
+    for iface in "${interfaces[@]}"; do
+        if ! systemctl disable --now "wg-quick@$iface" >/dev/null 2>&1; then
+            if command -v wg-quick >/dev/null 2>&1; then
+                wg-quick down "$iface" >/dev/null 2>&1 || ip link delete "$iface" >/dev/null 2>&1 || {
+                    echo "错误: 无法停止 WireGuard 接口 $iface，停止卸载。" >&2
+                    return 1
+                }
+            else
+                ip link delete "$iface" >/dev/null 2>&1 || {
+                    echo "错误: 无法停止 WireGuard 接口 $iface，停止卸载。" >&2
+                    return 1
+                }
+            fi
         fi
     done
-    
-    # 停止并禁用所有接口
-    for iface in $(list_interfaces); do
-        systemctl stop "wg-quick@$iface" 2>/dev/null
+
+    wan_iface=$(get_default_wan_interface)
+    # Remove per-device SNAT and interface-specific forwarding rules.
+    for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
+        [[ -f "$route_mapping" ]] || continue
+        jq -e 'type == "object"' "$route_mapping" >/dev/null || {
+            echo "错误: 映射文件格式无效，停止卸载: $route_mapping" >&2
+            return 1
+        }
+        while IFS=$'\t' read -r dip pub; do
+            [[ -n "$dip" && -n "$pub" ]] || continue
+            ipv4_to_int "$dip" && ipv4_to_int "$pub" || {
+                echo "错误: 映射包含无效 IPv4: $dip -> $pub" >&2
+                return 1
+            }
+            remove_device_snat "$dip" "$pub" || {
+                echo "错误: 清理 SNAT 失败: $dip -> $pub" >&2
+                return 1
+            }
+        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
+        iface=$(basename "$route_mapping" | sed 's/^route_mappings_//; s/\.json$//')
+        remove_interface_forward_rules "$iface" || {
+            echo "错误: 清理接口 $iface 的历史 WAN 转发规则失败。" >&2
+            return 1
+        }
     done
-    
-    # 停止并禁用恢复服务
-    systemctl stop wg-snat-restore.service 2>/dev/null
-    systemctl disable wg-snat-restore.service 2>/dev/null
-    
-    # 删除定时任务
-    crontab -l 2>/dev/null | grep -v "restore-wg-snat.sh" | crontab -
-    
-    # 卸载软件包
-    apt-get purge -y wireguard-tools iptables-persistent qrencode jq cron
-    
-    # 删除配置文件
-    rm -rf "$CONFIG_DIR"
-    rm -f /etc/systemd/system/wg-snat-restore.service
-    rm -f /usr/local/bin/restore-wg-snat.sh
-    rm -f /etc/iptables/rules.v4
-    
-    systemctl daemon-reload
-    
-    echo "WireGuard已完全卸载"
-    log "WireGuard卸载完成"
+
+    # Remove all WireGuard Lite scheduled and boot-time restoration hooks.
+    cron_tmp=$(mktemp) || return 1
+    if crontab -l > "$cron_tmp" 2>/dev/null; then
+        awk 'index($0, "/usr/local/bin/restore-wg-snat.sh") == 0' "$cron_tmp" > "${cron_tmp}.next" || {
+            rm -f "$cron_tmp" "${cron_tmp}.next"
+            return 1
+        }
+        crontab "${cron_tmp}.next" || {
+            rm -f "$cron_tmp" "${cron_tmp}.next"
+            echo "错误: 无法清理 WireGuard Lite 定时任务。" >&2
+            return 1
+        }
+    fi
+    rm -f "$cron_tmp" "${cron_tmp}.next"
+    systemctl disable --now wg-snat-restore.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/wg-snat-restore.service /usr/local/bin/restore-wg-snat.sh
+
+    # Delete global persistence files as explicitly confirmed; do not flush unrelated
+    # live firewall chains, which could expose SSH/Web services.
+    rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6 /etc/iptables/ip6tables.rules
+    systemctl daemon-reload || return 1
+
+    # Remove only sysctl entries recorded as newly added by this installer.
+    if [[ -f "$SYSCTL_OWNED_FILE" && -f /etc/sysctl.conf ]]; then
+        sysctl_tmp=$(mktemp) || return 1
+        awk 'NR==FNR { owned[$0]=1; next } !($0 in owned)' "$SYSCTL_OWNED_FILE" /etc/sysctl.conf > "$sysctl_tmp" || {
+            rm -f "$sysctl_tmp"
+            return 1
+        }
+        cat "$sysctl_tmp" > /etc/sysctl.conf || { rm -f "$sysctl_tmp"; return 1; }
+        rm -f "$sysctl_tmp" "$SYSCTL_OWNED_FILE"
+        sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
+    fi
+    if [[ -f "$BACKPORTS_OWNED_FILE" ]]; then
+        rm -f /etc/apt/sources.list.d/backports.list "$BACKPORTS_OWNED_FILE"
+    fi
+    rm -rf "$(dirname "$SYSCTL_OWNED_FILE")"
+    rm -rf "$CONFIG_DIR" || return 1
+    rm -f /var/log/wireguard-lite.log /run/lock/wireguard-lite.lock
+
+    if command -v apt-get >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        for pkg in "${package_candidates[@]}"; do
+            if dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null | grep -qx installed; then
+                installed_packages+=("$pkg")
+            fi
+        done
+        if (( ${#installed_packages[@]} > 0 )); then
+        apt-get purge -y "${installed_packages[@]}" || {
+            echo "错误: 软件包清理失败；请检查 apt 输出。" >&2
+            return 1
+        }
+        fi
+    fi
+
+    echo "WireGuard 完全卸载完成：接口、配置、客户端数据、IP池、映射、恢复任务和持久化防火墙文件已清理。"
+    echo "iptables 核心软件包及非 WireGuard 活动防火墙规则予以保留，避免破坏系统网络管理。"
 }
 
 # ========================
 # 主菜单
 # ========================
 main_menu() {
+    echo "WireGuard Lite v${SCRIPT_VERSION} — Standard Routing + SNAT + Conntrack"
     PS3='请选择操作: '
     options=(
         "安装依赖"

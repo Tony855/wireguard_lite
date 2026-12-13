@@ -1,0 +1,55 @@
+name: WireGuard Lite shell validation
+
+on:
+  pull_request:
+    paths:
+      - '**.sh'
+      - 'lib/**'
+      - 'tests/**'
+      - '.github/workflows/shell-validation.yml'
+  push:
+    branches:
+      - main
+      - 'refactor/**'
+    paths:
+      - '**.sh'
+      - 'lib/**'
+      - 'tests/**'
+      - '.github/workflows/shell-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  bash-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck jq
+
+      - name: Bash syntax validation
+        run: |
+          bash -n wireguard-subnet-SNAT.sh
+          bash -n wireguard-subnet-SNAT-v8.1.sh
+          bash -n lib/network-validation.sh
+          bash -n tests/test-network-validation.sh
+          bash -n tests/check-wireguard-subnet-main.sh
+          bash -n tests/check-wireguard-subnet-v8.1.sh
+
+      - name: ShellCheck critical diagnostics
+        run: |
+          shellcheck --severity=error wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh tests/test-network-validation.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
+
+      - name: Network validation regression tests
+        run: bash tests/test-network-validation.sh
+
+      - name: Main entry point routing regression tests
+        run: bash tests/check-wireguard-subnet-main.sh wireguard-subnet-SNAT.sh
+
+      - name: v8.1 SNAT and no-DNAT policy checks
+        run: bash tests/check-wireguard-subnet-v8.1.sh wireguard-subnet-SNAT-v8.1.sh
