@@ -90,7 +90,7 @@ PublicKey = ROUTER_PUBLIC_KEY
 PresharedKey = ROUTER_PSK
 AllowedIPs = 10.222.222.2/32, 192.168.10.0/24
 EOF
-printf '%s\\n' '198.51.100.25' > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
+printf '%s\n' '198.51.100.25' > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
 cat > "$CLIENT_DIR/$FIXED_IFACE/router-a.conf" <<'EOF'
 [Interface]
 PrivateKey = ROUTER_PRIVATE_KEY
@@ -100,7 +100,7 @@ Address = 10.222.222.2/24
 PublicKey = SERVER_PUBLIC_KEY
 PresharedKey = ROUTER_PSK
 EOF
-wg() { printf '%s\\n' 'DERIVED_SERVER_PUBLIC_KEY'; }
+wg() { printf '%s\n' 'DERIVED_SERVER_PUBLIC_KEY'; }
 export_path="$(export_routeros_config router-a)"
 [[ -f "$export_path" ]]
 [[ "$(stat -c '%a' "$export_path")" == "600" ]]
