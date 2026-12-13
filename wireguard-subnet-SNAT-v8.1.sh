@@ -1390,6 +1390,7 @@ optimize_system() {
         "net.ipv4.tcp_fin_timeout = 30"
         "net.netfilter.nf_conntrack_max = 1048576"
     )
+    touch "$SYSCTL_OWNED_FILE" || return 1
     local p
     for p in "${params[@]}"; do
         if ! grep -qxF "$p" /etc/sysctl.conf 2>/dev/null; then
@@ -1406,7 +1407,7 @@ ENABLED="1"
 ONESHOT="0"
 IRQBALANCE_ARGS="--hintpolicy=exact --powerthresh=10 --deepestcache=1"
 EOF
-        touch "$IRQBALANCE_CREATED_FILE" || return 1
+        touch "$IRQBALANCE_CREATED_FILE" || { rm -f /etc/default/irqbalance; return 1; }
         systemctl enable irqbalance >/dev/null 2>&1 || true
         systemctl restart irqbalance >/dev/null 2>&1 || true
     fi
