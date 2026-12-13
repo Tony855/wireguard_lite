@@ -23,8 +23,11 @@ type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not
 
 # Persistence unit ownership accepts marked and exact legacy v8.2 units only.
 unit_fixture=$(mktemp -d)
-printf '%s\n' '# Managed-By: wg-subnet' > "$unit_fixture/managed.service"
+printf '%s\n' '# Managed-By: wg-subnet' '[Service]' "ExecStart=${SELF_INSTALL_PATH} --reconcile" > "$unit_fixture/managed.service"
 persistence_unit_owned "$unit_fixture/managed.service" service || fail "managed service unit rejected"
+if persistence_unit_owned "$unit_fixture/managed.service" timer; then
+    fail "marked service unit accepted as a timer"
+fi
 printf '%s\n' '[Unit]' 'Description=WireGuard Subnet reconcile (native nftables rules)' '[Service]' "ExecStart=${SELF_INSTALL_PATH} --reconcile" > "$unit_fixture/legacy.service"
 persistence_unit_owned "$unit_fixture/legacy.service" service || fail "legacy service unit rejected"
 printf '%s\n' '[Unit]' 'Description=Unrelated service' '[Service]' 'ExecStart=/usr/bin/true' > "$unit_fixture/foreign.service"
