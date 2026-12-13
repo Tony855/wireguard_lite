@@ -206,6 +206,7 @@ CHAIN_HARNESS="$(
         sed -n '/^ensure_chains/,/^}/p' "$SCRIPT"
     }
 )"
+printf "CHAIN HARNESS BEGIN\\n%s\\nCHAIN HARNESS END\\n" "$CHAIN_HARNESS" >&2
 eval "$CHAIN_HARNESS"
 MOCK_CHAINS=()
 MOCK_JUMPS=()
