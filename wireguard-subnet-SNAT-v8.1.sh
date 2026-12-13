@@ -813,12 +813,11 @@ EOF
 
     reconcile_impl 1 || {
         err "防火墙规则重建失败，回收新建接口"
-        _del_input_rule "$wan" "$port"
         systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
         ip link delete "$iface" >/dev/null 2>&1 || true
         rm -f "${CONFIG_DIR}/$iface.conf" "$mf"
         rm -rf "${CLIENT_DIR}/$iface"
-        save_rules || warn "接口回收后的防火墙持久化失败"
+        reconcile_impl 1 || warn "接口回收后 nftables 规则重建仍失败"
         return 1
     }
     ok "接口 $iface 创建成功"
@@ -853,12 +852,7 @@ delete_interface_impl() {
     read -rp "确认删除接口 $iface？(y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
-    local wan; wan=$(get_wan_iface)
     local mf; mf=$(mapping_file "$iface")
-
-    # 先取端口号, 用于清理 INPUT 规则
-    local port=""
-    conf_exists "$iface" && port=$(iface_listen_port "$iface")
 
     if [ -f "$mf" ]; then
         rm -f "$mf"
@@ -1160,7 +1154,7 @@ delete_downstream_impl() {
             err "映射回滚失败: $mf"
             return 1
         }
-        reconcile_impl 1 || warn "原状态防火墙恢复仍失败，请检查 iptables"
+        reconcile_impl 1 || warn "原状态防火墙恢复仍失败，请检查 nftables"
         return 1
     fi
     rm -f "$backup"
@@ -1331,11 +1325,6 @@ install_dependencies() {
 
     apt-get update >/dev/null 2>&1 || { err "apt update 失败"; return 1; }
 
-    printf '%s\n' \
-        "iptables-persistent iptables-persistent/autosave_v4 boolean true" \
-        "iptables-persistent iptables-persistent/autosave_v6 boolean true" | \
-        debconf-set-selections 2>/dev/null || true
-
     apt-get install -y --no-install-recommends \
         nftables qrencode curl jq cron iputils-ping iftop irqbalance \
         >/dev/null 2>&1 || { err "nftables 基础依赖安装失败"; return 1; }
@@ -1461,6 +1450,9 @@ ExecStart=${SELF_INSTALL_PATH} --reconcile
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target
 EOF
 
     cat > "$TIMER_FILE" <<EOF
@@ -1509,13 +1501,13 @@ uninstall_all_impl() {
         [ -f "$f" ] || continue
         iface=$(basename "$f" | sed 's/^route_mappings_//; s/[.]json$//')
         info "处理接口 $iface..."
-        systemctl stop "wg-quick@\${iface}" 2>/dev/null || true
-        systemctl disable "wg-quick@\${iface}" 2>/dev/null || true
+        systemctl stop "wg-quick@${iface}" 2>/dev/null || true
+        systemctl disable "wg-quick@${iface}" 2>/dev/null || true
         if iface_link_exists "$iface"; then
             ip link delete "$iface" 2>/dev/null || true
         fi
-        rm -f "\${CONFIG_DIR}/\${iface}.conf" "$f"
-        rm -rf "\${CLIENT_DIR}/\${iface}"
+        rm -f "${CONFIG_DIR}/${iface}.conf" "$f"
+        rm -rf "${CLIENT_DIR}/${iface}"
     done
 
     uninstall_persistence_service
