@@ -77,26 +77,26 @@ Address = 10.12.0.1/24
 [Peer]
 AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
 EOF
-printf '%s\\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
-printf '%s\\n' '8.8.8.8' > "$reserved_file"
+printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\n' '8.8.8.8' > "$reserved_file"
 validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid SNAT pool rejected"
-printf '%s\\n' '8.8.8.8' '8.8.8.8' > "$pool_file"
+printf '%s\n' '8.8.8.8' '8.8.8.8' > "$pool_file"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate SNAT pool entry accepted"; fi
-printf '%s\\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
-printf '%s\\n' '9.9.9.9' > "$reserved_file"
+printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\n' '9.9.9.9' > "$reserved_file"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "reserved IP outside pool accepted"; fi
-printf '%s\\n' '8.8.8.8' > "$reserved_file"
-printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '8.8.8.8' > "$reserved_file"
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid persisted mapping rejected"
-printf '%s\\n' '{"192.168.88.0":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.0":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "network address accepted as downstream host"; fi
-printf '%s\\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping outside owning Peer LAN accepted"; fi
-printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
-printf '%s\\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate public IP mapping across interfaces accepted"; fi
 rm -f "$tmp_config/route_mappings_wg1.json"
-printf '%s\\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.json"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping to unapproved public IP accepted"; fi
 pass "SNAT pool and persisted mapping integrity checks"
 cat > "$tmp_config/wg0.conf" <<'EOF'
