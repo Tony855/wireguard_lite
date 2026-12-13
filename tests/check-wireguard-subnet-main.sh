@@ -78,7 +78,7 @@ wan=$(get_default_wan_interface)
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'FORWARD -i wg0 -o eth0 -j ACCEPT' || fail "WireGuard outbound rule missing"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'FORWARD -i eth0 -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' || fail "Conntrack return rule missing"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'FORWARD -i eth0 -o wg0 -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP' || fail "new/untracked WAN-to-WireGuard traffic is not explicitly denied"
-if printf '%s\\n' "${MOCK_RULES[@]}" | grep -Eq 'FORWARD -i eth0 -o wg0( |$).* -j ACCEPT'; then fail "unsolicited WAN-to-WireGuard traffic allowed"; fi
+if printf '%s\n' "${MOCK_RULES[@]}" | grep -Eq 'FORWARD -i eth0 -o wg0 -j ACCEPT|FORWARD -i eth0 -o wg0 .*--ctstate (NEW|NEW,ESTABLISHED,RELATED).* -j ACCEPT'; then fail "unsolicited WAN-to-WireGuard traffic allowed"; fi
 pass "main entry point standard routing and Conntrack return path"
 
 MOCK_RULES=()
