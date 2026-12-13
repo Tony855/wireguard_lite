@@ -54,5 +54,9 @@ grep -Fq -- '-m conntrack --ctstate DNAT' "$SCRIPT"
 grep -Fq 'PostUp = iptables -t nat -A POSTROUTING' "$SCRIPT"
 grep -Fq 'PostDown = iptables -t nat -D POSTROUTING' "$SCRIPT"
 grep -Fq 'ip -4 route get "$target_ip"' "$SCRIPT"
+if grep -Eq '^[[:space:]]*iptables([[:space:]]+-t[[:space:]]+nat)?[[:space:]]+-F([[:space:]]|$)' "$SCRIPT"; then
+    echo "global iptables flush is forbidden" >&2
+    exit 1
+fi
 
 echo "wgrouter-server DNAT/CIDR regression checks passed"
