@@ -558,7 +558,7 @@ reconcile_cli() {
 #-------------------------------------------------------------------------------
 _list_used_public_ips() {
     local f
-    for f in "$CONFIG_DIR"/route_mappings_*.json; do
+    for f in "$config_root"/route_mappings_*.json; do
         [ -f "$f" ] || continue
         jq -r '.[] | select(. != null)' "$f" 2>/dev/null
     done
@@ -623,7 +623,8 @@ detect_public_ips() {
 # touching live firewall rules. Pool entries are canonical, unique IPv4s;
 # the reserved server address must be a member; each public IP may map once.
 validate_public_ip_state() {
-    [ -s "$PUBLIC_IP_FILE" ] || { err "公网 SNAT 地址池为空"; return 1; }
+    local config_root="${1:-$CONFIG_DIR}" pool_file="${2:-$PUBLIC_IP_FILE}" reserved_file="${3:-$RESERVED_IP_FILE}"
+    [ -s "$pool_file" ] || { err "公网 SNAT 地址池为空"; return 1; }
     local -A pool=() used_public=()
     local ip reserved="" f dip pub
     while IFS= read -r ip || [ -n "$ip" ]; do
@@ -632,10 +633,10 @@ validate_public_ip_state() {
         is_private_ip "$ip" && { err "公网地址池包含非公网 IPv4: $ip"; return 1; }
         [ -z "${pool[$ip]:-}" ] || { err "公网地址池存在重复地址: $ip"; return 1; }
         pool["$ip"]=1
-    done < "$PUBLIC_IP_FILE"
+    done < "$pool_file"
 
-    if [ -f "$RESERVED_IP_FILE" ]; then
-        reserved=$(cat "$RESERVED_IP_FILE") || return 1
+    if [ -f "$reserved_file" ]; then
+        reserved=$(cat "$reserved_file") || return 1
         validate_ip "$reserved" || { err "服务器保留公网 IP 无效"; return 1; }
         [ -n "${pool[$reserved]:-}" ] || {
             err "服务器保留公网 IP 不在 SNAT 地址池中: $reserved"
