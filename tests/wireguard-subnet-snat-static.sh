@@ -92,6 +92,16 @@ grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned SNAT table uni
 grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
 pass "nftables-only dependency, scoped cleanup and boot restore"
 
+# WAN and every mapped interface must be validated before creating or mutating
+# any owned nftables chain.
+reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
+wan_preflight_line=$(grep -n 'wan=$(get_wan_iface)' <<< "$reconcile_body" | cut -d: -f1)
+nft_setup_line=$(grep -n 'ensure_nftables' <<< "$reconcile_body" | cut -d: -f1)
+iface_preflight_line=$(grep -n 'conf_exists "$iface"' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
+[[ -n "$wan_preflight_line" && -n "$nft_setup_line" && -n "$iface_preflight_line" ]] || fail "nftables reconcile preflight missing"
+(( wan_preflight_line < nft_setup_line && iface_preflight_line < nft_setup_line )) || fail "nftables mutation can occur before WAN/interface preflight"
+pass "WAN and mapped-interface preflight precedes nftables setup"
+
 legacy_block=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
 [[ -n "$legacy_block" ]] || fail "legacy compatibility cleanup function missing"
 grep -Fq 'iptables -D FORWARD -j WG_FORWARD' <<< "$legacy_block" || fail "legacy owned FORWARD hook cleanup missing"
