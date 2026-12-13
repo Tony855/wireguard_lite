@@ -250,7 +250,7 @@ EOF
 }
 write_dnat_fixture
 : > "$IPTABLES_LOG"
-iptables() { printf '%s\\n' "$*" >> "$IPTABLES_LOG"; return 0; }
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; return 0; }
 delete_dnat_rule <<< '123-456-8080' >/dev/null
 if grep -Fq 'WGROUTER-DNAT-BEGIN|123-456-8080' "$CONFIG_DIR/$FIXED_IFACE.conf"; then
     echo "successfully deleted DNAT rule remained in config" >&2
@@ -260,7 +260,7 @@ fi
 
 write_dnat_fixture
 : > "$IPTABLES_LOG"
-iptables() { printf '%s\\n' "$*" >> "$IPTABLES_LOG"; if [[ " $* " == *" -C "* ]]; then return 2; fi; return 0; }
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; if [[ " $* " == *" -C "* ]]; then return 2; fi; return 0; }
 if delete_dnat_rule <<< '123-456-8080' >/dev/null 2>&1; then
     echo "DNAT metadata was removed despite an iptables error" >&2
     exit 1
