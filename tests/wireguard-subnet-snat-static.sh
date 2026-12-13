@@ -173,6 +173,12 @@ fi
 grep -Fq 'SYSCTL_FILE' <<< "$uninstall_body" || fail "uninstall does not remove its owned sysctl drop-in"
 persistence_uninstall=$(sed -n '/^uninstall_persistence_service() {/,/^}/p' "$script")
 grep -Fq 'systemctl disable "$SVC_NAME.service"' <<< "$persistence_uninstall" || fail "uninstall leaves an enabled systemd service symlink"
+grep -Fq 'systemctl is-active --quiet "$SVC_NAME.timer"' <<< "$persistence_uninstall" || fail "uninstall does not verify timer is stopped"
+grep -Fq 'uninstall_persistence_service ||' <<< "$uninstall_body" || fail "full uninstall ignores systemd cleanup failure"
+legacy_cleanup_line=$(grep -n 'remove_legacy_iptables_rules' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
+nft_delete_line=$(grep -n 'nft delete table ip wg_subnet' <<< "$uninstall_body" | cut -d: -f1)
+[[ -n "$legacy_cleanup_line" && -n "$nft_delete_line" ]] || fail "full uninstall cleanup order is incomplete"
+(( legacy_cleanup_line < nft_delete_line )) || fail "nftables table is deleted before legacy migration cleanup succeeds"
 pass "interface deletion ordering and scoped full uninstall"
 
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
@@ -256,6 +262,9 @@ fi
 if grep -Eq '^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)$' "$legacy_rules_file"; then
     fail "script-owned legacy hooks remain in persisted rules"
 fi
+rm -f "$legacy_rules_file"
+pass "legacy persistence cleanup preserves unrelated firewall rules"
+
 # Exercise server-side CIDR and Peer route collision checks using isolated configs.
 tmp_config=$(mktemp -d)
 trap 'rm -rf "$tmp_config"' EXIT
@@ -340,102 +349,6 @@ fi
 rm -f "$integration_batch" "$integration_pool" "$integration_reserved"
 rm -rf "$integration_config"
 pass "integrated multi-interface, multi-peer, per-device SNAT and DNS full-tunnel regression"
-cat > "$tmp_config/wg0.conf" <<'EOF'
-[Interface]
-Address = 10.11.0.1/24
-
-[Peer]
-AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
-EOF
-cat > "$tmp_config/wg1.conf" <<'EOF'
-[Interface]
-Address = 10.12.0.1/24
-
-[Peer]
-AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
-EOF
-cidr_overlaps 192.168.88.0/24 192.168.88.128/25 || fail "overlapping CIDRs were not detected"
-if cidr_overlaps 192.168.88.0/24 192.168.100.0/24; then fail "disjoint CIDRs reported as overlapping"; fi
-pass "CIDR range overlap arithmetic"
-assert_cidr_unclaimed 192.168.100.0/24 "$tmp_config" || fail "valid non-overlapping Peer LAN rejected"
-if assert_cidr_unclaimed 192.168.88.128/25 "$tmp_config"; then fail "overlapping Peer LAN accepted"; fi
-if assert_cidr_unclaimed 10.12.0.0/24 "$tmp_config"; then fail "new LAN overlapping an existing interface accepted"; fi
-pass "Peer LAN and interface subnet conflict checks"
-assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config" || fail "unique selected Peer LAN rejected"
-if assert_peer_subnet_unambiguous 192.168.88.128/25 wg0 "$tmp_config"; then fail "partially overlapping selected Peer LAN accepted"; fi
-cat > "$tmp_config/wg2.conf" <<'EOF'
-[Interface]
-Address = 10.13.0.1/24
-
-[Peer]
-AllowedIPs = 192.168.88.0/24
-EOF
-if assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config"; then fail "duplicate Peer LAN across interfaces accepted"; fi
-rm -f "$tmp_config/wg2.conf"
-pass "selected Peer ownership and route ambiguity checks"
-assert_tunnel_ip_available 10.11.0.3 wg0 "$tmp_config" || fail "unused tunnel IP rejected"
-if assert_tunnel_ip_available 10.11.0.2 wg0 "$tmp_config"; then fail "existing Peer tunnel IP accepted twice"; fi
-if assert_tunnel_ip_available 192.168.88.10 wg0 "$tmp_config"; then fail "tunnel IP inside another Peer LAN accepted"; fi
-if assert_tunnel_ip_available 10.12.0.1 wg0 "$tmp_config"; then fail "other interface server address accepted as tunnel IP"; fi
-if assert_tunnel_ip_available 10.12.0.3 wg0 "$tmp_config"; then fail "tunnel IP inside another interface subnet accepted"; fi
-pass "cross-interface tunnel IP uniqueness checks"
-
-# Used public IP enumeration must work under set -u and accept an isolated
-# config root, otherwise allocated addresses can be offered again.
-printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
-mapfile -t used_public < <(_list_used_public_ips "$tmp_config")
-[[ "${#used_public[@]}" -eq 1 && "${used_public[0]}" == "1.1.1.1" ]] || \
-    fail "used public IP lookup failed under strict unset-variable handling"
-pass "used public IP lookup honors config root under set -u"
-grep -Fq -- '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
-grep -Fq -- '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
-rm -f "$legacy_rules_file"
-pass "legacy persistence cleanup preserves unrelated firewall rules"
-rm -rf "$tmp_config"
-
-# Exercise server-side CIDR and Peer route collision checks using isolated configs.
-tmp_config=$(mktemp -d)
-trap 'rm -rf "$tmp_config"' EXIT
-
-# Exercise SNAT pool and persisted mapping integrity with isolated fixture files.
-pool_file="$tmp_config/public_ips.txt"
-reserved_file="$tmp_config/reserved_ip"
-cat > "$tmp_config/wg0.conf" <<'EOF'
-[Interface]
-Address = 10.11.0.1/24
-
-[Peer]
-AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
-EOF
-cat > "$tmp_config/wg1.conf" <<'EOF'
-[Interface]
-Address = 10.12.0.1/24
-
-[Peer]
-AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
-EOF
-printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
-printf '%s\n' '8.8.8.8' > "$reserved_file"
-validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid SNAT pool rejected"
-printf '%s\n' '8.8.8.8' '8.8.8.8' > "$pool_file"
-if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate SNAT pool entry accepted"; fi
-printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
-printf '%s\n' '9.9.9.9' > "$reserved_file"
-if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "reserved IP outside pool accepted"; fi
-printf '%s\n' '8.8.8.8' > "$reserved_file"
-printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
-validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid persisted mapping rejected"
-printf '%s\n' '{"192.168.88.0":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
-if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "network address accepted as downstream host"; fi
-printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
-if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping outside owning Peer LAN accepted"; fi
-printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
-printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
-if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate public IP mapping across interfaces accepted"; fi
-rm -f "$tmp_config/route_mappings_wg1.json"
-printf '%s\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.json"
-if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping to unapproved public IP accepted"; fi
-pass "SNAT pool and persisted mapping integrity checks"
 cat > "$tmp_config/wg0.conf" <<'EOF'
 [Interface]
 Address = 10.11.0.1/24
