@@ -132,7 +132,7 @@ COMMIT
 COMMIT
 EOF
 cleanup_legacy_iptables_persistence "$legacy_rules_file" || fail "legacy iptables persistence cleanup failed"
-if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
+if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) 'if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
     fail "script-owned legacy chain declarations remain in persisted rules"
 fi
 if grep -Eq '^-A WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
