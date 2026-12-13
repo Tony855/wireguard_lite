@@ -500,11 +500,13 @@ if grep -Fq 'flush ruleset' "$script"; then fail "global nftables ruleset flush 
 grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned IPv4 nftables table uninstall missing"
 grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
 install_service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
-for required_cmd in 'systemctl daemon-reload' 'systemctl enable "$SVC_NAME.service"' 'systemctl enable "$SVC_NAME.timer"' 'systemctl start "$SVC_NAME.service"' 'systemctl restart "$SVC_NAME.timer"'; do
-    grep -Fq "$required_cmd" <<< "$install_service_body" || fail "systemd installer command missing: $required_cmd"
+activation_body=$(sed -n '/^activate_persistence_service() {/,/^}/p' "$script")
+grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$install_service_body" || fail "systemd installer bypasses ordered activation helper"
+for required_cmd in 'systemctl daemon-reload' 'systemctl enable "$service_name.service"' 'systemctl enable "$service_name.timer"' 'systemctl start "$service_name.service"' 'systemctl restart "$service_name.timer"'; do
+    grep -Fq "$required_cmd" <<< "$activation_body" || fail "systemd activation command missing: $required_cmd"
 done
-if grep -Fq '|| true' <<< "$install_service_body"; then
-    fail "systemd install masks a critical service/timer failure"
+if grep -Fq '|| true' <<< "$activation_body"; then
+    fail "systemd activation masks a critical service/timer failure"
 fi
 pass "nftables-only dependency, scoped cleanup and boot restore"
 
