@@ -155,7 +155,7 @@ touch "$CLIENT_DIR/$FIXED_IFACE/router-a.conf.png" "$CLIENT_DIR/$FIXED_IFACE/rou
 backup_config() { cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak"; }
 log() { :; }
 ip() { return 0; }
-iptables-save() { :; }
+iptables-save() { printf '%s\n' '-A POSTROUTING -s 10.222.222.2/24 -o eth0 -j SNAT --to-source 198.51.100.25'; }
 iptables() { return 0; }
 wg() { return 0; }
 wg-quick() { return 0; }
