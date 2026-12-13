@@ -1014,7 +1014,8 @@ delete_interface_impl() {
     mf=$(mapping_file "$iface")
     stop_managed_interface "$iface" || return 1
     systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || {
-        err "无法禁用接口自启动，保留接口配置: $iface"
+        err "无法禁用接口自启动，保留接口配置并尝试恢复接口: $iface"
+        start_interface_impl "$iface" || warn "接口自启动禁用失败后，接口恢复启动也失败: $iface"
         return 1
     }
 
