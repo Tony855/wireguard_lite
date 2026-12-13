@@ -38,6 +38,9 @@ readonly SCRIPT_VERSION="8.2.1"
 readonly CONFIG_DIR="/etc/wireguard"
 readonly CLIENT_DIR="${CONFIG_DIR}/clients"
 readonly STATE_DIR="/var/lib/wireguard-subnet"
+readonly SYSCTL_OWNED_FILE="${STATE_DIR}/sysctl-owned"
+readonly IRQBALANCE_CREATED_FILE="${STATE_DIR}/irqbalance-created"
+readonly BACKPORTS_CREATED_FILE="${STATE_DIR}/backports-created"
 readonly LOG_FILE="/var/log/wireguard-subnet.log"
 readonly LOCK_FILE="/var/lock/wireguard-subnet.lock"
 readonly IPTABLES_RULES="/etc/iptables/rules.v4"
@@ -1331,9 +1334,12 @@ install_dependencies() {
     case "$OS" in
         debian)
             if [[ "$VER" == "10" || "$VER" == "11" ]]; then
-                # 老版本 Debian 需要 backports
-                echo "deb http://deb.debian.org/debian ${VERSION_CODENAME}-backports main" \
-                    > /etc/apt/sources.list.d/backports.list
+                # Create backports source only when no host-managed file exists.
+                if [ ! -e /etc/apt/sources.list.d/backports.list ]; then
+                    echo "deb http://deb.debian.org/debian ${VERSION_CODENAME}-backports main" > /etc/apt/sources.list.d/backports.list || return 1
+                    mkdir -p "$STATE_DIR" || return 1
+                    touch "$BACKPORTS_CREATED_FILE" || return 1
+                fi
                 apt-get update >/dev/null 2>&1
                 apt-get install -y -t "${VERSION_CODENAME}-backports" \
                     wireguard-tools >/dev/null 2>&1 || true
@@ -1371,7 +1377,7 @@ install_dependencies() {
 
 optimize_system() {
     info "系统优化..."
-
+    mkdir -p "$STATE_DIR" || return 1
     local params=(
         "net.ipv4.ip_forward=1"
         "net.core.default_qdisc=fq"
@@ -1384,25 +1390,26 @@ optimize_system() {
         "net.ipv4.tcp_fin_timeout = 30"
         "net.netfilter.nf_conntrack_max = 1048576"
     )
-
     local p
     for p in "${params[@]}"; do
-        grep -qxF "$p" /etc/sysctl.conf 2>/dev/null || echo "$p" >> /etc/sysctl.conf
-        done
-
+        if ! grep -qxF "$p" /etc/sysctl.conf 2>/dev/null; then
+            echo "$p" >> /etc/sysctl.conf || return 1
+            grep -qxF "$p" "$SYSCTL_OWNED_FILE" 2>/dev/null || echo "$p" >> "$SYSCTL_OWNED_FILE" || return 1
+        fi
+    done
     modprobe tcp_bbr 2>/dev/null || true
     sysctl -p >/dev/null 2>&1 || true
 
-    if command -v irqbalance >/dev/null 2>&1; then
+    if command -v irqbalance >/dev/null 2>&1 && [ ! -e /etc/default/irqbalance ]; then
         cat > /etc/default/irqbalance <<'EOF'
 ENABLED="1"
 ONESHOT="0"
 IRQBALANCE_ARGS="--hintpolicy=exact --powerthresh=10 --deepestcache=1"
 EOF
+        touch "$IRQBALANCE_CREATED_FILE" || return 1
         systemctl enable irqbalance >/dev/null 2>&1 || true
         systemctl restart irqbalance >/dev/null 2>&1 || true
     fi
-
     ok "系统优化完成"
 }
 
