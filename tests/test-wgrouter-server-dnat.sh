@@ -181,7 +181,7 @@ fi
 set +x
 
 # Exercise exact iptables arguments for add/delete and persistent hooks.
-eval "$(sed -n '/^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
+eval "$(sed -n '/^dnat_delete_iptables_rule() {/,/^}/p; /^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
 FIXED_IFACE="wg1"
 IPTABLES_LOG="$tmp_root/iptables.log"
 iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
@@ -195,14 +195,76 @@ grep -Fq -- '-I FORWARD 1 -i wg1 -o eth0' "$IPTABLES_LOG"
 
 : > "$IPTABLES_LOG"
 dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-8080 10.222.222.1
-[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+[[ "$(wc -l < "$IPTABLES_LOG")" == "8" ]]
+grep -Fq -- '-t nat -C POSTROUTING -o wg1' "$IPTABLES_LOG"
 grep -Fq -- '-t nat -D POSTROUTING -o wg1' "$IPTABLES_LOG"
 grep -Fq -- '-D FORWARD -i eth0 -o wg1' "$IPTABLES_LOG"
 grep -Fq -- '-D FORWARD -i wg1 -o eth0' "$IPTABLES_LOG"
+
+# Missing rules are treated as already-clean; real iptables errors are returned.
+: > "$IPTABLES_LOG"
+iptables() {
+    printf '%s\n' "$*" >> "$IPTABLES_LOG"
+    [[ " $* " == *" -C "* ]] && return 1
+    return 0
+}
+dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-missing 10.222.222.1
+[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+if grep -Eq '(^| )-D( |$)' "$IPTABLES_LOG"; then
+    echo "missing DNAT rules should not trigger delete commands" >&2
+    exit 1
+fi
+
+: > "$IPTABLES_LOG"
+iptables() {
+    printf '%s\n' "$*" >> "$IPTABLES_LOG"
+    if [[ " $* " == *" -C "* ]]; then return 2; fi
+    return 0
+}
+if dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-error 10.222.222.1; then
+    echo "iptables check error was silently accepted" >&2
+    exit 1
+fi
 
 hook_output="$(dnat_hook_lines test-8080 tcp eth0 8080 192.168.10.100 80 10.222.222.1)"
 [[ "$(grep -c '^PostUp =' <<< "$hook_output")" == "4" ]]
 [[ "$(grep -c '^PostDown =' <<< "$hook_output")" == "4" ]]
 grep -Fq 'WGROUTER-DNAT-BEGIN|test-8080|tcp|eth0|8080|192.168.10.100|80|10.222.222.1' <<< "$hook_output"
 grep -Fq 'WGROUTER-DNAT-END|test-8080' <<< "$hook_output"
+
+# The interactive deletion path must keep its metadata if iptables reports a
+# real error, but remove it after successful or already-absent rule cleanup.
+eval "$(sed -n '/^list_dnat_rules() {/,/^}/p; /^delete_dnat_rule() {/,/^}/p' "$SCRIPT")"
+CONFIG_DIR="$tmp_root/delete-dnat"
+FIXED_IFACE="wg1"
+mkdir -p "$CONFIG_DIR"
+backup_config() { cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak"; }
+write_dnat_fixture() {
+    cat > "$CONFIG_DIR/$FIXED_IFACE.conf" <<'EOF'
+[Interface]
+Address = 10.222.222.1/24
+# WGROUTER-DNAT-BEGIN|123-456-8080|tcp|eth0|8080|192.168.10.100|80|10.222.222.1
+PostUp = iptables -t nat -A PREROUTING -i eth0 -p tcp --dport 8080 -m comment --comment wgrouter-dnat-123-456-8080 -j DNAT --to-destination 192.168.10.100:80
+# WGROUTER-DNAT-END|123-456-8080
+EOF
+}
+write_dnat_fixture
+: > "$IPTABLES_LOG"
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; return 0; }
+delete_dnat_rule <<< '123-456-8080' >/dev/null
+if grep -Fq 'WGROUTER-DNAT-BEGIN|123-456-8080' "$CONFIG_DIR/$FIXED_IFACE.conf"; then
+    echo "successfully deleted DNAT rule remained in config" >&2
+    exit 1
+fi
+[[ "$(grep -Ec '(^| )-D ' "$IPTABLES_LOG")" == "4" ]]
+
+write_dnat_fixture
+: > "$IPTABLES_LOG"
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; if [[ " $* " == *" -C "* ]]; then return 2; fi; return 0; }
+if delete_dnat_rule <<< '123-456-8080' >/dev/null 2>&1; then
+    echo "DNAT metadata was removed despite an iptables error" >&2
+    exit 1
+fi
+grep -Fq 'WGROUTER-DNAT-BEGIN|123-456-8080' "$CONFIG_DIR/$FIXED_IFACE.conf"
+
 echo "wgrouter-server DNAT/CIDR regression checks passed"
