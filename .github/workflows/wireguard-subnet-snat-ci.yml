@@ -7,6 +7,7 @@ on:
       - audit/wireguard-subnet-snat-v8.1
   pull_request:
     paths:
+      - wireguard-subnet-SNAT.sh
       - wireguard-subnet-SNAT-v8.1.sh
       - tests/wireguard-subnet-snat-static.sh
       - .github/workflows/wireguard-subnet-snat-ci.yml
@@ -23,7 +24,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Bash syntax
-        run: bash -n wireguard-subnet-SNAT-v8.1.sh
+        run: bash -n wireguard-subnet-SNAT.sh
+          bash -n wireguard-subnet-SNAT-v8.1.sh
 
       - name: Install ShellCheck and nftables CLI
         run: |
@@ -33,7 +35,7 @@ jobs:
 
       - name: ShellCheck errors
         run: |
-          shellcheck --severity=error wireguard-subnet-SNAT-v8.1.sh
+          shellcheck --severity=error wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh
           shellcheck --severity=error tests/wireguard-subnet-snat-static.sh
 
       - name: Static routing regression tests
