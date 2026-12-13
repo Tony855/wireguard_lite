@@ -291,7 +291,9 @@ ok() { :; }
 printf '%s' '{broken json' > "$CONFIG_DIR/route_mappings_wg0.json"
 if reconcile_impl 1; then fail "reconcile accepted malformed JSON mapping"; fi
 [[ "$MOCK_FLUSH_CALLS" -eq 0 ]] || fail "reconcile flushed working rules before mapping preflight"
-printf '{"192.168.88.2":"198.51.100.10"}\\n' > "$CONFIG_DIR/route_mappings_wg0.json"
+cat > "$CONFIG_DIR/route_mappings_wg0.json" <<'JSON'
+{"192.168.88.2":"198.51.100.10"}
+JSON
 _add_input_rule() { return 1; }
 if reconcile_impl 1; then fail "reconcile ignored INPUT rule insertion failure"; fi
 _add_input_rule() { return 0; }
