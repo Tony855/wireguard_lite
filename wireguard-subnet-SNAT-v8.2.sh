@@ -1482,7 +1482,7 @@ PersistentKeepalive = 25
 EOF
     chmod 600 "$cfile"
 
-    qrencode -t ansiutf8 < "$cfile"
+    qrencode -o "${cfile%.conf}.png" < "$cfile" || { warn "客户端配置已生成，但二维码图片生成失败"; }
     ok "客户端 $name 已添加"
     info "  隧道 IP: ${client_ip}/${server_mask}"
     info "  子网: $subnet"
