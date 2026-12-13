@@ -147,7 +147,7 @@ init_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$init_body" || fail "newly generated public IP pool ownership is not recorded"
 grep -Fq '# Managed-By: wg-subnet' "$script" || fail "new WireGuard configs lack ownership marker"
 install_body=$(sed -n '/^install_dependencies() {/,/^}/p' "$script")
-if grep -Eq '\\b(cron|iftop|irqbalance|iputils-ping)\\b' <<< "$install_body"; then
+if grep -Eq '(cron|iftop|irqbalance|iputils-ping)' <<< "$install_body"; then
     fail "installer still installs unrelated optional packages"
 fi
 optimize_body=$(sed -n '/^optimize_system() {/,/^}/p' "$script")
