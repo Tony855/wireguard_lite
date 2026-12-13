@@ -76,6 +76,7 @@ trap 'rm -f "$tmp_conf"; rm -rf "$tmp_root"' EXIT
 CONFIG_DIR="$tmp_root/etc-wireguard"
 CLIENT_DIR="$CONFIG_DIR/clients"
 FIXED_IFACE="wg1"
+IPTABLES_LOG="$tmp_root/delete-iptables.log"
 mkdir -p "$CLIENT_DIR/$FIXED_IFACE"
 cat > "$CONFIG_DIR/$FIXED_IFACE.conf" <<'EOF'
 [Interface]
