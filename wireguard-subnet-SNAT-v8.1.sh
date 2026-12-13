@@ -391,15 +391,15 @@ ensure_nftables() {
     nft list chain ip wg_subnet input >/dev/null 2>&1 || nft add chain ip wg_subnet input '{ type filter hook input priority filter; policy accept; }' || return 1
     nft list chain ip wg_subnet postrouting >/dev/null 2>&1 || nft add chain ip wg_subnet postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
 
-    nft list chain ip wg_subnet forward 2>/dev/null | grep -Fq 'hook forward' || {
+    nft list chain ip wg_subnet forward 2>/dev/null | grep -Fq 'type filter hook forward' || {
         err "ip wg_subnet forward 链不是预期的 forward base chain，拒绝覆盖"
         return 1
     }
-    nft list chain ip wg_subnet input 2>/dev/null | grep -Fq 'hook input' || {
+    nft list chain ip wg_subnet input 2>/dev/null | grep -Fq 'type filter hook input' || {
         err "ip wg_subnet input 链不是预期的 input base chain，拒绝覆盖"
         return 1
     }
-    nft list chain ip wg_subnet postrouting 2>/dev/null | grep -Fq 'hook postrouting' || {
+    nft list chain ip wg_subnet postrouting 2>/dev/null | grep -Fq 'type nat hook postrouting' || {
         err "ip wg_subnet postrouting 链不是预期的 NAT base chain，拒绝覆盖"
         return 1
     }
