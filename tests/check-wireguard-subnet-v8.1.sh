@@ -189,4 +189,60 @@ pass "v8.1 custom DNS resolver is embedded in a full-tunnel client profile"
 
 pass "public IPv4 pool rejects malformed, duplicate, private, special-use and documentation addresses"
 
+# Chain initialization must propagate failures instead of silently succeeding.
+CHAIN_HARNESS="$(
+    {
+        printf '%s\\n' 'CHAIN_SNAT="WG_SNAT"' 'CHAIN_FORWARD="WG_FORWARD"'
+        sed -n '/^_remove_legacy_dnat() {/,/^}/p' "$SCRIPT"
+        sed -n '/^ensure_chains() {/,/^}/p' "$SCRIPT"
+    }
+)"
+eval "$CHAIN_HARNESS"
+MOCK_CHAINS=()
+MOCK_JUMPS=()
+MOCK_CHAIN_FAIL=""
+iptables() {
+    local cmd="$*"
+    [[ "$cmd" == "$MOCK_CHAIN_FAIL" ]] && return 1
+    case "$cmd" in
+        "-t nat -L WG_SNAT" ) [[ " ${MOCK_CHAINS[*]} " == *" WG_SNAT "* ]] ;;
+        "-L WG_FORWARD" ) [[ " ${MOCK_CHAINS[*]} " == *" WG_FORWARD "* ]] ;;
+        "-t nat -N WG_SNAT" ) MOCK_CHAINS+=(WG_SNAT) ;;
+        "-N WG_FORWARD" ) MOCK_CHAINS+=(WG_FORWARD) ;;
+        "-t nat -C POSTROUTING -j WG_SNAT" ) [[ " ${MOCK_JUMPS[*]} " == *" POSTROUTING:WG_SNAT "* ]] ;;
+        "-t nat -A POSTROUTING -j WG_SNAT" ) MOCK_JUMPS+=(POSTROUTING:WG_SNAT) ;;
+        "-C FORWARD -j WG_FORWARD" ) [[ " ${MOCK_JUMPS[*]} " == *" FORWARD:WG_FORWARD "* ]] ;;
+        "-A FORWARD -j WG_FORWARD" ) MOCK_JUMPS+=(FORWARD:WG_FORWARD) ;;
+        "-t nat -C PREROUTING -j WG_DNAT" ) return 1 ;;
+        "-t nat -L WG_DNAT" ) return 1 ;;
+        "-t nat -D PREROUTING -j WG_DNAT" ) return 1 ;;
+        * ) return 2 ;;
+    esac
+}
+MOCK_CHAIN_FAIL="-t nat -N WG_SNAT"
+if ensure_chains; then fail "SNAT chain creation failure was reported as success"; fi
+MOCK_CHAINS=()
+MOCK_JUMPS=()
+MOCK_CHAIN_FAIL="-t nat -A POSTROUTING -j WG_SNAT"
+if ensure_chains; then fail "POSTROUTING jump insertion failure was reported as success"; fi
+MOCK_CHAIN_FAIL=""
+MOCK_CHAINS=()
+MOCK_JUMPS=()
+ensure_chains || fail "chain initialization failed without injected fault"
+[[ " ${MOCK_CHAINS[*]} " == *" WG_SNAT "* && " ${MOCK_CHAINS[*]} " == *" WG_FORWARD "* ]] || fail "managed chains were not created"
+[[ " ${MOCK_JUMPS[*]} " == *" POSTROUTING:WG_SNAT "* && " ${MOCK_JUMPS[*]} " == *" FORWARD:WG_FORWARD "* ]] || fail "managed chain jumps were not installed"
+pass "ensure_chains propagates chain and jump failures"
+
+# Persistence failure must be reported to the caller.
+SAVE_HARNESS="$(sed -n '/^save_rules() {/,/^}/p' "$SCRIPT")"
+eval "$SAVE_HARNESS"
+IPTABLES_RULES="${POOL_FILE}.save/rules.v4"
+iptables-save() { printf '*filter\\nCOMMIT\\n'; }
+netfilter-persistent() { return 1; }
+warn() { :; }
+if save_rules; then fail "netfilter-persistent failure was reported as success"; fi
+netfilter-persistent() { return 0; }
+save_rules || fail "successful firewall persistence was reported as failure"
+pass "firewall persistence errors propagate"
+
 echo "v8.1 per-device SNAT / conntrack / no-inbound-DNAT checks passed"
