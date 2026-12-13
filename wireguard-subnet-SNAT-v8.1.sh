@@ -492,15 +492,15 @@ save_rules() {
 reconcile_fail_closed() {
     local reason="$1" failure_file="${2:-${STATE_DIR}/reconcile_failed}"
     err "$reason"
+    mkdir -p "$(dirname "$failure_file")" 2>/dev/null || true
+    printf '%s\n' "$reason" > "$failure_file" 2>/dev/null || \
+        warn "无法写入 reconcile 故障标记: $failure_file"
     if ! iptables -t filter -C "$CHAIN_FORWARD" -j DROP 2>/dev/null; then
         iptables -t filter -I "$CHAIN_FORWARD" 1 -j DROP || {
             err "无法在 $CHAIN_FORWARD 插入 fail-closed DROP；请立即检查防火墙"
             return 1
         }
     fi
-    mkdir -p "$(dirname "$failure_file")" 2>/dev/null || true
-    printf '%s\n' "$reason" > "$failure_file" 2>/dev/null || \
-        warn "无法写入 reconcile 故障标记: $failure_file"
     save_rules || warn "fail-closed 规则持久化失败"
     return 1
 }
