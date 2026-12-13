@@ -988,6 +988,28 @@ _alloc_listen_port() {
     return 1
 }
 
+cleanup_new_interface_state() {
+    local iface="$1" config_file="$2" mapping_file_path="$3" client_dir="$4" mapping_created="$5"
+    rm -f "$config_file" || {
+        err "新接口配置清理失败，保留所有权记录: $config_file"
+        return 1
+    }
+    if [ "$mapping_created" = "1" ]; then
+        rm -f "$mapping_file_path" || {
+            err "新接口映射清理失败，保留所有权记录: $mapping_file_path"
+            return 1
+        }
+    fi
+    rm -rf "$client_dir" || {
+        err "新接口客户端目录清理失败，保留所有权记录: $client_dir"
+        return 1
+    }
+    forget_managed_interface "$iface" || {
+        err "新接口所有权记录清理失败: $iface"
+        return 1
+    }
+}
+
 create_interface_impl() {
     init_resources || return 1
     info "创建 WireGuard 接口"
@@ -1042,16 +1064,13 @@ EOF
     client_dir="${CLIENT_DIR}/${iface}"
     mf=$(mapping_file "$iface")
     if ! mkdir -p "$client_dir"; then
-        rm -f "$config_file"
-        forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+        cleanup_new_interface_state "$iface" "$config_file" "$mf" "$client_dir" 0 || warn "新接口资源清理未完全完成"
         err "创建客户端目录失败"
         return 1
     fi
     if [ ! -f "$mf" ]; then
         atomic_write_str "$mf" "{}" || {
-            rm -rf "$client_dir"
-            rm -f "$config_file"
-            forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+            cleanup_new_interface_state "$iface" "$config_file" "$mf" "$client_dir" 0 || warn "新接口资源清理未完全完成"
             err "创建接口映射文件失败"
             return 1
         }
@@ -1059,10 +1078,12 @@ EOF
     fi
 
     if ! start_interface_impl "$iface"; then
-        rm -f "$config_file"
-        [ "$mapping_created" -eq 1 ] && rm -f "$mf"
-        rm -rf "$client_dir"
-        forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+        systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
+        if systemctl is-active --quiet "wg-quick@$iface" 2>/dev/null || iface_link_exists "$iface"; then
+            err "接口启动失败且无法确认接口已停止，保留配置、映射和所有权记录"
+            return 1
+        fi
+        cleanup_new_interface_state "$iface" "$config_file" "$mf" "$client_dir" "$mapping_created" || warn "新接口资源清理未完全完成"
         err "接口启动失败"
         return 1
     fi
@@ -1074,10 +1095,7 @@ EOF
             err "新接口无法安全停止，保留配置、映射和所有权记录，禁止删除活动接口文件"
             return 1
         fi
-        rm -f "$config_file" || warn "接口配置清理失败: $config_file"
-        [ "$mapping_created" -eq 1 ] && rm -f "$mf" || true
-        rm -rf "$client_dir" || warn "客户端目录清理失败: $client_dir"
-        forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+        cleanup_new_interface_state "$iface" "$config_file" "$mf" "$client_dir" "$mapping_created" || warn "新接口资源清理未完全完成"
         reconcile_impl 1 || warn "接口回收后 nftables 规则重建仍失败"
         return 1
     fi
