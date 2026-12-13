@@ -40,6 +40,16 @@ iptables() {
     local action="" i existing
     for ((i=0; i<${#args[@]}; i++)); do case "${args[$i]}" in -C|-I|-D) action="${args[$i]}"; break;; esac; done
     rule=("${args[@]:0:i}" "${args[@]:i+1}")
+    if [[ "$action" == "-I" ]]; then
+        local -a normalized=()
+        local skip_position=false token
+        for token in "${rule[@]}"; do
+            if [[ "$skip_position" == true ]]; then skip_position=false; continue; fi
+            normalized+=("$token")
+            case "$token" in POSTROUTING|FORWARD|INPUT|OUTPUT|PREROUTING) skip_position=true;; esac
+        done
+        rule=("${normalized[@]}")
+    fi
     local key="${rule[*]}"
     if [[ "$action" == "-C" ]]; then
         for existing in "${MOCK_RULES[@]}"; do [[ "$existing" == "$key" ]] && return 0; done
