@@ -56,21 +56,31 @@ get_default_wan_interface() {
 }
 
 ensure_forwarding_rules() {
-    local iface="$1" wan outbound_added=0
+    local iface="$1" wan outbound_added=0 return_added=0 deny_added=0
     wan=$(get_default_wan_interface)
     [ -n "$wan" ] || { echo "错误: 未检测到 IPv4 默认出口路由" >&2; return 1; }
     sysctl -w net.ipv4.ip_forward=1 >/dev/null || return 1
-    if ! iptables -C FORWARD -i "$iface" -o "$wan" -j ACCEPT 2>/dev/null; then
-        iptables -I FORWARD 1 -i "$iface" -o "$wan" -j ACCEPT || return 1
-        outbound_added=1
+
+    # Deny every WAN->WireGuard state except established/related. Insert the
+    # exception above the deny rule so this also works with FORWARD policy ACCEPT.
+    if ! iptables -C FORWARD -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null; then
+        iptables -I FORWARD 1 -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP || return 1
+        deny_added=1
     fi
     if ! iptables -C FORWARD -i "$wan" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
         if ! iptables -I FORWARD 1 -i "$wan" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; then
-            if [ "$outbound_added" -eq 1 ]; then
-                iptables -D FORWARD -i "$iface" -o "$wan" -j ACCEPT 2>/dev/null || log "回程规则失败且清理临时出站规则失败"
-            fi
+            [ "$deny_added" -eq 0 ] || iptables -D FORWARD -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null || log "回程放行失败且拒绝规则清理失败"
             return 1
         fi
+        return_added=1
+    fi
+    if ! iptables -C FORWARD -i "$iface" -o "$wan" -j ACCEPT 2>/dev/null; then
+        if ! iptables -I FORWARD 1 -i "$iface" -o "$wan" -j ACCEPT; then
+            [ "$return_added" -eq 0 ] || iptables -D FORWARD -i "$wan" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || log "出站规则失败且回程放行清理失败"
+            [ "$deny_added" -eq 0 ] || iptables -D FORWARD -i "$wan" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null || log "出站规则失败且拒绝规则清理失败"
+            return 1
+        fi
+        outbound_added=1
     fi
     printf '%s\n' "$wan"
 }
@@ -837,7 +847,7 @@ delete_interface_locked() {
 }
 
 remove_interface_forward_rules() {
-    local iface="$1" line in_iface="" out_iface="" ctstate="" target="" rules
+    local iface="$1" line in_iface="" out_iface="" ctstate="" target="" rules invert_state=false i
     local -a args=()
     local changed
     while :; do
@@ -847,16 +857,19 @@ remove_interface_forward_rules() {
             [[ "$line" == "-A FORWARD "* ]] || continue
             args=()
             read -r -a args <<< "${line#-A FORWARD }"
-            in_iface="" out_iface="" ctstate="" target=""
+            in_iface="" out_iface="" ctstate="" target="" invert_state=false
             for ((i=0; i<${#args[@]}; i++)); do
                 case "${args[$i]}" in
                     -i) (( i + 1 < ${#args[@]} )) && in_iface="${args[$((i+1))]}" ;;
                     -o) (( i + 1 < ${#args[@]} )) && out_iface="${args[$((i+1))]}" ;;
                     --ctstate) (( i + 1 < ${#args[@]} )) && ctstate="${args[$((i+1))]}" ;;
                     -j) (( i + 1 < ${#args[@]} )) && target="${args[$((i+1))]}" ;;
+                    !) invert_state=true ;;
                 esac
             done
-            if [[ "$target" == "ACCEPT" ]] && { [[ "$in_iface" == "$iface" && -n "$out_iface" && -z "$ctstate" ]] || [[ "$out_iface" == "$iface" && -n "$in_iface" && "$ctstate" == "ESTABLISHED,RELATED" ]]; }; then
+            if { [[ "$target" == "ACCEPT" && "$in_iface" == "$iface" && -n "$out_iface" && -z "$ctstate" ]] ||
+                 [[ "$target" == "ACCEPT" && "$out_iface" == "$iface" && -n "$in_iface" && "$ctstate" == "ESTABLISHED,RELATED" ]] ||
+                 [[ "$target" == "DROP" && "$out_iface" == "$iface" && -n "$in_iface" && "$ctstate" == "ESTABLISHED,RELATED" && "$invert_state" == true ]]; }; then
                 iptables -D FORWARD "${args[@]}" || return 1
                 changed=true
                 break
