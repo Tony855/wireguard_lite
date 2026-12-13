@@ -181,7 +181,7 @@ fi
 set +x
 
 # Exercise exact iptables arguments for add/delete and persistent hooks.
-eval "$(sed -n '/^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
+eval "$(sed -n '/^dnat_delete_iptables_rule() {/,/^}/p; /^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
 FIXED_IFACE="wg1"
 IPTABLES_LOG="$tmp_root/iptables.log"
 iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
@@ -195,10 +195,36 @@ grep -Fq -- '-I FORWARD 1 -i wg1 -o eth0' "$IPTABLES_LOG"
 
 : > "$IPTABLES_LOG"
 dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-8080 10.222.222.1
-[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+[[ "$(wc -l < "$IPTABLES_LOG")" == "8" ]]
+grep -Fq -- '-t nat -C POSTROUTING -o wg1' "$IPTABLES_LOG"
 grep -Fq -- '-t nat -D POSTROUTING -o wg1' "$IPTABLES_LOG"
 grep -Fq -- '-D FORWARD -i eth0 -o wg1' "$IPTABLES_LOG"
 grep -Fq -- '-D FORWARD -i wg1 -o eth0' "$IPTABLES_LOG"
+
+# Missing rules are treated as already-clean; real iptables errors are returned.
+: > "$IPTABLES_LOG"
+iptables() {
+    printf '%s\\n' "$*" >> "$IPTABLES_LOG"
+    [[ " $* " == *" -C "* ]] && return 1
+    return 0
+}
+dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-missing 10.222.222.1
+[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+if grep -Eq '(^| )-D( |$)' "$IPTABLES_LOG"; then
+    echo "missing DNAT rules should not trigger delete commands" >&2
+    exit 1
+fi
+
+: > "$IPTABLES_LOG"
+iptables() {
+    printf '%s\\n' "$*" >> "$IPTABLES_LOG"
+    if [[ " $* " == *" -C "* ]]; then return 2; fi
+    return 0
+}
+if dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-error 10.222.222.1; then
+    echo "iptables check error was silently accepted" >&2
+    exit 1
+fi
 
 hook_output="$(dnat_hook_lines test-8080 tcp eth0 8080 192.168.10.100 80 10.222.222.1)"
 [[ "$(grep -c '^PostUp =' <<< "$hook_output")" == "4" ]]
