@@ -5,7 +5,7 @@ SCRIPT="${1:-wgrouter-server.sh}"
 [[ -f "$SCRIPT" ]] || { echo "missing script: $SCRIPT" >&2; exit 1; }
 bash -n "$SCRIPT"
 
-eval "$(sed -n '/^create_interface() {/,/^}/p; /^delete_interface() {/,/^}/p' "$SCRIPT")"
+eval "$(sed -n '/^init_ip_pool() {/,/^}/p; /^create_interface() {/,/^}/p; /^delete_interface() {/,/^}/p' "$SCRIPT")"
 
 tmp_root="$(mktemp -d)"
 trap 'rm -rf "$tmp_root"' EXIT
