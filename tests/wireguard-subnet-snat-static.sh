@@ -104,8 +104,42 @@ fi
 restart_body=$(sed -n '/^restart_interface_impl() {/,/^}/p' "$script")
 grep -Fq '接口已启动，但 nftables 规则同步失败' <<< "$restart_body" || fail "restart reports success when nftables reconcile fails"
 delete_iface_body=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
-grep -Fq 'nftables 规则尚未同步' <<< "$delete_iface_body" || fail "interface deletion hides nftables reconcile failure"
+grep -Fq 'nftables 规则同步失败' <<< "$delete_iface_body" || fail "interface deletion hides nftables reconcile failure"
 pass "native nftables backend is exclusive outside legacy cleanup and lifecycle errors are surfaced"
+
+# Ownership manifest must include managed interfaces but never claim unrelated
+# WireGuard configurations in the shared /etc/wireguard directory.
+owned_config=$(mktemp -d)
+owned_state=$(mktemp -d)
+record_managed_interface wg0 "$owned_state" || fail "cannot record owned interface"
+printf '{}' > "$owned_config/route_mappings_wg1.json"
+printf '%s\\n' '# Managed-By: wg-subnet' '[Interface]' > "$owned_config/wg2.conf"
+printf '%s\\n' '[Interface]' > "$owned_config/wg3.conf"
+mapfile -t owned_ifaces < <(list_managed_interfaces "$owned_config" "$owned_state")
+[[ "${#owned_ifaces[@]}" -eq 3 ]] || fail "owned interface discovery missed or overclaimed interfaces"
+printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg0 || fail "manifest interface missing"
+printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg1 || fail "legacy mapping interface missing"
+printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg2 || fail "marked config interface missing"
+if printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg3; then fail "unowned WireGuard config was claimed"; fi
+forget_managed_interface wg0 "$owned_state" || fail "cannot forget removed interface"
+if grep -Fxq wg0 "$owned_state/managed_interfaces" 2>/dev/null; then fail "removed interface remains in ownership manifest"; fi
+rm -rf "$owned_config" "$owned_state"
+pass "managed interface manifest and legacy ownership discovery"
+
+delete_order=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
+stop_line=$(grep -n 'stop_managed_interface' <<< "$delete_order" | cut -d: -f1)
+reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut -d: -f1)
+remove_config_line=$(grep -n 'rm -f "${CONFIG_DIR}/${iface}.conf"' <<< "$delete_order" | cut -d: -f1)
+[[ -n "$stop_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
+(( stop_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile"
+uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
+grep -Fq 'list_managed_interfaces' <<< "$uninstall_body" || fail "uninstall does not use ownership inventory"
+grep -Fq 'stop_managed_interface' <<< "$uninstall_body" || fail "uninstall does not stop owned interfaces first"
+if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall_body"; then
+    fail "uninstall deletes shared WireGuard directory or shared packages"
+fi
+grep -Fq 'SYSCTL_FILE' <<< "$uninstall_body" || fail "uninstall does not remove its owned sysctl drop-in"
+pass "interface deletion ordering and scoped full uninstall"
 health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
 grep -Fq "type filter hook forward" <<< "$health_body" || fail "health check does not validate forward base-chain type"
 grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does not validate input base-chain type"
