@@ -217,7 +217,17 @@ validate_dns_servers() {
     for item in "${entries[@]}"; do
         item="${item//[[:space:]]/}"
         validate_ip "$item" || { err "DNS 上游 IPv4 无效: $item"; return 1; }
-        [[ "$item" != "0.0.0.0" ]] || { err "DNS 上游不能是 0.0.0.0"; return 1; }
+        local a b c d
+        IFS=. read -r a b c d <<< "$item"
+        # DNS resolvers may be private or provider-internal, but must not be
+        # unspecified, loopback, link-local, multicast, or limited broadcast.
+        if (( 10#$a == 0 || 10#$a == 127 ||
+              (10#$a == 169 && 10#$b == 254) ||
+              10#$a >= 224 ||
+              (10#$a == 255 && 10#$b == 255 && 10#$c == 255 && 10#$d == 255) )); then
+            err "DNS 上游不能使用不可路由的特殊 IPv4 地址: $item"
+            return 1
+        fi
         normalized+=("$item")
     done
     DNS_SERVERS_NORMALIZED=$(printf '%s, ' "${normalized[@]}")
