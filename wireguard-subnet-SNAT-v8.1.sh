@@ -481,25 +481,71 @@ validate_nft_ifname() {
     }
 }
 
+# The table name is reserved for this script. Never flush or delete a same-named
+# table if it contains foreign objects, unexpected base-chain types, or rules
+# without the script ownership comment.
+nft_chain_rules_are_owned() {
+    local chain="$1" dump
+    dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || return 1
+    printf '%s\\n' "$dump" | awk '
+        /^[[:space:]]*(table|chain|type|policy)[[:space:]]/ { next }
+        /^[[:space:]]*[{}][[:space:]]*$/ { next }
+        NF && $0 !~ /comment "wg-subnet-managed"/ { bad = 1 }
+        END { exit bad }
+    '
+}
+
+nft_table_ownership_valid() {
+    local dump chain
+    dump=$(nft list table ip wg_subnet 2>/dev/null) || return 1
+    printf '%s\\n' "$dump" | awk '
+        /^[[:space:]]*(chain|set|map|flowtable|counter|quota|ct[[:space:]]+helper|limit|meter|synproxy)[[:space:]]/ {
+            if ($1 != "chain" || ($2 != "forward" && $2 != "input" && $2 != "postrouting")) bad = 1
+        }
+        END { exit bad }
+    ' || {
+        err "ip wg_subnet 表包含非本脚本对象，拒绝刷新或删除"
+        return 1
+    }
+
+    for chain in forward input postrouting; do
+        if nft list chain ip wg_subnet "$chain" >/dev/null 2>&1; then
+            case "$chain" in
+                forward)
+                    nft list chain ip wg_subnet "$chain" 2>/dev/null | grep -Fq 'type filter hook forward' || {
+                        err "ip wg_subnet forward 链类型异常，拒绝覆盖"
+                        return 1
+                    } ;;
+                input)
+                    nft list chain ip wg_subnet "$chain" 2>/dev/null | grep -Fq 'type filter hook input' || {
+                        err "ip wg_subnet input 链类型异常，拒绝覆盖"
+                        return 1
+                    } ;;
+                postrouting)
+                    nft list chain ip wg_subnet "$chain" 2>/dev/null | grep -Fq 'type nat hook postrouting' || {
+                        err "ip wg_subnet postrouting 链类型异常，拒绝覆盖"
+                        return 1
+                    } ;;
+            esac
+            nft_chain_rules_are_owned "$chain" || {
+                err "ip wg_subnet $chain 链包含非本脚本规则，拒绝刷新或删除"
+                return 1
+            }
+        fi
+    done
+}
+
 ensure_nftables() {
     command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
-    nft list table ip wg_subnet >/dev/null 2>&1 || nft add table ip wg_subnet || return 1
+    if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft_table_ownership_valid || return 1
+    else
+        nft add table ip wg_subnet || return 1
+    fi
     nft list chain ip wg_subnet forward >/dev/null 2>&1 || nft add chain ip wg_subnet forward '{ type filter hook forward priority filter; policy accept; }' || return 1
     nft list chain ip wg_subnet input >/dev/null 2>&1 || nft add chain ip wg_subnet input '{ type filter hook input priority filter; policy accept; }' || return 1
     nft list chain ip wg_subnet postrouting >/dev/null 2>&1 || nft add chain ip wg_subnet postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
-
-    nft list chain ip wg_subnet forward 2>/dev/null | grep -Fq 'type filter hook forward' || {
-        err "ip wg_subnet forward 链不是预期的 forward base chain，拒绝覆盖"
-        return 1
-    }
-    nft list chain ip wg_subnet input 2>/dev/null | grep -Fq 'type filter hook input' || {
-        err "ip wg_subnet input 链不是预期的 input base chain，拒绝覆盖"
-        return 1
-    }
-    nft list chain ip wg_subnet postrouting 2>/dev/null | grep -Fq 'type nat hook postrouting' || {
-        err "ip wg_subnet postrouting 链不是预期的 NAT base chain，拒绝覆盖"
-        return 1
-    }
+    nft_table_ownership_valid
 }
 
 # Render the complete owned ruleset. nft -f applies this file as one kernel
@@ -1884,6 +1930,10 @@ uninstall_all_impl() {
         return 1
     }
     if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft_table_ownership_valid || {
+            err "nftables 表包含非本脚本对象或规则，拒绝删除并保留接口配置"
+            return 1
+        }
         nft delete table ip wg_subnet || {
             err "无法删除本脚本 nftables 表，接口配置仍保留；请修复后重试"
             return 1
