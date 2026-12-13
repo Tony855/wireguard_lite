@@ -489,6 +489,18 @@ iface_preflight_line=$(grep -n 'conf_exists "$iface"' <<< "$reconcile_body" | he
 (( wan_preflight_line < nft_setup_line && iface_preflight_line < nft_setup_line )) || fail "nftables mutation can occur before WAN/interface preflight"
 pass "WAN and mapped-interface preflight precedes nftables setup"
 
+legacy_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
+legacy_persist_preflight_line=$(grep -n 'cleanup_legacy_iptables_persistence "" preflight' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
+apply_nft_line=$(grep -n 'apply_nft_batch' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
+[[ -n "$legacy_preflight_line" && -n "$legacy_persist_preflight_line" && -n "$apply_nft_line" ]] || fail "legacy firewall ownership preflight is missing from reconcile"
+(( legacy_preflight_line < nft_setup_line && legacy_persist_preflight_line < nft_setup_line && legacy_preflight_line < apply_nft_line && legacy_persist_preflight_line < apply_nft_line )) || fail "legacy firewall ownership is checked after nftables mutation"
+uninstall_stop_line=$(grep -n 'stop_managed_interface' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
+uninstall_nft_preflight_line=$(grep -n 'nft_table_ownership_valid' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
+uninstall_legacy_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
+[[ -n "$uninstall_stop_line" && -n "$uninstall_nft_preflight_line" && -n "$uninstall_legacy_preflight_line" ]] || fail "uninstall ownership preflight is missing"
+(( uninstall_nft_preflight_line < uninstall_stop_line && uninstall_legacy_preflight_line < uninstall_stop_line )) || fail "uninstall stops interfaces before firewall ownership preflight"
+
+
 legacy_block=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
 [[ -n "$legacy_block" ]] || fail "legacy compatibility cleanup function missing"
 grep -Fq 'legacy_iptables_chain_is_owned "" WG_FORWARD' <<< "$legacy_block" || fail "legacy FORWARD chain ownership is not verified"
@@ -500,6 +512,539 @@ if grep -Eq 'iptables -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:
     fail "legacy migration cleanup flushes a built-in chain"
 fi
 pass "legacy migration removes only script-owned iptables chains"
+
+# Legacy firewall ownership must be checked for every chain before any chain
+# is removed; a foreign later chain must not cause partial legacy cleanup.
+legacy_preflight_fixture=$(mktemp -d)
+legacy_filter_rules=
+
+# Ambiguous same-name chains are not proof of ownership: leave the
+# persisted firewall file byte-for-byte intact and fail closed.
+ambiguous_rules_file=$(mktemp)
+cat > "$ambiguous_rules_file" <<'EOF'
+*filter
+:FORWARD ACCEPT [0:0]
+:WG_FORWARD - [0:0]
+-A FORWARD -j WG_FORWARD
+-A WG_FORWARD -p tcp --dport 22 -j ACCEPT
+COMMIT
+EOF
+ambiguous_before=$(cat "$ambiguous_rules_file")
+if cleanup_legacy_iptables_persistence "$ambiguous_rules_file"; then
+    fail "ambiguous legacy chain was treated as script-owned"
+fi
+[[ "$(cat "$ambiguous_rules_file")" == "$ambiguous_before" ]] || fail "ambiguous legacy rules file was modified"
+rm -f "$ambiguous_rules_file"
+pass "legacy persistence cleanup fails closed for ambiguous shared chain names"
+
+legacy_rules_file=$(mktemp)
+cat > "$legacy_rules_file" <<'EOF'
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:WG_FORWARD - [0:0]
+-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT
+-A FORWARD -j WG_FORWARD
+-A WG_FORWARD -i wg0 -o eth0 -j ACCEPT
+-A FORWARD -j OTHER_SERVICE
+COMMIT
+*nat
+:POSTROUTING ACCEPT [0:0]
+:WG_SNAT - [0:0]
+:WG_DNAT - [0:0]
+-A POSTROUTING -j WG_SNAT
+-A PREROUTING -j WG_DNAT
+-A WG_SNAT -s 192.168.88.2 -o eth0 -j SNAT --to-source 8.8.8.8
+-A WG_DNAT -d 8.8.8.8 -j DNAT --to-destination 192.168.88.2
+COMMIT
+EOF
+cleanup_legacy_iptables_persistence "$legacy_rules_file" || fail "legacy iptables persistence cleanup failed"
+grep -Fq -- '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
+grep -Fq -- '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
+if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
+    fail "script-owned legacy chain declarations remain in persisted rules"
+fi
+if grep -Eq '^-A WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
+    fail "script-owned legacy chain rules remain in persisted rules"
+fi
+if grep -Eq '^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)$' "$legacy_rules_file"; then
+    fail "script-owned legacy hooks remain in persisted rules"
+fi
+rm -f "$legacy_rules_file"
+pass "legacy persistence cleanup preserves unrelated firewall rules"
+
+# Exercise server-side CIDR and Peer route collision checks using isolated configs.
+tmp_config=$(mktemp -d)
+trap 'rm -rf "$tmp_config"' EXIT
+
+# Exercise SNAT pool and persisted mapping integrity with isolated fixture files.
+pool_file="$tmp_config/public_ips.txt"
+reserved_file="$tmp_config/reserved_ip"
+cat > "$tmp_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.11.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
+EOF
+cat > "$tmp_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.12.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
+EOF
+printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\n' '8.8.8.8' > "$reserved_file"
+validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid SNAT pool rejected"
+printf '%s\n' '8.8.8.8' '8.8.8.8' > "$pool_file"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate SNAT pool entry accepted"; fi
+printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\n' '9.9.9.9' > "$reserved_file"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "reserved IP outside pool accepted"; fi
+printf '%s\n' '8.8.8.8' > "$reserved_file"
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid persisted mapping rejected"
+printf '%s\n' '{"192.168.88.2":"8.8.8.8"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "server-reserved public IP was assigned to a downstream device"; fi
+printf '%s\n' '{"192.168.88.0":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "network address accepted as downstream host"; fi
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping outside owning Peer LAN accepted"; fi
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate public IP mapping across interfaces accepted"; fi
+rm -f "$tmp_config/route_mappings_wg1.json"
+printf '%s\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping to unapproved public IP accepted"; fi
+pass "SNAT pool and persisted mapping integrity checks"
+
+# Integrated multi-interface/multi-peer regression: every downstream device
+# receives a unique SNAT address and DNS remains ordinary full-tunnel traffic.
+integration_config=$(mktemp -d)
+integration_pool=$(mktemp)
+integration_reserved=$(mktemp)
+cat > "$integration_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.21.0.1/24
+ListenPort = 51830
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.21.0.2/32
+[Peer]
+AllowedIPs = 192.168.89.0/24, 10.21.0.3/32
+EOF
+cat > "$integration_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.22.0.1/24
+ListenPort = 51831
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.22.0.2/32
+EOF
+printf '%s\n' 8.8.8.8 1.1.1.1 9.9.9.9 4.4.4.4 5.5.5.5 > "$integration_pool"
+printf '%s\n' 8.8.8.8 > "$integration_reserved"
+printf '%s\n' '{"192.168.88.2":"4.4.4.4","192.168.88.3":"9.9.9.9","192.168.89.2":"5.5.5.5"}' > "$integration_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$integration_config/route_mappings_wg1.json"
+validate_public_ip_state "$integration_config" "$integration_pool" "$integration_reserved" || fail "integrated multi-interface public IP validation failed"
+integration_batch=$(mktemp)
+build_nft_batch "$integration_batch" eth0 "$integration_config" || fail "integrated multi-interface nftables batch failed"
+[[ "$(grep -c 'snat to' "$integration_batch")" -eq 4 ]] || fail "integrated ruleset does not contain four independent SNAT mappings"
+for iface in wg0 wg1; do
+    grep -Fq "iifname \"$iface\" oifname \"eth0\" accept" "$integration_batch" || fail "missing full-tunnel forwarding for $iface"
+    grep -Fq "iifname \"eth0\" oifname \"$iface\" ct state established,related accept" "$integration_batch" || fail "missing conntrack return for $iface"
+    grep -Fq "iifname \"eth0\" oifname \"$iface\" drop" "$integration_batch" || fail "missing unsolicited WAN ingress drop for $iface"
+done
+if grep -Eiq 'dnat|redirect|dport 53|sport 53|flush ruleset' "$integration_batch"; then
+    fail "integrated ruleset contains DNAT, DNS interception or global flush"
+fi
+rm -f "$integration_batch" "$integration_pool" "$integration_reserved"
+rm -rf "$integration_config"
+pass "integrated multi-interface, multi-peer, per-device SNAT and DNS full-tunnel regression"
+
+# Exercise mapping state transitions on disk and verify each generated ruleset.
+mapping_fixture=$(mktemp -d)
+mapping_pool=$(mktemp)
+mapping_reserved=$(mktemp)
+cat > "$mapping_fixture/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.31.0.1/24
+ListenPort = 51840
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.31.0.2/32
+[Peer]
+AllowedIPs = 192.168.89.0/24, 10.31.0.3/32
+EOF
+printf '%s\n' 4.4.4.4 5.5.5.5 6.6.6.6 > "$mapping_pool"
+printf '%s\n' 4.4.4.4 > "$mapping_reserved"
+mapping_file_path="$mapping_fixture/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"5.5.5.5"}' > "$mapping_file_path"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "initial mapping state rejected"
+mapping_batch=$(mktemp)
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "initial mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 1 ]] || fail "initial mapping should produce one SNAT rule"
+
+atomic_jq "$mapping_file_path" --arg k "192.168.89.2" --arg v "6.6.6.6" '.[$k] = $v' || fail "adding second Peer mapping failed"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "two-Peer mapping state rejected"
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "two-Peer mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 2 ]] || fail "adding mapping did not create exactly two SNAT rules"
+grep -Fq 'iifname "wg0" ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "new Peer mapping missing from generated rules"
+
+atomic_jq "$mapping_file_path" --arg k "192.168.88.2" 'del(.[$k])' || fail "deleting first Peer mapping failed"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "remaining Peer mapping state rejected"
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "remaining Peer mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 1 ]] || fail "deleting mapping did not remove exactly one SNAT rule"
+grep -Fq 'iifname "wg0" ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "unmodified Peer mapping was not preserved"
+if grep -Fq '192.168.88.2' "$mapping_batch"; then fail "deleted Peer mapping remains in generated rules"; fi
+
+rm -f "$mapping_batch" "$mapping_pool" "$mapping_reserved"
+rm -rf "$mapping_fixture"
+pass "same-interface multi-Peer mapping add/delete rebuild consistency"
+cat > "$tmp_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.11.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
+EOF
+cat > "$tmp_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.12.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
+EOF
+cidr_overlaps 192.168.88.0/24 192.168.88.128/25 || fail "overlapping CIDRs were not detected"
+if cidr_overlaps 192.168.88.0/24 192.168.100.0/24; then fail "disjoint CIDRs reported as overlapping"; fi
+pass "CIDR range overlap arithmetic"
+assert_cidr_unclaimed 192.168.100.0/24 "$tmp_config" || fail "valid non-overlapping Peer LAN rejected"
+if assert_cidr_unclaimed 192.168.88.128/25 "$tmp_config"; then fail "overlapping Peer LAN accepted"; fi
+if assert_cidr_unclaimed 10.12.0.0/24 "$tmp_config"; then fail "new LAN overlapping an existing interface accepted"; fi
+pass "Peer LAN and interface subnet conflict checks"
+assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config" || fail "unique selected Peer LAN rejected"
+if assert_peer_subnet_unambiguous 192.168.88.128/25 wg0 "$tmp_config"; then fail "partially overlapping selected Peer LAN accepted"; fi
+cat > "$tmp_config/wg2.conf" <<'EOF'
+[Interface]
+Address = 10.13.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24
+EOF
+if assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config"; then fail "duplicate Peer LAN across interfaces accepted"; fi
+rm -f "$tmp_config/wg2.conf"
+pass "selected Peer ownership and route ambiguity checks"
+assert_tunnel_ip_available 10.11.0.3 wg0 "$tmp_config" || fail "unused tunnel IP rejected"
+if assert_tunnel_ip_available 10.11.0.2 wg0 "$tmp_config"; then fail "existing Peer tunnel IP accepted twice"; fi
+if assert_tunnel_ip_available 192.168.88.10 wg0 "$tmp_config"; then fail "tunnel IP inside another Peer LAN accepted"; fi
+if assert_tunnel_ip_available 10.12.0.1 wg0 "$tmp_config"; then fail "other interface server address accepted as tunnel IP"; fi
+if assert_tunnel_ip_available 10.12.0.3 wg0 "$tmp_config"; then fail "tunnel IP inside another interface subnet accepted"; fi
+pass "cross-interface tunnel IP uniqueness checks"
+
+# Used public IP enumeration must work under set -u and accept an isolated
+# config root, otherwise allocated addresses can be offered again.
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+mapfile -t used_public < <(_list_used_public_ips "$tmp_config")
+[[ "${#used_public[@]}" -eq 1 && "${used_public[0]}" == "1.1.1.1" ]] || \
+    fail "used public IP lookup failed under strict unset-variable handling"
+pass "used public IP lookup honors config root under set -u"
+
+
+# An unavailable WAN must abort reconcile before even creating owned nftables chains.
+wanless_config=$CONFIG_DIR
+wanless_state=$STATE_DIR
+mock_nft_invocations=0
+mock_ensure_invocations=0
+validate_public_ip_state() { return 0; }
+get_wan_iface() { return 0; }
+ensure_nftables() { mock_ensure_invocations=$((mock_ensure_invocations + 1)); return 0; }
+nft() { mock_nft_invocations=$((mock_nft_invocations + 1)); return 0; }
+if reconcile_impl 1; then fail "reconcile succeeded without a WAN interface"; fi
+[[ "$mock_ensure_invocations" -eq 0 ]] || fail "WAN-less reconcile initialized or mutated nftables"
+[[ "$mock_nft_invocations" -eq 0 ]] || fail "WAN-less reconcile invoked nft"
+unset -f validate_public_ip_state get_wan_iface ensure_nftables nft
+pass "WAN-unavailable reconcile exits before nftables mutation"
+ -N WG_FORWARD\\n-A WG_FORWARD -i wg0 -o eth0 -j ACCEPT'
+legacy_nat_rules=
+
+# Ambiguous same-name chains are not proof of ownership: leave the
+# persisted firewall file byte-for-byte intact and fail closed.
+ambiguous_rules_file=$(mktemp)
+cat > "$ambiguous_rules_file" <<'EOF'
+*filter
+:FORWARD ACCEPT [0:0]
+:WG_FORWARD - [0:0]
+-A FORWARD -j WG_FORWARD
+-A WG_FORWARD -p tcp --dport 22 -j ACCEPT
+COMMIT
+EOF
+ambiguous_before=$(cat "$ambiguous_rules_file")
+if cleanup_legacy_iptables_persistence "$ambiguous_rules_file"; then
+    fail "ambiguous legacy chain was treated as script-owned"
+fi
+[[ "$(cat "$ambiguous_rules_file")" == "$ambiguous_before" ]] || fail "ambiguous legacy rules file was modified"
+rm -f "$ambiguous_rules_file"
+pass "legacy persistence cleanup fails closed for ambiguous shared chain names"
+
+legacy_rules_file=$(mktemp)
+cat > "$legacy_rules_file" <<'EOF'
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:WG_FORWARD - [0:0]
+-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT
+-A FORWARD -j WG_FORWARD
+-A WG_FORWARD -i wg0 -o eth0 -j ACCEPT
+-A FORWARD -j OTHER_SERVICE
+COMMIT
+*nat
+:POSTROUTING ACCEPT [0:0]
+:WG_SNAT - [0:0]
+:WG_DNAT - [0:0]
+-A POSTROUTING -j WG_SNAT
+-A PREROUTING -j WG_DNAT
+-A WG_SNAT -s 192.168.88.2 -o eth0 -j SNAT --to-source 8.8.8.8
+-A WG_DNAT -d 8.8.8.8 -j DNAT --to-destination 192.168.88.2
+COMMIT
+EOF
+cleanup_legacy_iptables_persistence "$legacy_rules_file" || fail "legacy iptables persistence cleanup failed"
+grep -Fq -- '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
+grep -Fq -- '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
+if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
+    fail "script-owned legacy chain declarations remain in persisted rules"
+fi
+if grep -Eq '^-A WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
+    fail "script-owned legacy chain rules remain in persisted rules"
+fi
+if grep -Eq '^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)$' "$legacy_rules_file"; then
+    fail "script-owned legacy hooks remain in persisted rules"
+fi
+rm -f "$legacy_rules_file"
+pass "legacy persistence cleanup preserves unrelated firewall rules"
+
+# Exercise server-side CIDR and Peer route collision checks using isolated configs.
+tmp_config=$(mktemp -d)
+trap 'rm -rf "$tmp_config"' EXIT
+
+# Exercise SNAT pool and persisted mapping integrity with isolated fixture files.
+pool_file="$tmp_config/public_ips.txt"
+reserved_file="$tmp_config/reserved_ip"
+cat > "$tmp_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.11.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
+EOF
+cat > "$tmp_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.12.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
+EOF
+printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\n' '8.8.8.8' > "$reserved_file"
+validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid SNAT pool rejected"
+printf '%s\n' '8.8.8.8' '8.8.8.8' > "$pool_file"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate SNAT pool entry accepted"; fi
+printf '%s\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\n' '9.9.9.9' > "$reserved_file"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "reserved IP outside pool accepted"; fi
+printf '%s\n' '8.8.8.8' > "$reserved_file"
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid persisted mapping rejected"
+printf '%s\n' '{"192.168.88.2":"8.8.8.8"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "server-reserved public IP was assigned to a downstream device"; fi
+printf '%s\n' '{"192.168.88.0":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "network address accepted as downstream host"; fi
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping outside owning Peer LAN accepted"; fi
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate public IP mapping across interfaces accepted"; fi
+rm -f "$tmp_config/route_mappings_wg1.json"
+printf '%s\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping to unapproved public IP accepted"; fi
+pass "SNAT pool and persisted mapping integrity checks"
+
+# Integrated multi-interface/multi-peer regression: every downstream device
+# receives a unique SNAT address and DNS remains ordinary full-tunnel traffic.
+integration_config=$(mktemp -d)
+integration_pool=$(mktemp)
+integration_reserved=$(mktemp)
+cat > "$integration_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.21.0.1/24
+ListenPort = 51830
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.21.0.2/32
+[Peer]
+AllowedIPs = 192.168.89.0/24, 10.21.0.3/32
+EOF
+cat > "$integration_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.22.0.1/24
+ListenPort = 51831
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.22.0.2/32
+EOF
+printf '%s\n' 8.8.8.8 1.1.1.1 9.9.9.9 4.4.4.4 5.5.5.5 > "$integration_pool"
+printf '%s\n' 8.8.8.8 > "$integration_reserved"
+printf '%s\n' '{"192.168.88.2":"4.4.4.4","192.168.88.3":"9.9.9.9","192.168.89.2":"5.5.5.5"}' > "$integration_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$integration_config/route_mappings_wg1.json"
+validate_public_ip_state "$integration_config" "$integration_pool" "$integration_reserved" || fail "integrated multi-interface public IP validation failed"
+integration_batch=$(mktemp)
+build_nft_batch "$integration_batch" eth0 "$integration_config" || fail "integrated multi-interface nftables batch failed"
+[[ "$(grep -c 'snat to' "$integration_batch")" -eq 4 ]] || fail "integrated ruleset does not contain four independent SNAT mappings"
+for iface in wg0 wg1; do
+    grep -Fq "iifname \"$iface\" oifname \"eth0\" accept" "$integration_batch" || fail "missing full-tunnel forwarding for $iface"
+    grep -Fq "iifname \"eth0\" oifname \"$iface\" ct state established,related accept" "$integration_batch" || fail "missing conntrack return for $iface"
+    grep -Fq "iifname \"eth0\" oifname \"$iface\" drop" "$integration_batch" || fail "missing unsolicited WAN ingress drop for $iface"
+done
+if grep -Eiq 'dnat|redirect|dport 53|sport 53|flush ruleset' "$integration_batch"; then
+    fail "integrated ruleset contains DNAT, DNS interception or global flush"
+fi
+rm -f "$integration_batch" "$integration_pool" "$integration_reserved"
+rm -rf "$integration_config"
+pass "integrated multi-interface, multi-peer, per-device SNAT and DNS full-tunnel regression"
+
+# Exercise mapping state transitions on disk and verify each generated ruleset.
+mapping_fixture=$(mktemp -d)
+mapping_pool=$(mktemp)
+mapping_reserved=$(mktemp)
+cat > "$mapping_fixture/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.31.0.1/24
+ListenPort = 51840
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.31.0.2/32
+[Peer]
+AllowedIPs = 192.168.89.0/24, 10.31.0.3/32
+EOF
+printf '%s\n' 4.4.4.4 5.5.5.5 6.6.6.6 > "$mapping_pool"
+printf '%s\n' 4.4.4.4 > "$mapping_reserved"
+mapping_file_path="$mapping_fixture/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"5.5.5.5"}' > "$mapping_file_path"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "initial mapping state rejected"
+mapping_batch=$(mktemp)
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "initial mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 1 ]] || fail "initial mapping should produce one SNAT rule"
+
+atomic_jq "$mapping_file_path" --arg k "192.168.89.2" --arg v "6.6.6.6" '.[$k] = $v' || fail "adding second Peer mapping failed"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "two-Peer mapping state rejected"
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "two-Peer mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 2 ]] || fail "adding mapping did not create exactly two SNAT rules"
+grep -Fq 'iifname "wg0" ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "new Peer mapping missing from generated rules"
+
+atomic_jq "$mapping_file_path" --arg k "192.168.88.2" 'del(.[$k])' || fail "deleting first Peer mapping failed"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "remaining Peer mapping state rejected"
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "remaining Peer mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 1 ]] || fail "deleting mapping did not remove exactly one SNAT rule"
+grep -Fq 'iifname "wg0" ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "unmodified Peer mapping was not preserved"
+if grep -Fq '192.168.88.2' "$mapping_batch"; then fail "deleted Peer mapping remains in generated rules"; fi
+
+rm -f "$mapping_batch" "$mapping_pool" "$mapping_reserved"
+rm -rf "$mapping_fixture"
+pass "same-interface multi-Peer mapping add/delete rebuild consistency"
+cat > "$tmp_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.11.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
+EOF
+cat > "$tmp_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.12.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
+EOF
+cidr_overlaps 192.168.88.0/24 192.168.88.128/25 || fail "overlapping CIDRs were not detected"
+if cidr_overlaps 192.168.88.0/24 192.168.100.0/24; then fail "disjoint CIDRs reported as overlapping"; fi
+pass "CIDR range overlap arithmetic"
+assert_cidr_unclaimed 192.168.100.0/24 "$tmp_config" || fail "valid non-overlapping Peer LAN rejected"
+if assert_cidr_unclaimed 192.168.88.128/25 "$tmp_config"; then fail "overlapping Peer LAN accepted"; fi
+if assert_cidr_unclaimed 10.12.0.0/24 "$tmp_config"; then fail "new LAN overlapping an existing interface accepted"; fi
+pass "Peer LAN and interface subnet conflict checks"
+assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config" || fail "unique selected Peer LAN rejected"
+if assert_peer_subnet_unambiguous 192.168.88.128/25 wg0 "$tmp_config"; then fail "partially overlapping selected Peer LAN accepted"; fi
+cat > "$tmp_config/wg2.conf" <<'EOF'
+[Interface]
+Address = 10.13.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24
+EOF
+if assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config"; then fail "duplicate Peer LAN across interfaces accepted"; fi
+rm -f "$tmp_config/wg2.conf"
+pass "selected Peer ownership and route ambiguity checks"
+assert_tunnel_ip_available 10.11.0.3 wg0 "$tmp_config" || fail "unused tunnel IP rejected"
+if assert_tunnel_ip_available 10.11.0.2 wg0 "$tmp_config"; then fail "existing Peer tunnel IP accepted twice"; fi
+if assert_tunnel_ip_available 192.168.88.10 wg0 "$tmp_config"; then fail "tunnel IP inside another Peer LAN accepted"; fi
+if assert_tunnel_ip_available 10.12.0.1 wg0 "$tmp_config"; then fail "other interface server address accepted as tunnel IP"; fi
+if assert_tunnel_ip_available 10.12.0.3 wg0 "$tmp_config"; then fail "tunnel IP inside another interface subnet accepted"; fi
+pass "cross-interface tunnel IP uniqueness checks"
+
+# Used public IP enumeration must work under set -u and accept an isolated
+# config root, otherwise allocated addresses can be offered again.
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+mapfile -t used_public < <(_list_used_public_ips "$tmp_config")
+[[ "${#used_public[@]}" -eq 1 && "${used_public[0]}" == "1.1.1.1" ]] || \
+    fail "used public IP lookup failed under strict unset-variable handling"
+pass "used public IP lookup honors config root under set -u"
+
+
+# An unavailable WAN must abort reconcile before even creating owned nftables chains.
+wanless_config=$CONFIG_DIR
+wanless_state=$STATE_DIR
+mock_nft_invocations=0
+mock_ensure_invocations=0
+validate_public_ip_state() { return 0; }
+get_wan_iface() { return 0; }
+ensure_nftables() { mock_ensure_invocations=$((mock_ensure_invocations + 1)); return 0; }
+nft() { mock_nft_invocations=$((mock_nft_invocations + 1)); return 0; }
+if reconcile_impl 1; then fail "reconcile succeeded without a WAN interface"; fi
+[[ "$mock_ensure_invocations" -eq 0 ]] || fail "WAN-less reconcile initialized or mutated nftables"
+[[ "$mock_nft_invocations" -eq 0 ]] || fail "WAN-less reconcile invoked nft"
+unset -f validate_public_ip_state get_wan_iface ensure_nftables nft
+pass "WAN-unavailable reconcile exits before nftables mutation"
+ -N WG_SNAT\\n-A WG_SNAT -s 10.0.0.2 -o eth0 -j SNAT --to-source 198.51.100.2\\n-N WG_DNAT\\n-A WG_DNAT -d 198.51.100.3 -j DNAT --to-destination 10.0.0.3'
+legacy_mutations=0
+iptables() {
+    case "$*" in
+        "-S") printf '%s\\n' "$legacy_filter_rules" ;;
+        "-t nat -S") printf '%s\\n' "$legacy_nat_rules" ;;
+        "-S WG_FORWARD"|"-t nat -S WG_SNAT"|"-t nat -S WG_DNAT") return 0 ;;
+        "-D "*|"-F "*|"-X "*|"-t nat -D "*|"-t nat -F "*|"-t nat -X "*) legacy_mutations=$((legacy_mutations + 1)); return 0 ;;
+        *) return 1 ;;
+    esac
+}
+legacy_iptables_chain_is_owned() {
+    case "$2" in WG_FORWARD) return 0 ;; WG_SNAT) return 1 ;; WG_DNAT) return 0 ;; esac
+}
+if remove_legacy_iptables_rules; then fail "foreign later legacy chain did not block cleanup"; fi
+[[ "$legacy_mutations" -eq 0 ]] || fail "legacy cleanup mutated an earlier chain before checking later ownership"
+unset -f iptables legacy_iptables_chain_is_owned
+legacy_valid_file="$legacy_preflight_fixture/rules.v4"
+cat > "$legacy_valid_file" <<'EOF'
+*filter
+:FORWARD ACCEPT [0:0]
+:WG_FORWARD - [0:0]
+-A WG_FORWARD -i wg0 -o eth0 -j ACCEPT
+-A FORWARD -j WG_FORWARD
+COMMIT
+*nat
+:POSTROUTING ACCEPT [0:0]
+:WG_SNAT - [0:0]
+-A WG_SNAT -s 10.0.0.2 -o eth0 -j SNAT --to-source 198.51.100.2
+-A POSTROUTING -j WG_SNAT
+COMMIT
+EOF
+cp "$legacy_valid_file" "$legacy_valid_file.expected"
+cleanup_legacy_iptables_persistence "$legacy_valid_file" preflight || fail "valid legacy persistence preflight rejected"
+cmp -s "$legacy_valid_file" "$legacy_valid_file.expected" || fail "persistence preflight modified rules.v4"
+rm -rf "$legacy_preflight_fixture"
+pass "legacy runtime and persistence ownership preflight is non-mutating and all-or-nothing"
+
 
 # Ambiguous same-name chains are not proof of ownership: leave the
 # persisted firewall file byte-for-byte intact and fail closed.
