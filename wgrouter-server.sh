@@ -22,15 +22,6 @@ log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
 
-validate_ip() {
-    local ip=$1
-    if ! [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "错误: IP格式无效"
-        return 1
-    fi
-    return 0
-}
-
 backup_config() {
     cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak" 2>/dev/null && \
     chmod 600 "$CONFIG_DIR/$FIXED_IFACE.conf.bak"
@@ -51,7 +42,7 @@ install_dependencies() {
     fi
 
     # 安装核心依赖
-    if ! apt-get install -y --install-recommends wireguard-tools iptables iptables-persistent sipcalc qrencode curl iftop; then
+    if ! apt-get install -y --install-recommends wireguard-tools iptables iptables-persistent sipcalc qrencode curl iftop python3; then
         echo "错误: 依赖安装失败"
         log "依赖安装失败"
         exit 1
@@ -122,22 +113,44 @@ rollback_ip_allocation() {
 # 核心功能
 # ========================
 generate_client_ip() {
-    local subnet=$(echo "$SUBNET" | cut -d',' -f1)
-    local existing_ips=($(awk -F'[ ,/]' '/^\[Peer\]/ { flag=1 } flag && /AllowedIPs/ { print $3; flag=0 }' "$CONFIG_DIR/$FIXED_IFACE.conf" 2>/dev/null | sort -u))
-    
-    local network_info=$(sipcalc "$subnet" 2>/dev/null)
-    local network=$(echo "$network_info" | grep "Network address" | awk '{print $4}')
-    local broadcast=$(echo "$network_info" | grep "Broadcast address" | awk '{print $4}')
-    
+    local subnet="${SUBNET%%,*}" network_info network broadcast candidate_ip
+    local config="$CONFIG_DIR/$FIXED_IFACE.conf"
+    network_info=$(sipcalc "$subnet" 2>/dev/null)
+    network=$(awk '/Network address/ {print $4; exit}' <<< "$network_info")
+    broadcast=$(awk '/Broadcast address/ {print $4; exit}' <<< "$network_info")
+    [[ -n "$network" && -n "$broadcast" ]] || {
+        echo "错误: 无法解析 WireGuard 子网 $subnet"
+        return 1
+    }
+
     for i in $(seq 2 254); do
         candidate_ip="${network%.*}.$i"
         [[ "$candidate_ip" == "$broadcast" ]] && continue
-        if ! [[ " ${existing_ips[@]} " =~ " $candidate_ip " ]]; then
+        if ! python3 - "$candidate_ip" "$config" <<'PY'
+import ipaddress, re, sys
+address = ipaddress.ip_address(sys.argv[1])
+try:
+    lines = open(sys.argv[2], encoding="utf-8").read().splitlines()
+except OSError:
+    sys.exit(1)
+for line in lines:
+    match = re.match(r"^\s*AllowedIPs\s*=\s*(.*)$", line, re.IGNORECASE)
+    if not match:
+        continue
+    for value in match.group(1).split(","):
+        try:
+            if address in ipaddress.ip_network(value.strip(), strict=False):
+                sys.exit(0)
+        except ValueError:
+            continue
+sys.exit(1)
+PY
+        then
             echo "$candidate_ip"
             return 0
         fi
     done
-    
+
     echo "错误: 子网IP已耗尽"
     log "子网IP耗尽"
     return 1
@@ -251,6 +264,18 @@ add_client() {
         echo "$client_ip"
         return 1 
     }
+
+    local lan_cidr=""
+    read -r -p "如该客户端为 RouterOS，可输入其后方 LAN 网段 CIDR（例如 192.168.10.0/24；普通客户端留空）: " lan_cidr
+    if [[ -n "$lan_cidr" ]]; then
+        valid_ipv4_cidr "$lan_cidr" || { echo "错误: LAN 网段 CIDR 无效"; return 1; }
+        if cidr_overlaps_existing_peers "$lan_cidr" "$CONFIG_DIR/$FIXED_IFACE.conf"; then
+            echo "错误: LAN 网段与现有 Peer AllowedIPs 重叠"; return 1
+        fi
+        if [[ "$lan_cidr" == "$SUBNET" || "$lan_cidr" == "$client_ip/32" ]]; then
+            echo "错误: LAN 网段不能与 WireGuard 隧道地址段重叠"; return 1
+        fi
+    fi
     
     client_private=$(wg genkey)
     client_public=$(echo "$client_private" | wg pubkey)
@@ -269,51 +294,11 @@ add_client() {
 
 [Peer]
 # $client_name
+$( [[ -n "$lan_cidr" ]] && printf '# WGROUTER-LAN-CIDR=%s\n' "$lan_cidr" )
 PublicKey = $client_public
 PresharedKey = $client_preshared
-AllowedIPs = $client_ip/32
+AllowedIPs = $client_ip/32$( [[ -n "$lan_cidr" ]] && printf ', %s' "$lan_cidr" )
 EOF
-
-    read -p "是否为该客户端指定独立公网IP？(y/N) " custom_ip
-    if [[ $custom_ip =~ ^[Yy]$ ]]; then
-        read -p "输入自定义公网IP: " client_nat_ip
-        if ! validate_ip "$client_nat_ip"; then
-            return 1
-        fi
-        
-        if ! grep -q "$client_nat_ip" "$PUBLIC_IP_FILE"; then
-            echo "警告: 该IP不在公网IP池中"
-            log "使用非池中公网IP: $client_nat_ip"
-        fi
-        
-        ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
-        [ -z "$ext_if" ] && {
-            echo "错误: 无法获取物理接口"
-            log "物理接口提取失败"
-            return 1
-        }
-        
-        # 添加独立SNAT规则
-        rule_up="iptables -t nat -I POSTROUTING 1 -s $client_ip/24 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        rule_down="iptables -t nat -D POSTROUTING -s $client_ip/24 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        
-        # 检查规则是否存在
-        if ! grep -qF "PostUp = $rule_up" "$tmp_conf"; then
-            awk -v rule="$rule_up" '/PostUp =/ && !modif {print; print "PostUp = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
-        fi
-        
-        if ! grep -qF "PostDown = $rule_down" "$tmp_conf"; then
-            awk -v rule="$rule_down" '/PostDown =/ && !modif {print; print "PostDown = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
-        fi
-        
-        if ! eval "$rule_up"; then
-            echo "错误: iptables规则添加失败"
-            log "iptables规则添加失败"
-            return 1
-        fi
-    fi
 
     # 保存配置
     chmod 600 "$tmp_conf"
@@ -359,11 +344,66 @@ EOF
         fi
     fi
 
+    if [[ -n "$lan_cidr" ]]; then
+        local routeros_export
+        routeros_export=$(export_routeros_config "$client_name") || {
+            echo "警告: RouterOS .rsc 配置生成失败，请检查客户端密钥及 LAN 网段登记"
+            log "RouterOS 配置导出失败: $client_name"
+        }
+        [[ -n "$routeros_export" ]] && echo "RouterOS 导入文件: $routeros_export"
+    fi
+
     echo "客户端 $client_name 添加成功！"
-    echo "出口公网IP: ${client_nat_ip:-$public_ip}"
+    echo "出口公网IP: $public_ip"
+    [[ -n "$lan_cidr" ]] && echo "RouterOS 后方 LAN 网段: $lan_cidr（已加入服务端 Peer AllowedIPs）"
     echo "配置文件: $client_file"
     echo "二维码: ${client_file}.png"
     log "客户端添加成功: $client_name"
+}
+
+
+# 为 RouterOS 客户端生成可直接导入的 .rsc 配置。
+# 私钥文件权限为 600；仅在登记了后方 LAN 网段时生成。
+export_routeros_config() {
+    local client_name="$1"
+    local client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" lan_cidr client_ip client_private psk server_private server_public endpoint listen_port iface_name export_file
+    [[ -f "$client_file" && -f "$conf" ]] || return 1
+    lan_cidr=$(awk -v name="$client_name" '
+        /^\[Peer\][[:space:]]*$/ { in_peer=1; matched=0; next }
+        in_peer && $0 == "# " name { matched=1; next }
+        in_peer && matched && /^# WGROUTER-LAN-CIDR=/ { sub(/^# WGROUTER-LAN-CIDR=/, ""); print; exit }
+    ' "$conf")
+    [[ -n "$lan_cidr" ]] || return 2
+    client_ip=$(awk -F= '/^[[:space:]]*Address[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); split($2,a,"/"); print a[1]; exit }' "$client_file")
+    client_private=$(awk -F= '/^[[:space:]]*PrivateKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$client_file")
+    psk=$(awk -F= '/^[[:space:]]*PresharedKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$client_file")
+    server_private=$(awk -F= '/^[[:space:]]*PrivateKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$conf")
+    endpoint=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null | tr -d '\r')
+    listen_port=$(awk -F= '/^[[:space:]]*ListenPort[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$conf")
+    valid_ipv4 "$client_ip" && valid_ipv4 "$endpoint" && valid_port "$listen_port" || return 1
+    [[ -n "$client_private" && -n "$psk" && -n "$server_private" ]] || return 1
+    server_public=$(printf '%s\n' "$server_private" | wg pubkey) || return 1
+    iface_name="wg-${client_ip##*.}"
+    export_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.rsc"
+    cat > "$export_file" <<EOF
+# WireGuard RouterOS import for $iface_name
+# LAN: $lan_cidr
+/interface/wireguard
+add name="$iface_name" mtu=1420 private-key="$client_private"
+
+/ip/address
+add address="$client_ip/24" interface="$iface_name"
+
+/interface/wireguard/peers
+add interface="$iface_name" public-key="$server_public" preshared-key="$psk" endpoint-address="$endpoint" endpoint-port=$listen_port allowed-address=10.222.222.1/32 persistent-keepalive=25s
+
+/ip/firewall/filter
+add chain=forward action=accept in-interface="$iface_name" dst-address="$lan_cidr" src-address=10.222.222.1/32 comment="WGROUTER $iface_name WG to LAN" place-before=0
+add chain=forward action=accept out-interface="$iface_name" src-address="$lan_cidr" connection-state=established,related comment="WGROUTER $iface_name LAN return" place-before=0
+EOF
+    chmod 600 "$export_file"
+    printf '%s\n' "$export_file"
 }
 
 # 删除客户端
@@ -394,14 +434,15 @@ delete_client() {
     # 从服务器配置中移除Peer
     tmp_conf=$(mktemp /tmp/wg_conf.XXXXXX)
     awk -v client="$client_name" '
-        BEGIN { skip = 0 }
-        /^\[Peer\]/ { 
-            if (skip) { skip = 0 }
-            else { save = 1 }
+        /^\[Peer\][[:space:]]*$/ {
+            if (skip) skip = 0
+            in_peer = 1
         }
-        /^# '${client_name}'$/ { skip = 1; next }
-        skip { next }
-        { if (save) print }
+        in_peer && $0 == "# " client {
+            skip = 1
+            next
+        }
+        !skip { print }
     ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf"
 
     # 删除关联的iptables规则
@@ -415,7 +456,7 @@ delete_client() {
     mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
     
     # 删除客户端文件
-    rm -f "$client_file" "${client_file}.png"
+    rm -f "$client_file" "${client_file}.png" "${client_file%.conf}.rsc"
     
     # 重新加载配置
     wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null
@@ -484,8 +525,7 @@ uninstall_wireguard() {
     rm -rf "$CONFIG_DIR" "$CLIENT_DIR"
     apt-get purge -y --auto-remove wireguard-tools iptables-persistent qrencode
     
-    iptables -F
-    iptables -t nat -F
+    # 不清空全局 iptables 规则，避免影响 Docker、其他 VPN 和主机防火墙。
     
     echo "WireGuard已完全卸载"
     log "卸载完成"
@@ -494,15 +534,195 @@ uninstall_wireguard() {
 # ========================
 # 主菜单
 # ========================
+
+# ========================
+# DNAT 端口转发
+# ========================
+valid_ipv4() {
+    local ip="$1" a b c d
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    IFS=. read -r a b c d <<< "$ip"
+    for octet in "$a" "$b" "$c" "$d"; do (( 10#$octet <= 255 )) || return 1; done
+}
+valid_port() {
+    [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
+}
+valid_ipv4_cidr() {
+    python3 - "$1" <<'PY'
+import ipaddress, sys
+try:
+    network = ipaddress.ip_network(sys.argv[1], strict=True)
+except ValueError:
+    sys.exit(1)
+if network.version != 4 or network.prefixlen == 0:
+    sys.exit(1)
+if network.network_address.is_unspecified or network.network_address.is_multicast:
+    sys.exit(1)
+PY
+}
+
+cidr_overlaps_existing_peers() {
+    local candidate="$1" conf="$2"
+    python3 - "$candidate" "$conf" <<'PY'
+import ipaddress, re, sys
+candidate=ipaddress.ip_network(sys.argv[1], strict=False)
+try:
+    lines=open(sys.argv[2], encoding="utf-8").read().splitlines()
+except OSError:
+    sys.exit(1)
+for line in lines:
+    m=re.match(r"^\s*AllowedIPs\s*=\s*(.*)$", line, re.IGNORECASE)
+    if m:
+        for item in m.group(1).split(","):
+            item=item.strip()
+            try: net=ipaddress.ip_network(item, strict=False)
+            except ValueError: continue
+            if candidate.overlaps(net):
+                print(item)
+                sys.exit(0)
+    address=re.match(r"^\s*Address\s*=\s*(\S+)", line, re.IGNORECASE)
+    if address:
+        try: net=ipaddress.ip_interface(address.group(1)).network
+        except ValueError: continue
+        if candidate.overlaps(net):
+            print("interface:"+str(net))
+            sys.exit(0)
+sys.exit(1)
+PY
+}
+dnat_apply_rule() {
+    local action="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6" id="$7" snat_ip="$8"
+    local mark="wgrouter-dnat-$id" forward_action="$action"
+    local -a forward_position=()
+    if [[ "$action" == "-A" ]]; then
+        forward_action="-I"
+        forward_position=(1)
+    fi
+    local rc=0
+    iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
+    iptables -t nat "$action" POSTROUTING -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate DNAT -m comment --comment "$mark" -j SNAT --to-source "$snat_ip" || rc=1
+    iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    return "$rc"
+}
+dnat_hook_lines() {
+    local id="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6" snat_ip="$7"
+    local mark="wgrouter-dnat-$id"
+    cat <<EOF
+# WGROUTER-DNAT-BEGIN|$id|$proto|$ext_if|$ext_port|$target_ip|$target_port|$snat_ip
+PostUp = iptables -t nat -A PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
+PostUp = iptables -t nat -A POSTROUTING -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate DNAT -m comment --comment $mark -j SNAT --to-source $snat_ip
+PostUp = iptables -I FORWARD 1 -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostUp = iptables -I FORWARD 1 -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostDown = iptables -t nat -D PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
+PostDown = iptables -t nat -D POSTROUTING -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate DNAT -m comment --comment $mark -j SNAT --to-source $snat_ip
+PostDown = iptables -D FORWARD -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostDown = iptables -D FORWARD -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+# WGROUTER-DNAT-END|$id
+EOF
+}
+add_dnat_rule() {
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" ext_if target_ip ext_port target_port proto id p snat_ip
+    [[ -f "$conf" ]] || { echo "错误: 请先创建接口 $FIXED_IFACE"; return 1; }
+    snat_ip=$(awk -F= '/^[[:space:]]*Address[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); split($2, a, "/"); print a[1]; exit }' "$conf")
+    valid_ipv4 "$snat_ip" || { echo "错误: 无法从 WireGuard 接口配置读取有效 IPv4 地址"; return 1; }
+    ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
+    [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "错误: 无法识别默认出口网卡"; return 1; }
+    read -r -p "输入协议 (tcp/udp/both): " proto
+    proto=$(printf '%s' "$proto" | tr '[:upper:]' '[:lower:]')
+    [[ "$proto" == "both" ]] && proto="tcp udp"
+    [[ "$proto" == "tcp" || "$proto" == "udp" || "$proto" == "tcp udp" ]] || { echo "错误: 协议仅支持 tcp、udp、both"; return 1; }
+    read -r -p "输入公网入口端口: " ext_port
+    valid_port "$ext_port" || { echo "错误: 公网端口无效"; return 1; }
+    read -r -p "输入内网目标 IPv4: " target_ip
+    valid_ipv4 "$target_ip" || { echo "错误: 目标 IPv4 地址无效"; return 1; }
+    read -r -p "输入内网目标端口: " target_port
+    valid_port "$target_port" || { echo "错误: 目标端口无效"; return 1; }
+    if ! ip -4 route get "$target_ip" 2>/dev/null | grep -Eq "(^|[[:space:]])dev[[:space:]]+$FIXED_IFACE([[:space:]]|$)"; then
+        echo "错误: 目标地址 $target_ip 当前没有经 $FIXED_IFACE 的路由。请先在服务器端 Peer AllowedIPs 登记 RouterOS 后方 LAN 网段。"
+        return 1
+    fi
+    local marker existing_id existing_proto existing_if existing_port existing_target existing_target_port conflict=0
+    while IFS='|' read -r marker existing_id existing_proto existing_if existing_port existing_target existing_target_port; do
+        [[ "$marker" == "# WGROUTER-DNAT-BEGIN" && "$existing_port" == "$ext_port" ]] || continue
+        for p in $proto; do
+            [[ "$existing_proto" == "$p" ]] && conflict=1
+        done
+    done < "$conf"
+    if (( conflict )); then
+        echo "错误: 相同协议的公网入口端口已被占用"; return 1
+    fi
+    id="$(date +%s)-$RANDOM-$ext_port"
+    backup_config
+    local -a added_protos=()
+    for p in $proto; do
+        if ! dnat_apply_rule -A "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" "$snat_ip"; then
+            dnat_apply_rule -D "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" "$snat_ip" 2>/dev/null || :
+            local rollback_proto
+            for rollback_proto in "${added_protos[@]}"; do
+                dnat_apply_rule -D "$rollback_proto" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" "$snat_ip" 2>/dev/null || :
+            done
+            echo "错误: 添加 iptables DNAT/FORWARD 规则失败，已回滚本次新增规则"; return 1
+        fi
+        added_protos+=("$p")
+    done
+    for p in "${added_protos[@]}"; do
+        dnat_hook_lines "$id" "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$snat_ip" >> "$conf"
+    done
+    chmod 600 "$conf"
+    echo "DNAT 规则已添加，编号: $id"
+    echo "公网入口: $ext_if:$ext_port -> $target_ip:$target_port"
+    echo "DNAT 回程已由专用 SNAT 处理：目标设备看到的来源地址为 $snat_ip；不会改动其他 WireGuard 流量。"
+    log "添加 DNAT: $id $proto $ext_if:$ext_port -> $target_ip:$target_port"
+}
+list_dnat_rules() {
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" found=0 marker id proto ext_if ext_port target_ip target_port snat_ip
+    [[ -f "$conf" ]] || { echo "WireGuard 接口尚未创建"; return 1; }
+    while IFS='|' read -r marker id proto ext_if ext_port target_ip target_port snat_ip; do
+        [[ "$marker" == "# WGROUTER-DNAT-BEGIN" ]] || continue
+        printf '编号: %s | 协议: %s | 公网入口: %s:%s -> %s:%s\n' "$id" "$proto" "$ext_if" "$ext_port" "$target_ip" "$target_port"
+        found=1
+    done < "$conf"
+    (( found )) || echo "当前没有 DNAT 规则"
+}
+delete_dnat_rule() {
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" id tmp line marker rid proto ext_if ext_port target_ip target_port snat_ip found=0
+    [[ -f "$conf" ]] || { echo "错误: 接口配置不存在"; return 1; }
+    list_dnat_rules
+    read -r -p "输入要删除的 DNAT 规则编号: " id
+    [[ "$id" =~ ^[0-9]+-[0-9]+-[0-9]+$ ]] || { echo "错误: 规则编号无效"; return 1; }
+    while IFS= read -r line; do
+        [[ "$line" == "# WGROUTER-DNAT-BEGIN|"* ]] || continue
+        IFS='|' read -r marker rid proto ext_if ext_port target_ip target_port snat_ip <<< "$line"
+        [[ "$rid" == "$id" ]] || continue
+        found=1
+        dnat_apply_rule -D "$proto" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" "$snat_ip" 2>/dev/null || :
+    done < "$conf"
+    (( found )) || { echo "错误: 未找到该规则"; return 1; }
+    backup_config
+    tmp=$(mktemp) || return 1
+    awk -F'|' -v wanted="$id" '
+        $1 == "# WGROUTER-DNAT-BEGIN" && $2 == wanted { skip=1; next }
+        $1 == "# WGROUTER-DNAT-END" && $2 == wanted { skip=0; next }
+        !skip { print }
+    ' "$conf" > "$tmp" && mv "$tmp" "$conf"
+    chmod 600 "$conf"
+    echo "DNAT 规则 $id 已删除"
+    log "删除 DNAT: $id"
+}
+
 main_menu() {
     PS3='请选择操作: '
-    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "完全卸载" "退出")
+    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "添加DNAT转发" "删除DNAT转发" "查看DNAT转发" "重启接口" "删除接口" "完全卸载" "退出")
     select opt in "${options[@]}"; do
         case $opt in
             "安装依赖") install_dependencies ;;
             "创建接口") create_interface ;;
             "添加客户端") add_client ;;
             "删除客户端") delete_client ;;
+            "添加DNAT转发") add_dnat_rule ;;
+            "删除DNAT转发") delete_dnat_rule ;;
+            "查看DNAT转发") list_dnat_rules ;;
             "重启接口") restart_interface ;;
             "删除接口") delete_interface ;;
             "完全卸载") uninstall_wireguard ;;
