@@ -297,7 +297,7 @@ fi
 pass "nftables-only dependency, scoped cleanup and boot restore"
 
 if awk '
-    /^remove_legacy_iptables_rules\(\) \{/ { inside = 1 }
+    /^(remove_legacy_iptables_rules|legacy_iptables_cleanup_preflight)\(\) \{/ { inside = 1 }
     inside && /^}/ { inside = 0; next }
     /^[[:space:]]*(iptables|command -v iptables)[[:space:]]/ && !inside { bad = 1 }
     END { exit bad }
