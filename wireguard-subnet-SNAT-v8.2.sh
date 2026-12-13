@@ -1880,6 +1880,25 @@ install_self() {
 #-------------------------------------------------------------------------------
 # systemd 自愈服务
 #-------------------------------------------------------------------------------
+persistence_unit_owned() {
+    local unit_file="$1" unit_kind="$2"
+    [ -e "$unit_file" ] || return 0
+    grep -Fqx '# Managed-By: wg-subnet' "$unit_file" && return 0
+    # Accept the exact unit signatures written by earlier v8.2 releases so
+    # upgrades remain possible, but never overwrite/remove an unrelated unit.
+    case "$unit_kind" in
+        service)
+            grep -Fqx 'Description=WireGuard Subnet reconcile (native nftables rules)' "$unit_file" &&
+                grep -Fqx "ExecStart=${SELF_INSTALL_PATH} --reconcile" "$unit_file"
+            ;;
+        timer)
+            grep -Fqx 'Description=Periodic WireGuard Subnet reconcile' "$unit_file" &&
+                grep -Fqx "Unit=${SVC_NAME}.service" "$unit_file"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 install_persistence_service() {
     info "安装自愈服务..."
 
@@ -1890,7 +1909,36 @@ install_persistence_service() {
         }
     fi
 
+    persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
+        err "现有自愈 systemd unit 不属于本脚本，拒绝覆盖"
+        return 1
+    }
+
+    # Pause any previously enabled schedule before replacing units. A failed
+    # first reconcile must never leave an old timer firing in the background.
+    if ! systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 &&
+       systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null; then
+        err "无法停止现有自愈定时器，未更新 systemd unit"
+        return 1
+    fi
+    if ! systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 &&
+       systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null; then
+        err "无法停止现有自愈服务，未更新 systemd unit"
+        return 1
+    fi
+    if ! systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null; then
+        err "无法禁用现有自愈定时器，未更新 systemd unit"
+        return 1
+    fi
+    if ! systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null; then
+        err "无法禁用现有自愈服务，未更新 systemd unit"
+        return 1
+    fi
+
     cat > "$SVC_FILE" <<EOF
+# Managed-By: wg-subnet
 [Unit]
 Description=WireGuard Subnet reconcile (native nftables rules)
 Documentation=file:${SELF_INSTALL_PATH}
@@ -1909,6 +1957,7 @@ WantedBy=multi-user.target
 EOF
 
     cat > "$TIMER_FILE" <<EOF
+# Managed-By: wg-subnet
 [Unit]
 Description=Periodic WireGuard Subnet reconcile
 
@@ -1927,16 +1976,16 @@ EOF
         err "systemd daemon-reload 失败"
         return 1
     }
+    systemctl start "$SVC_NAME.service" || {
+        err "自愈服务首次 reconcile 失败；定时器保持停止和禁用状态"
+        return 1
+    }
     systemctl enable "$SVC_NAME.service" >/dev/null 2>&1 || {
         err "无法启用自愈服务"
         return 1
     }
     systemctl enable "$SVC_NAME.timer" >/dev/null 2>&1 || {
         err "无法启用自愈定时器"
-        return 1
-    }
-    systemctl start "$SVC_NAME.service" || {
-        err "自愈服务首次 reconcile 失败；请检查 WAN、映射和 nftables 状态"
         return 1
     }
     systemctl restart "$SVC_NAME.timer" >/dev/null 2>&1 || {
@@ -1949,6 +1998,11 @@ EOF
 
 uninstall_persistence_service() {
     local timer_unit="$SVC_NAME.timer" service_unit="$SVC_NAME.service"
+
+    persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
+        err "现有自愈 systemd unit 不属于本脚本，拒绝停止或删除"
+        return 1
+    }
 
     # Missing units are acceptable (for example, uninstall before first install).
     # A failed stop/disable is fatal only when systemd still reports the unit active/enabled.
