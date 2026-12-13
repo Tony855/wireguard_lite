@@ -268,23 +268,27 @@ CONFIG_DIR="$RECONCILE_DIR/config"
 STATE_DIR="$RECONCILE_DIR/state"
 PUBLIC_IP_FILE="$RECONCILE_DIR/public-ips.txt"
 mkdir -p "$CONFIG_DIR"
-printf '198.51.100.10\\n' > "$PUBLIC_IP_FILE"
-printf '[Interface]\\n' > "$CONFIG_DIR/wg0.conf"
+cat > "$PUBLIC_IP_FILE" <<'POOL'
+198.51.100.10
+POOL
+cat > "$CONFIG_DIR/wg0.conf" <<'WG'
+[Interface]
+WG
 MOCK_FLUSH_CALLS=0
 ensure_chains() { return 0; }
-get_wan_iface() { printf 'eth0\\n'; }
+get_wan_iface() { echo eth0; }
 validate_public_ip_pool() { return 0; }
 flush_wg_chains() { MOCK_FLUSH_CALLS=$((MOCK_FLUSH_CALLS + 1)); return 0; }
 conf_exists() { [[ -f "$CONFIG_DIR/$1.conf" ]]; }
 _add_forward() { return 0; }
-iface_listen_port() { printf '51820\\n'; }
+iface_listen_port() { echo 51820; }
 _add_input_rule() { return 0; }
 _add_snat() { return 0; }
 save_rules() { return 0; }
 err() { :; }
 warn() { :; }
 ok() { :; }
-printf '{broken json\\n' > "$CONFIG_DIR/route_mappings_wg0.json"
+printf '%s' '{broken json' > "$CONFIG_DIR/route_mappings_wg0.json"
 if reconcile_impl 1; then fail "reconcile accepted malformed JSON mapping"; fi
 [[ "$MOCK_FLUSH_CALLS" -eq 0 ]] || fail "reconcile flushed working rules before mapping preflight"
 printf '{"192.168.88.2":"198.51.100.10"}\\n' > "$CONFIG_DIR/route_mappings_wg0.json"
