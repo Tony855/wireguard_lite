@@ -387,12 +387,34 @@ pass "WAN and mapped-interface preflight precedes nftables setup"
 
 legacy_block=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
 [[ -n "$legacy_block" ]] || fail "legacy compatibility cleanup function missing"
+grep -Fq 'legacy_iptables_chain_is_owned "" WG_FORWARD' <<< "$legacy_block" || fail "legacy FORWARD chain ownership is not verified"
+grep -Fq 'legacy_iptables_chain_is_owned nat WG_SNAT' <<< "$legacy_block" || fail "legacy SNAT chain ownership is not verified"
+grep -Fq 'legacy_iptables_chain_is_owned nat WG_DNAT' <<< "$legacy_block" || fail "legacy DNAT chain ownership is not verified"
 grep -Fq 'iptables -D FORWARD -j WG_FORWARD' <<< "$legacy_block" || fail "legacy owned FORWARD hook cleanup missing"
 grep -Fq 'iptables -t nat -D POSTROUTING -j WG_SNAT' <<< "$legacy_block" || fail "legacy owned SNAT hook cleanup missing"
 if grep -Eq 'iptables -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:]]|$)|iptables -t (filter|nat) -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:]]|$)' <<< "$legacy_block"; then
     fail "legacy migration cleanup flushes a built-in chain"
 fi
 pass "legacy migration removes only script-owned iptables chains"
+
+# Ambiguous same-name chains are not proof of ownership: leave the
+# persisted firewall file byte-for-byte intact and fail closed.
+ambiguous_rules_file=$(mktemp)
+cat > "$ambiguous_rules_file" <<'EOF'
+*filter
+:FORWARD ACCEPT [0:0]
+:WG_FORWARD - [0:0]
+-A FORWARD -j WG_FORWARD
+-A WG_FORWARD -p tcp --dport 22 -j ACCEPT
+COMMIT
+EOF
+ambiguous_before=$(cat "$ambiguous_rules_file")
+if cleanup_legacy_iptables_persistence "$ambiguous_rules_file"; then
+    fail "ambiguous legacy chain was treated as script-owned"
+fi
+[[ "$(cat "$ambiguous_rules_file")" == "$ambiguous_before" ]] || fail "ambiguous legacy rules file was modified"
+rm -f "$ambiguous_rules_file"
+pass "legacy persistence cleanup fails closed for ambiguous shared chain names"
 
 legacy_rules_file=$(mktemp)
 cat > "$legacy_rules_file" <<'EOF'
