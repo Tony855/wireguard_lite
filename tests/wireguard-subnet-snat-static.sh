@@ -63,6 +63,20 @@ trap 'rm -rf "$tmp_config"' EXIT
 # Exercise SNAT pool and persisted mapping integrity with isolated fixture files.
 pool_file="$tmp_config/public_ips.txt"
 reserved_file="$tmp_config/reserved_ip"
+cat > "$tmp_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.11.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
+EOF
+cat > "$tmp_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.12.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
+EOF
 printf '%s\\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
 printf '%s\\n' '8.8.8.8' > "$reserved_file"
 validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid SNAT pool rejected"
