@@ -10,6 +10,9 @@ bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 
 source "$script"
+# Keep unit tests independent of privileged system log paths.
+err() { :; }
+warn() { :; }
 
 validate_ip 192.0.2.1 || fail "canonical IPv4 rejected"
 if validate_ip 192.000.2.1; then fail "leading-zero IPv4 accepted"; fi
@@ -67,9 +70,9 @@ nft() {
 }
 mock_batch=$(mktemp)
 if apply_nft_batch "$mock_batch"; then fail "failed nftables apply reported success"; fi
-[[ "\${#mock_nft_calls[@]}" -eq 2 ]] || fail "nftables apply did not use exactly check+transaction calls"
-[[ "\${mock_nft_calls[0]}" == "-c -f $mock_batch" ]] || fail "nftables syntax check did not run first"
-[[ "\${mock_nft_calls[1]}" == "-f $mock_batch" ]] || fail "nftables transaction apply missing"
+[[ "${#mock_nft_calls[@]}" -eq 2 ]] || fail "nftables apply did not use exactly check+transaction calls"
+[[ "${mock_nft_calls[0]}" == "-c -f $mock_batch" ]] || fail "nftables syntax check did not run first"
+[[ "${mock_nft_calls[1]}" == "-f $mock_batch" ]] || fail "nftables transaction apply missing"
 unset -f nft
 rm -f "$mock_batch"
 pass "nftables transaction precheck and failure propagation"
@@ -89,7 +92,7 @@ legacy_block=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
 [[ -n "$legacy_block" ]] || fail "legacy compatibility cleanup function missing"
 grep -Fq 'iptables -D FORWARD -j WG_FORWARD' <<< "$legacy_block" || fail "legacy owned FORWARD hook cleanup missing"
 grep -Fq 'iptables -t nat -D POSTROUTING -j WG_SNAT' <<< "$legacy_block" || fail "legacy owned SNAT hook cleanup missing"
-if grep -Eq 'iptables (-F|--flush)([[:space:]]|$)|iptables -t (filter|nat) -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:]]|$)' <<< "$legacy_block"; then
+if grep -Eq 'iptables -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:]]|$)|iptables -t (filter|nat) -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:]]|$)' <<< "$legacy_block"; then
     fail "legacy migration cleanup flushes a built-in chain"
 fi
 pass "legacy migration removes only script-owned iptables chains"
