@@ -997,7 +997,7 @@ restart_interface_impl() {
 }
 
 delete_interface_impl() {
-    local iface mf staged_mapping="" wan
+    local iface mf staged_mapping="" staged_config="" wan
     iface=$(select_interface) || return $?
     is_managed_interface "$iface" || {
         err "接口 $iface 不属于本脚本管理，拒绝删除其配置和网络设备"
@@ -1013,33 +1013,53 @@ delete_interface_impl() {
     }
     mf=$(mapping_file "$iface")
     stop_managed_interface "$iface" || return 1
-
-    if [ -f "$mf" ]; then
-        staged_mapping=$(mktemp "${mf}.delete.XXXXXX") || return 1
-        rm -f "$staged_mapping"
-        mv "$mf" "$staged_mapping" || {
-            rm -f "$staged_mapping"
-            start_interface_impl "$iface" || warn "映射暂存失败后接口未能重新启动"
-            err "暂存接口映射失败，未删除配置"
-            return 1
-        }
-    fi
-
-    if ! reconcile_impl 1; then
-        if [ -n "$staged_mapping" ] && [ -f "$staged_mapping" ]; then
-            mv "$staged_mapping" "$mf" || err "恢复接口映射失败: $mf"
-        fi
-        start_interface_impl "$iface" || warn "接口规则同步失败后，接口未能自动重新启动"
-        err "nftables 规则同步失败，保留接口配置；请修复 WAN/映射后重试"
-        return 1
-    fi
-
-    [ -n "$staged_mapping" ] && rm -f "$staged_mapping"
     systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || {
         err "无法禁用接口自启动，保留接口配置: $iface"
         return 1
     }
-    rm -f "${CONFIG_DIR}/${iface}.conf"
+
+    staged_config=$(mktemp "${CONFIG_DIR}/.${iface}.conf.delete.XXXXXX") || {
+        systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || warn "无法恢复接口自启动: $iface"
+        return 1
+    }
+    rm -f "$staged_config"
+    if ! mv "${CONFIG_DIR}/${iface}.conf" "$staged_config"; then
+        rm -f "$staged_config"
+        systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || warn "无法恢复接口自启动: $iface"
+        start_interface_impl "$iface" || warn "配置暂存失败后接口未能重新启动"
+        err "暂存接口配置失败，未删除配置"
+        return 1
+    fi
+
+    if [ -f "$mf" ]; then
+        staged_mapping=$(mktemp "${mf}.delete.XXXXXX") || {
+            mv "$staged_config" "${CONFIG_DIR}/${iface}.conf"
+            systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || warn "无法恢复接口自启动: $iface"
+            start_interface_impl "$iface" || warn "映射暂存准备失败后接口未能重新启动"
+            return 1
+        }
+        rm -f "$staged_mapping"
+        if ! mv "$mf" "$staged_mapping"; then
+            rm -f "$staged_mapping"
+            mv "$staged_config" "${CONFIG_DIR}/${iface}.conf" || err "恢复接口配置失败"
+            systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || warn "无法恢复接口自启动: $iface"
+            start_interface_impl "$iface" || warn "映射暂存失败后接口未能重新启动"
+            err "暂存接口映射失败，未删除配置"
+            return 1
+        fi
+    fi
+
+    if ! reconcile_impl 1; then
+        [ -n "$staged_mapping" ] && [ -f "$staged_mapping" ] && mv "$staged_mapping" "$mf" || true
+        mv "$staged_config" "${CONFIG_DIR}/${iface}.conf" || err "恢复接口配置失败: $iface"
+        systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || warn "无法恢复接口自启动: $iface"
+        start_interface_impl "$iface" || warn "接口规则同步失败后，接口未能自动重新启动"
+        err "nftables 规则同步失败，已恢复接口配置；请修复 WAN/映射后重试"
+        return 1
+    fi
+
+    [ -n "$staged_mapping" ] && rm -f "$staged_mapping"
+    rm -f "$staged_config"
     rm -rf "${CLIENT_DIR}/${iface}"
     forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
     ok "接口 $iface 已删除，nftables 规则已同步"
