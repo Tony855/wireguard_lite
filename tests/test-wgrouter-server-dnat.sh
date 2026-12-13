@@ -76,6 +76,7 @@ trap 'rm -f "$tmp_conf"; rm -rf "$tmp_root"' EXIT
 CONFIG_DIR="$tmp_root/etc-wireguard"
 CLIENT_DIR="$CONFIG_DIR/clients"
 FIXED_IFACE="wg1"
+IPTABLES_LOG="$tmp_root/delete-iptables.log"
 mkdir -p "$CLIENT_DIR/$FIXED_IFACE"
 cat > "$CONFIG_DIR/$FIXED_IFACE.conf" <<'EOF'
 [Interface]
@@ -156,9 +157,10 @@ backup_config() { cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.c
 log() { :; }
 ip() { return 0; }
 iptables-save() { printf '%s\n' '-A POSTROUTING -s 10.222.222.2/24 -o eth0 -j SNAT --to-source 198.51.100.25'; }
-iptables() { return 0; }
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
 wg() { return 0; }
 wg-quick() { return 0; }
+set -x
 delete_client <<< 'router-a'
 grep -Fq '[Interface]' "$CONFIG_DIR/$FIXED_IFACE.conf"
 grep -Fq '# router-b' "$CONFIG_DIR/$FIXED_IFACE.conf"
@@ -169,4 +171,31 @@ fi
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf" ]]
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf.png" ]]
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.rsc" ]]
+set +x
+
+# Exercise exact iptables arguments for add/delete and persistent hooks.
+eval "$(sed -n '/^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
+FIXED_IFACE="wg1"
+IPTABLES_LOG="$tmp_root/iptables.log"
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
+: > "$IPTABLES_LOG"
+dnat_apply_rule -A tcp eth0 8080 192.168.10.100 80 test-8080 10.222.222.1
+[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+grep -Fq -- '-t nat -A POSTROUTING -o wg1 -p tcp -d 192.168.10.100 --dport 80 -m conntrack --ctstate DNAT' "$IPTABLES_LOG"
+grep -Fq -- '-j SNAT --to-source 10.222.222.1' "$IPTABLES_LOG"
+grep -Fq -- '-I FORWARD 1 -i eth0 -o wg1' "$IPTABLES_LOG"
+grep -Fq -- '-I FORWARD 1 -i wg1 -o eth0' "$IPTABLES_LOG"
+
+: > "$IPTABLES_LOG"
+dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-8080 10.222.222.1
+[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+grep -Fq -- '-t nat -D POSTROUTING -o wg1' "$IPTABLES_LOG"
+grep -Fq -- '-D FORWARD -i eth0 -o wg1' "$IPTABLES_LOG"
+grep -Fq -- '-D FORWARD -i wg1 -o eth0' "$IPTABLES_LOG"
+
+hook_output="$(dnat_hook_lines test-8080 tcp eth0 8080 192.168.10.100 80 10.222.222.1)"
+[[ "$(grep -c '^PostUp =' <<< "$hook_output")" == "4" ]]
+[[ "$(grep -c '^PostDown =' <<< "$hook_output")" == "4" ]]
+grep -Fq 'WGROUTER-DNAT-BEGIN|test-8080|tcp|eth0|8080|192.168.10.100|80|10.222.222.1' <<< "$hook_output"
+grep -Fq 'WGROUTER-DNAT-END|test-8080' <<< "$hook_output"
 echo "wgrouter-server DNAT/CIDR regression checks passed"
