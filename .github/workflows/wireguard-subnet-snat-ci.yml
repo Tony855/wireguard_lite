@@ -1,5 +1,5 @@
 name: WireGuard Subnet SNAT CI
-# revision: 6 - validate transactional downstream reconcile
+# revision: 7 - canonical nftables entry point and compatibility wrapper
 
 on:
   push:
@@ -24,7 +24,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Bash syntax
-        run: bash -n wireguard-subnet-SNAT.sh
+        run: |
+          bash -n wireguard-subnet-SNAT.sh
           bash -n wireguard-subnet-SNAT-v8.1.sh
 
       - name: Install ShellCheck and nftables CLI
