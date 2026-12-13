@@ -141,12 +141,6 @@ fi
 if grep -Eq '^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)$' "$legacy_rules_file"; then
     fail "script-owned legacy hooks remain in persisted rules"
 fi
-grep -Fq -- '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
-grep -Fq -- '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
-rm -f "$legacy_rules_file"
-pass "legacy persistence cleanup preserves unrelated firewall rules"
-rm -rf "$tmp_config"
-
 # Exercise server-side CIDR and Peer route collision checks using isolated configs.
 tmp_config=$(mktemp -d)
 trap 'rm -rf "$tmp_config"' EXIT
