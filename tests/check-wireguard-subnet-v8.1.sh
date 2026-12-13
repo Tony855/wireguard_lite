@@ -259,4 +259,42 @@ netfilter-persistent() { return 0; }
 save_rules || fail "successful firewall persistence was reported as failure"
 pass "firewall persistence errors propagate"
 
+# Exercise reconcile preflight and ensure failures propagate without clearing working rules.
+RECONCILE_HARNESS="$(sed -n '/^reconcile_impl/,/^}/p' "$SCRIPT")"
+eval "$RECONCILE_HARNESS"
+RECONCILE_DIR="${POOL_FILE}.reconcile"
+mkdir -p "$RECONCILE_DIR"
+CONFIG_DIR="$RECONCILE_DIR/config"
+STATE_DIR="$RECONCILE_DIR/state"
+PUBLIC_IP_FILE="$RECONCILE_DIR/public-ips.txt"
+mkdir -p "$CONFIG_DIR"
+printf '198.51.100.10\\n' > "$PUBLIC_IP_FILE"
+printf '[Interface]\\n' > "$CONFIG_DIR/wg0.conf"
+MOCK_FLUSH_CALLS=0
+ensure_chains() { return 0; }
+get_wan_iface() { printf 'eth0\\n'; }
+validate_public_ip_pool() { return 0; }
+flush_wg_chains() { MOCK_FLUSH_CALLS=$((MOCK_FLUSH_CALLS + 1)); return 0; }
+conf_exists() { [[ -f "$CONFIG_DIR/$1.conf" ]]; }
+_add_forward() { return 0; }
+iface_listen_port() { printf '51820\\n'; }
+_add_input_rule() { return 0; }
+_add_snat() { return 0; }
+save_rules() { return 0; }
+err() { :; }
+warn() { :; }
+ok() { :; }
+printf '{broken json\\n' > "$CONFIG_DIR/route_mappings_wg0.json"
+if reconcile_impl 1; then fail "reconcile accepted malformed JSON mapping"; fi
+[[ "$MOCK_FLUSH_CALLS" -eq 0 ]] || fail "reconcile flushed working rules before mapping preflight"
+printf '{"192.168.88.2":"198.51.100.10"}\\n' > "$CONFIG_DIR/route_mappings_wg0.json"
+_add_input_rule() { return 1; }
+if reconcile_impl 1; then fail "reconcile ignored INPUT rule insertion failure"; fi
+_add_input_rule() { return 0; }
+save_rules() { return 1; }
+if reconcile_impl 1; then fail "reconcile ignored firewall persistence failure"; fi
+save_rules() { return 0; }
+reconcile_impl 1 || fail "reconcile failed with valid mappings and successful mocked operations"
+pass "reconcile preflights JSON and propagates INPUT/persistence failures"
+
 echo "v8.1 per-device SNAT / conntrack / no-inbound-DNAT checks passed"
