@@ -140,6 +140,22 @@ if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall
 fi
 grep -Fq 'SYSCTL_FILE' <<< "$uninstall_body" || fail "uninstall does not remove its owned sysctl drop-in"
 pass "interface deletion ordering and scoped full uninstall"
+
+uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
+grep -Fq 'public_ip_pool_owned' <<< "$uninstall_body" || fail "uninstall may delete a user-supplied public IP pool"
+init_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
+grep -Fq 'public_ip_pool_owned' <<< "$init_body" || fail "newly generated public IP pool ownership is not recorded"
+grep -Fq '# Managed-By: wg-subnet' "$script" || fail "new WireGuard configs lack ownership marker"
+install_body=$(sed -n '/^install_dependencies() {/,/^}/p' "$script")
+if grep -Eq '\\b(cron|iftop|irqbalance|iputils-ping)\\b' <<< "$install_body"; then
+    fail "installer still installs unrelated optional packages"
+fi
+optimize_body=$(sed -n '/^optimize_system() {/,/^}/p' "$script")
+if grep -Eq '/etc/sysctl.conf|/etc/default/irqbalance|tcp_congestion_control|netdev_max_backlog' <<< "$optimize_body"; then
+    fail "system optimizer still overwrites shared global tuning files"
+fi
+grep -Fq 'net.ipv4.ip_forward=1' <<< "$optimize_body" || fail "minimal forwarding sysctl is missing"
+pass "public IP pool ownership and minimal system integration"
 health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
 grep -Fq "type filter hook forward" <<< "$health_body" || fail "health check does not validate forward base-chain type"
 grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does not validate input base-chain type"
