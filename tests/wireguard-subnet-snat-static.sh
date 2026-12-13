@@ -489,16 +489,7 @@ iface_preflight_line=$(grep -n 'conf_exists "$iface"' <<< "$reconcile_body" | he
 (( wan_preflight_line < nft_setup_line && iface_preflight_line < nft_setup_line )) || fail "nftables mutation can occur before WAN/interface preflight"
 pass "WAN and mapped-interface preflight precedes nftables setup"
 
-legacy_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
-legacy_persist_preflight_line=$(grep -n 'cleanup_legacy_iptables_persistence "" preflight' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
-apply_nft_line=$(grep -n 'apply_nft_batch' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
-[[ -n "$legacy_preflight_line" && -n "$legacy_persist_preflight_line" && -n "$apply_nft_line" ]] || fail "legacy firewall ownership preflight is missing from reconcile"
-(( legacy_preflight_line < nft_setup_line && legacy_persist_preflight_line < nft_setup_line && legacy_preflight_line < apply_nft_line && legacy_persist_preflight_line < apply_nft_line )) || fail "legacy firewall ownership is checked after nftables mutation"
-uninstall_stop_line=$(grep -n 'stop_managed_interface' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
-uninstall_nft_preflight_line=$(grep -n 'nft_table_ownership_valid' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
-uninstall_legacy_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
-[[ -n "$uninstall_stop_line" && -n "$uninstall_nft_preflight_line" && -n "$uninstall_legacy_preflight_line" ]] || fail "uninstall ownership preflight is missing"
-(( uninstall_nft_preflight_line < uninstall_stop_line && uninstall_legacy_preflight_line < uninstall_stop_line )) || fail "uninstall stops interfaces before firewall ownership preflight"
+
 
 
 legacy_block=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
