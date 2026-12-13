@@ -2071,6 +2071,10 @@ uninstall_all_impl() {
         err "旧版 rules.v4 所有权预检失败，停止卸载"
         return 1
     }
+    persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
+        err "自愈 systemd unit 所有权预检失败，停止卸载"
+        return 1
+    }
 
     for iface in "${interfaces[@]}"; do
         [ -n "$iface" ] || continue
