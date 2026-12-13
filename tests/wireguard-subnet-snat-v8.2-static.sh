@@ -533,7 +533,7 @@ grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does 
 grep -Fq "type nat hook postrouting" <<< "$health_body" || fail "health check does not validate NAT base-chain type"
 grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
 grep -Fq '发现已移除的 DNAT 或 DNS 拦截规则' <<< "$health_body" || fail "health check does not detect forbidden DNAT or DNS interception rules"
-grep -Fq "printf '%s\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
+grep -Fq "printf '%s\\\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
 grep -Fq "printf '%s\n' \"nftables transaction validation/application failed\"" "$script" || fail "reconcile failure marker write missing"
 pass "nftables base-chain, stale-WAN and failure-marker health checks"
 
