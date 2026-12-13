@@ -257,7 +257,7 @@ if grep -Fq 'WGROUTER-DNAT-BEGIN|123-456-8080' "$CONFIG_DIR/$FIXED_IFACE.conf"; 
     echo "successfully deleted DNAT rule remained in config" >&2
     exit 1
 fi
-[[ "$(grep -c -- ' -D ' "$IPTABLES_LOG")" == "4" ]]
+[[ "$(grep -Ec '(^| )-D ' "$IPTABLES_LOG")" == "4" ]]
 
 write_dnat_fixture
 : > "$IPTABLES_LOG"
