@@ -39,7 +39,7 @@ cleanup() {
     ip netns del "$ns_router" 2>/dev/null
     ip netns del "$ns_lan" 2>/dev/null
     ip link del "$ext_host" 2>/dev/null
-    ip link del "$wg_host" 2>/dev/null
+    ip link del wg1 2>/dev/null
     sysctl -w "net.ipv4.ip_forward=$old_forward" >/dev/null 2>&1
 }
 trap cleanup EXIT
