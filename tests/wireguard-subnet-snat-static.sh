@@ -77,6 +77,11 @@ validate_dns_servers "9.9.9.9" || fail "single custom DNS resolver rejected"
 [[ "$DNS_SERVERS_NORMALIZED" == "9.9.9.9" ]] || fail "single DNS resolver was not preserved"
 if validate_dns_servers "8.8.8.8,not-an-ip"; then fail "invalid DNS resolver accepted"; fi
 if validate_dns_servers "0.0.0.0"; then fail "unspecified DNS resolver accepted"; fi
+for bad_dns in "127.0.0.1" "169.254.1.1" "224.0.0.1" "255.255.255.255"; do
+    if validate_dns_servers "$bad_dns"; then fail "unusable special DNS resolver accepted: $bad_dns"; fi
+done
+validate_dns_servers "10.0.0.53,192.168.1.1" || fail "private routed DNS resolvers rejected"
+[[ "$DNS_SERVERS_NORMALIZED" == "10.0.0.53, 192.168.1.1" ]] || fail "private DNS resolver list was not preserved"
 if validate_dns_servers "8.8.8.8,1.1.1.1,9.9.9.9,4.2.2.2,4.2.2.1"; then fail "more than four DNS resolvers accepted"; fi
 grep -Fq 'DNS = ${dns_servers}' "$script" || fail "generated client profile does not use selected DNS upstreams"
 grep -Fq 'AllowedIPs = 0.0.0.0/0' "$script" || fail "client profile is not full tunnel"
