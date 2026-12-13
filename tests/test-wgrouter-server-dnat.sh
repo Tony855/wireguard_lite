@@ -181,6 +181,7 @@ fi
 set +x
 
 # Exercise exact iptables arguments for add/delete and persistent hooks.
+set -x
 eval "$(sed -n '/^dnat_delete_iptables_rule() {/,/^}/p; /^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
 FIXED_IFACE="wg1"
 IPTABLES_LOG="$tmp_root/iptables.log"
