@@ -855,8 +855,21 @@ reconcile_impl() {
     return 0
 }
 
+record_reconcile_failure() {
+    local state_dir="$1" marker
+    mkdir -p "$state_dir" || return 1
+    marker="${state_dir}/reconcile_failed"
+    # Preserve the detailed failure reason written by reconcile_impl.
+    [ -f "$marker" ] && return 0
+    printf '%s\\n' "reconcile command failed before a detailed failure reason was recorded; inspect wg-subnet-reconcile.service journal" > "$marker"
+}
+
 reconcile_cli() {
-    with_lock "$LOCK_TIMEOUT_RECONCILE" reconcile_impl 1
+    if with_lock "$LOCK_TIMEOUT_RECONCILE" reconcile_impl 1; then
+        return 0
+    fi
+    record_reconcile_failure "$STATE_DIR" || warn "无法写入 reconcile 失败标记: $STATE_DIR/reconcile_failed"
+    return 1
 }
 
 #-------------------------------------------------------------------------------
@@ -1935,6 +1948,32 @@ persistence_unit_owned() {
     esac
 }
 
+# Keep boot recovery activation ordered: the one-shot reconcile must succeed
+# before either the service or its periodic timer is enabled.
+activate_persistence_service() {
+    local service_name="${1:-$SVC_NAME}"
+    systemctl daemon-reload || {
+        err "systemd daemon-reload 失败"
+        return 1
+    }
+    systemctl start "$service_name.service" || {
+        err "自愈服务首次 reconcile 失败；定时器保持停止和禁用状态"
+        return 1
+    }
+    systemctl enable "$service_name.service" >/dev/null 2>&1 || {
+        err "无法启用自愈服务"
+        return 1
+    }
+    systemctl enable "$service_name.timer" >/dev/null 2>&1 || {
+        err "无法启用自愈定时器"
+        return 1
+    }
+    systemctl restart "$service_name.timer" >/dev/null 2>&1 || {
+        err "无法启动自愈定时器"
+        return 1
+    }
+}
+
 install_persistence_service() {
     info "安装自愈服务..."
 
@@ -2008,26 +2047,7 @@ Unit=${SVC_NAME}.service
 WantedBy=timers.target
 EOF
 
-    systemctl daemon-reload || {
-        err "systemd daemon-reload 失败"
-        return 1
-    }
-    systemctl start "$SVC_NAME.service" || {
-        err "自愈服务首次 reconcile 失败；定时器保持停止和禁用状态"
-        return 1
-    }
-    systemctl enable "$SVC_NAME.service" >/dev/null 2>&1 || {
-        err "无法启用自愈服务"
-        return 1
-    }
-    systemctl enable "$SVC_NAME.timer" >/dev/null 2>&1 || {
-        err "无法启用自愈定时器"
-        return 1
-    }
-    systemctl restart "$SVC_NAME.timer" >/dev/null 2>&1 || {
-        err "无法启动自愈定时器"
-        return 1
-    }
+    activate_persistence_service "$SVC_NAME" || return 1
 
     ok "自愈服务已安装 (每 15 分钟 reconcile)"
 }
