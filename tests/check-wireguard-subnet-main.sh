@@ -11,6 +11,7 @@ bash -n "$SCRIPT"
 grep -Fq 'readonly SCRIPT_VERSION="8.2.1"' "$SCRIPT" || fail "main entry point release version is not 8.2.1"
 grep -Fq 'DNS = $dns_servers' "$SCRIPT" || fail "main entry point does not embed selected DNS upstreams"
 grep -Fq 'AllowedIPs = 0.0.0.0/0' "$SCRIPT" || fail "main entry point is not full tunnel"
+grep -Fq 'iptables -C FORWARD -i "$WAN_IFACE" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP' "$SCRIPT" || fail "reboot restore helper does not explicitly deny unsolicited WAN traffic"
 if grep -Eq -- '--dport[[:space:]]+53|--sport[[:space:]]+53|--to-ports[[:space:]]+53|--on-port[[:space:]]+53' "$SCRIPT"; then
     fail "main entry point contains DNS-specific redirect/port translation"
 fi
