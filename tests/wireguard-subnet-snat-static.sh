@@ -458,6 +458,45 @@ fi
 rm -f "$integration_batch" "$integration_pool" "$integration_reserved"
 rm -rf "$integration_config"
 pass "integrated multi-interface, multi-peer, per-device SNAT and DNS full-tunnel regression"
+
+# Exercise mapping state transitions on disk and verify each generated ruleset.
+mapping_fixture=$(mktemp -d)
+mapping_pool=$(mktemp)
+mapping_reserved=$(mktemp)
+cat > "$mapping_fixture/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.31.0.1/24
+ListenPort = 51840
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.31.0.2/32
+[Peer]
+AllowedIPs = 192.168.89.0/24, 10.31.0.3/32
+EOF
+printf '%s\n' 4.4.4.4 5.5.5.5 6.6.6.6 > "$mapping_pool"
+printf '%s\n' 4.4.4.4 > "$mapping_reserved"
+mapping_file_path="$mapping_fixture/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"5.5.5.5"}' > "$mapping_file_path"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "initial mapping state rejected"
+mapping_batch=$(mktemp)
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "initial mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 1 ]] || fail "initial mapping should produce one SNAT rule"
+
+atomic_jq "$mapping_file_path" --arg k "192.168.89.2" --arg v "6.6.6.6" '.[$k] = $v' || fail "adding second Peer mapping failed"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "two-Peer mapping state rejected"
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "two-Peer mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 2 ]] || fail "adding mapping did not create exactly two SNAT rules"
+grep -Fq 'ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "new Peer mapping missing from generated rules"
+
+atomic_jq "$mapping_file_path" --arg k "192.168.88.2" 'del(.[$k])' || fail "deleting first Peer mapping failed"
+validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "remaining Peer mapping state rejected"
+build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "remaining Peer mapping ruleset failed"
+[[ "$(grep -c 'snat to' "$mapping_batch")" -eq 1 ]] || fail "deleting mapping did not remove exactly one SNAT rule"
+grep -Fq 'ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "unmodified Peer mapping was not preserved"
+if grep -Fq '192.168.88.2' "$mapping_batch"; then fail "deleted Peer mapping remains in generated rules"; fi
+
+rm -f "$mapping_batch" "$mapping_pool" "$mapping_reserved"
+rm -rf "$mapping_fixture"
+pass "same-interface multi-Peer mapping add/delete rebuild consistency"
 cat > "$tmp_config/wg0.conf" <<'EOF'
 [Interface]
 Address = 10.11.0.1/24
