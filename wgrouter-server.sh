@@ -570,7 +570,7 @@ try:
 except OSError:
     sys.exit(1)
 for line in lines:
-    m=re.match(r"^\\s*AllowedIPs\\s*=\\s*(.*)$", line, re.IGNORECASE)
+    m=re.match(r"^\s*AllowedIPs\s*=\s*(.*)$", line, re.IGNORECASE)
     if m:
         for item in m.group(1).split(","):
             item=item.strip()
@@ -579,7 +579,7 @@ for line in lines:
             if candidate.overlaps(net):
                 print(item)
                 sys.exit(0)
-    address=re.match(r"^\\s*Address\\s*=\\s*(\\S+)", line, re.IGNORECASE)
+    address=re.match(r"^\s*Address\s*=\s*(\S+)", line, re.IGNORECASE)
     if address:
         try: net=ipaddress.ip_interface(address.group(1)).network
         except ValueError: continue
