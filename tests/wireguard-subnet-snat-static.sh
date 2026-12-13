@@ -38,8 +38,14 @@ reconcile_fail_closed "repeated injected rule failure" "$mock_failure_file" || :
 [[ "$mock_insert_count" -eq 1 ]] || fail "fail-closed DROP was inserted more than once"
 grep -Fq "repeated injected rule failure" "$mock_failure_file" || fail "latest reconcile failure reason not recorded"
 rm -f "$mock_drop_file" "$mock_failure_file"
+mock_failed_marker=$(mktemp)
+rm -f "$mock_failed_marker"
+iptables() { return 1; }
+reconcile_fail_closed "injected DROP insertion failure" "$mock_failed_marker" || :
+[[ -f "$mock_failed_marker" ]] || fail "failure marker missing when DROP insertion fails"
+rm -f "$mock_failed_marker"
 unset -f iptables save_rules
-pass "partial reconcile failure installs idempotent fail-closed DROP"
+pass "partial reconcile failure installs idempotent fail-closed DROP and records protection failures"
 
 # Strict IPv4 parsing must not accept ambiguous octet forms or overflow values.
 validate_ip 192.0.2.1 || fail "canonical IPv4 rejected"
