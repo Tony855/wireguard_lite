@@ -1883,17 +1883,18 @@ install_self() {
 persistence_unit_owned() {
     local unit_file="$1" unit_kind="$2"
     [ -e "$unit_file" ] || return 0
-    grep -Fqx '# Managed-By: wg-subnet' "$unit_file" && return 0
-    # Accept the exact unit signatures written by earlier v8.2 releases so
-    # upgrades remain possible, but never overwrite/remove an unrelated unit.
+    # Both current marked units and exact legacy v8.2 units must match the
+    # expected kind-specific signature; a marker alone is never sufficient.
     case "$unit_kind" in
         service)
-            grep -Fqx 'Description=WireGuard Subnet reconcile (native nftables rules)' "$unit_file" &&
-                grep -Fqx "ExecStart=${SELF_INSTALL_PATH} --reconcile" "$unit_file"
+            grep -Fqx "ExecStart=${SELF_INSTALL_PATH} --reconcile" "$unit_file" &&
+                { grep -Fqx '# Managed-By: wg-subnet' "$unit_file" ||
+                  grep -Fqx 'Description=WireGuard Subnet reconcile (native nftables rules)' "$unit_file"; }
             ;;
         timer)
-            grep -Fqx 'Description=Periodic WireGuard Subnet reconcile' "$unit_file" &&
-                grep -Fqx "Unit=${SVC_NAME}.service" "$unit_file"
+            grep -Fqx "Unit=${SVC_NAME}.service" "$unit_file" &&
+                { grep -Fqx '# Managed-By: wg-subnet' "$unit_file" ||
+                  grep -Fqx 'Description=Periodic WireGuard Subnet reconcile' "$unit_file"; }
             ;;
         *) return 1 ;;
     esac
