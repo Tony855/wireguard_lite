@@ -1,0 +1,31 @@
+name: WireGuard interface lifecycle validation
+
+on:
+  push:
+    branches:
+      - 'audit/**'
+    paths:
+      - 'wgrouter-server.sh'
+      - 'tests/test-wgrouter-interface-lifecycle.sh'
+      - '.github/workflows/wgrouter-interface-lifecycle-ci.yml'
+  pull_request:
+    paths:
+      - 'wgrouter-server.sh'
+      - 'tests/test-wgrouter-interface-lifecycle.sh'
+      - '.github/workflows/wgrouter-interface-lifecycle-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  interface-lifecycle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Bash syntax
+        run: |
+          bash -n wgrouter-server.sh
+          bash -n tests/test-wgrouter-interface-lifecycle.sh
+      - name: Interface public-IP lifecycle regression
+        run: bash tests/test-wgrouter-interface-lifecycle.sh
