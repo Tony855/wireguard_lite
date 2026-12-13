@@ -1,0 +1,36 @@
+name: WireGuard Subnet SNAT v8.2 CI
+on:
+  push:
+    branches:
+      - integrate/wireguard-subnet-snat-v8.2
+  pull_request:
+    paths:
+      - wireguard-subnet-SNAT-v8.2.sh
+      - tests/wireguard-subnet-snat-v8.2-static.sh
+      - .github/workflows/wireguard-subnet-snat-v8.2-ci.yml
+      - README-v8.2.md
+      - docs/v8.2-*.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Bash syntax
+        run: bash -n wireguard-subnet-SNAT-v8.2.sh
+      - name: Install ShellCheck and nftables CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck nftables
+          nft --version
+      - name: ShellCheck errors
+        run: |
+          shellcheck --severity=error wireguard-subnet-SNAT-v8.2.sh
+          shellcheck --severity=error tests/wireguard-subnet-snat-v8.2-static.sh
+      - name: Static routing regression tests
+        run: bash tests/wireguard-subnet-snat-v8.2-static.sh
