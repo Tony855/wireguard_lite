@@ -147,7 +147,10 @@ atomic_write_stdin() {
     tmp=$(mktemp "${target}.XXXXXX") || return 1
     if cat > "$tmp"; then
         chmod --reference="$target" "$tmp" 2>/dev/null || true
-        mv -f "$tmp" "$target"
+        if ! mv -f "$tmp" "$target"; then
+            rm -f "$tmp"
+            return 1
+        fi
     else
         rm -f "$tmp"; return 1
     fi
@@ -163,7 +166,10 @@ atomic_jq() {
     tmp=$(mktemp "${file}.XXXXXX") || return 1
     if jq "$@" "$file" > "$tmp" 2>/dev/null; then
         chmod --reference="$file" "$tmp" 2>/dev/null || true
-        mv -f "$tmp" "$file"
+        if ! mv -f "$tmp" "$file"; then
+            rm -f "$tmp"
+            return 1
+        fi
     else
         rm -f "$tmp"; return 1
     fi
