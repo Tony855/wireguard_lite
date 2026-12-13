@@ -139,6 +139,8 @@ if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall
     fail "uninstall deletes shared WireGuard directory or shared packages"
 fi
 grep -Fq 'SYSCTL_FILE' <<< "$uninstall_body" || fail "uninstall does not remove its owned sysctl drop-in"
+persistence_uninstall=$(sed -n '/^uninstall_persistence_service() {/,/^}/p' "$script")
+grep -Fq 'systemctl disable "$SVC_NAME.service"' <<< "$persistence_uninstall" || fail "uninstall leaves an enabled systemd service symlink"
 pass "interface deletion ordering and scoped full uninstall"
 
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
