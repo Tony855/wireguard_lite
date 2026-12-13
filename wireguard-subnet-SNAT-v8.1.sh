@@ -650,7 +650,7 @@ validate_public_ip_state() {
             err "映射文件不是有效 JSON 对象: $f"
             return 1
         }
-        while IFS=$'\\t' read -r dip pub; do
+        while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] && [ -n "$pub" ] || {
                 err "映射文件存在空地址项: $f"
                 return 1
@@ -667,7 +667,7 @@ validate_public_ip_state() {
                 return 1
             }
             used_public["$pub"]=1
-        done < <(jq -r 'to_entries[] | "\(.key)\\t\(.value)"' "$f")
+        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f")
     done
     return 0
 }
