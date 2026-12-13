@@ -471,8 +471,7 @@ uninstall_wireguard() {
     rm -rf "$CONFIG_DIR" "$CLIENT_DIR"
     apt-get purge -y --auto-remove wireguard-tools iptables-persistent qrencode
     
-    iptables -F
-    iptables -t nat -F
+    # 不清空全局 iptables 规则，避免影响 Docker、其他 VPN 和主机防火墙。
     
     echo "WireGuard已完全卸载"
     log "卸载完成"
