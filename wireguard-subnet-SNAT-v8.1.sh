@@ -597,7 +597,7 @@ reconcile_cli() {
 # 状态派生: 已用公网 IP 从所有映射 JSON 派生
 #-------------------------------------------------------------------------------
 _list_used_public_ips() {
-    local f
+    local config_root="${1:-$CONFIG_DIR}" f
     for f in "$config_root"/route_mappings_*.json; do
         [ -f "$f" ] || continue
         jq -r '.[] | select(. != null)' "$f" 2>/dev/null
