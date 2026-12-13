@@ -878,7 +878,10 @@ restart_interface_impl() {
     fi
 
     start_interface_impl "$iface" || { err "启动失败"; return 1; }
-    reconcile_impl 1
+    reconcile_impl 1 || {
+        err "接口已启动，但 nftables 规则同步失败"
+        return 1
+    }
     ok "接口 $iface 已重启"
 }
 
@@ -902,7 +905,10 @@ delete_interface_impl() {
     rm -f "${CONFIG_DIR}/${iface}.conf"
     rm -rf "${CLIENT_DIR}/${iface}"
 
-    reconcile_impl 1 || warn "接口已删除，但 nftables 规则重建失败；请检查残留规则"
+    reconcile_impl 1 || {
+        err "接口配置已删除，但 nftables 规则尚未同步；请检查 WAN 状态后重新 reconcile"
+        return 1
+    }
     ok "接口 $iface 已删除"
 }
 
