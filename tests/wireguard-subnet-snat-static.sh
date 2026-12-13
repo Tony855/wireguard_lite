@@ -106,6 +106,14 @@ grep -Fq '接口已启动，但 nftables 规则同步失败' <<< "$restart_body"
 delete_iface_body=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
 grep -Fq 'nftables 规则尚未同步' <<< "$delete_iface_body" || fail "interface deletion hides nftables reconcile failure"
 pass "native nftables backend is exclusive outside legacy cleanup and lifecycle errors are surfaced"
+health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
+grep -Fq "type filter hook forward" <<< "$health_body" || fail "health check does not validate forward base-chain type"
+grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does not validate input base-chain type"
+grep -Fq "type nat hook postrouting" <<< "$health_body" || fail "health check does not validate NAT base-chain type"
+grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
+grep -Fq "printf '%s\\\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
+grep -Fq "printf '%s\\n' \"nftables transaction validation/application failed\"" "$script" || fail "reconcile failure marker write missing"
+pass "nftables base-chain, stale-WAN and failure-marker health checks"
 
 # WAN and every mapped interface must be validated before creating or mutating
 # any owned nftables chain.
@@ -148,6 +156,8 @@ COMMIT
 COMMIT
 EOF
 cleanup_legacy_iptables_persistence "$legacy_rules_file" || fail "legacy iptables persistence cleanup failed"
+grep -Fq -- '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
+grep -Fq -- '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
 if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
     fail "script-owned legacy chain declarations remain in persisted rules"
 fi
