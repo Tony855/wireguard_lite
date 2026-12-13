@@ -508,12 +508,8 @@ pass "used public IP lookup honors config root under set -u"
 
 
 # An unavailable WAN must abort reconcile before even creating owned nftables chains.
-saved_config_dir=$CONFIG_DIR
-saved_state_dir=$STATE_DIR
-wanless_config=$(mktemp -d)
-wanless_state=$(mktemp -d)
-CONFIG_DIR=$wanless_config
-STATE_DIR=$wanless_state
+wanless_config=$CONFIG_DIR
+wanless_state=$STATE_DIR
 mock_nft_invocations=0
 mock_ensure_invocations=0
 validate_public_ip_state() { return 0; }
@@ -523,8 +519,5 @@ nft() { mock_nft_invocations=$((mock_nft_invocations + 1)); return 0; }
 if reconcile_impl 1; then fail "reconcile succeeded without a WAN interface"; fi
 [[ "$mock_ensure_invocations" -eq 0 ]] || fail "WAN-less reconcile initialized or mutated nftables"
 [[ "$mock_nft_invocations" -eq 0 ]] || fail "WAN-less reconcile invoked nft"
-CONFIG_DIR=$saved_config_dir
-STATE_DIR=$saved_state_dir
 unset -f validate_public_ip_state get_wan_iface ensure_nftables nft
-rm -rf "$wanless_config" "$wanless_state"
 pass "WAN-unavailable reconcile exits before nftables mutation"
