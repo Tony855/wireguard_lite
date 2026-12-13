@@ -44,9 +44,9 @@ printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.jso
 nft_batch=$(mktemp)
 build_nft_batch "$nft_batch" eth0 "$tmp_config" || fail "nftables batch generation failed"
 
-grep -Fq 'flush chain inet wg_subnet forward' "$nft_batch" || fail "owned forward chain is not transactionally flushed"
-grep -Fq 'flush chain inet wg_subnet input' "$nft_batch" || fail "owned input chain is not transactionally flushed"
-grep -Fq 'flush chain ip wg_subnet_nat postrouting' "$nft_batch" || fail "owned NAT chain is not transactionally flushed"
+grep -Fq 'flush chain ip wg_subnet forward' "$nft_batch" || fail "owned forward chain is not transactionally flushed"
+grep -Fq 'flush chain ip wg_subnet input' "$nft_batch" || fail "owned input chain is not transactionally flushed"
+grep -Fq 'flush chain ip wg_subnet postrouting' "$nft_batch" || fail "owned NAT chain is not transactionally flushed"
 grep -Fq 'iifname "wg0" oifname "eth0" accept' "$nft_batch" || fail "wg0 outbound forwarding rule missing"
 grep -Fq 'iifname "eth0" oifname "wg0" ct state established,related accept' "$nft_batch" || fail "wg0 stateful return rule missing"
 grep -Fq 'iifname "eth0" oifname "wg0" drop' "$nft_batch" || fail "wg0 unsolicited WAN ingress drop missing"
@@ -54,8 +54,12 @@ grep -Fq 'iifname "eth0" udp dport 51820 accept' "$nft_batch" || fail "wg0 scope
 grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$nft_batch" || fail "wg0 downstream SNAT mapping missing"
 grep -Fq 'ip saddr 192.168.99.2 oifname "eth0" snat to 1.1.1.1' "$nft_batch" || fail "wg1 independent SNAT mapping missing"
 if grep -Eq 'dnat|prerouting|flush ruleset' "$nft_batch"; then fail "DNAT or global ruleset flush found in nftables batch"; fi
-rm -f "$nft_batch"
-pass "native nftables multi-interface routing, SNAT and INPUT rules"
+nft_batch_wan2=$(mktemp)
+build_nft_batch "$nft_batch_wan2" eth1 "$tmp_config" || fail "WAN-switch nftables batch generation failed"
+grep -Fq 'oifname "eth1"' "$nft_batch_wan2" || fail "WAN switch did not update output-interface rules"
+if grep -Fq 'oifname "eth0"' "$nft_batch_wan2"; then fail "stale WAN interface remains after rebuild"; fi
+rm -f "$nft_batch" "$nft_batch_wan2"
+pass "native nftables multi-interface routing, SNAT, INPUT and WAN-switch rules"
 
 if validate_nft_ifname 'eth0; flush ruleset'; then fail "nftables interface injection accepted"; fi
 validate_nft_ifname eth0 || fail "valid WAN interface rejected"
@@ -83,8 +87,8 @@ if grep -Eq 'iptables-save|iptables-persistent|netfilter-persistent|IPTABLES_RUL
     fail "legacy iptables persistence remains active"
 fi
 if grep -Fq 'flush ruleset' "$script"; then fail "global nftables ruleset flush is forbidden"; fi
-grep -Fq 'nft delete table inet wg_subnet' "$script" || fail "owned nftables table uninstall missing"
-grep -Fq 'nft delete table ip wg_subnet_nat' "$script" || fail "owned SNAT table uninstall missing"
+grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned nftables table uninstall missing"
+grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned SNAT table uninstall missing"
 grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
 pass "nftables-only dependency, scoped cleanup and boot restore"
 
@@ -96,6 +100,7 @@ if grep -Eq 'iptables -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:
     fail "legacy migration cleanup flushes a built-in chain"
 fi
 pass "legacy migration removes only script-owned iptables chains"
+rm -rf "$tmp_config"
 
 # Exercise server-side CIDR and Peer route collision checks using isolated configs.
 tmp_config=$(mktemp -d)
