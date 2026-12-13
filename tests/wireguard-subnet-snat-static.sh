@@ -54,6 +54,16 @@ flush_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'flush_wg_chains' | cut 
 (( wan_check_line < chain_init_line && chain_init_line < flush_line )) || fail "firewall mutation can occur before WAN availability check"
 pass "WAN outage preflight preserves active firewall rules"
 
+# Mapping files whose WireGuard interface config is missing must fail preflight
+# before the active SNAT/FORWARD chains are flushed.
+mapped_iface_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'conf_exists "$iface"' | head -n1 | cut -d: -f1)
+[[ -n "$mapped_iface_check_line" ]] || fail "mapped-interface preflight missing"
+(( mapped_iface_check_line < chain_init_line && mapped_iface_check_line < flush_line )) || fail "missing mapped interface can be discovered after firewall flush"
+if grep -A5 -F 'conf_exists "$iface" || {' <<< "$reconcile_body" | grep -Fq 'continue'; then
+    fail "missing mapped interface is silently skipped during reconcile"
+fi
+pass "mapped-interface preflight preserves active rules"
+
 if grep -Eq -- '(^|[[:space:]])-j[[:space:]]+DNAT|--to-destination|CHAIN_DNAT|_add_dnat|_del_dnat' "$script"; then
     fail "active DNAT implementation remains"
 fi
