@@ -9,6 +9,13 @@ pass() { printf 'PASS: %s\n' "$*"; }
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 
+# Strict IPv4 parsing must not accept ambiguous octet forms or overflow values.
+validate_ip 192.0.2.1 || fail "canonical IPv4 rejected"
+if validate_ip 192.000.2.1; then fail "leading-zero IPv4 accepted"; fi
+if validate_ip 192.0.2.999; then fail "out-of-range IPv4 accepted"; fi
+if validate_ip 192.0.2.123456; then fail "oversized IPv4 octet accepted"; fi
+pass "strict IPv4 octet validation"
+
 grep -Fq 'iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack' "$script" || \
     fail "stateful return-path rule missing"
 grep -Fq -- '--ctstate ESTABLISHED,RELATED -j ACCEPT' "$script" || \
@@ -71,6 +78,18 @@ assert_cidr_unclaimed 192.168.100.0/24 "$tmp_config" || fail "valid non-overlapp
 if assert_cidr_unclaimed 192.168.88.128/25 "$tmp_config"; then fail "overlapping Peer LAN accepted"; fi
 if assert_cidr_unclaimed 10.12.0.0/24 "$tmp_config"; then fail "new LAN overlapping an existing interface accepted"; fi
 pass "Peer LAN and interface subnet conflict checks"
+assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config" || fail "unique selected Peer LAN rejected"
+if assert_peer_subnet_unambiguous 192.168.88.128/25 wg0 "$tmp_config"; then fail "partially overlapping selected Peer LAN accepted"; fi
+cat > "$tmp_config/wg2.conf" <<'EOF'
+[Interface]
+Address = 10.13.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/24
+EOF
+if assert_peer_subnet_unambiguous 192.168.88.0/24 wg0 "$tmp_config"; then fail "duplicate Peer LAN across interfaces accepted"; fi
+rm -f "$tmp_config/wg2.conf"
+pass "selected Peer ownership and route ambiguity checks"
 assert_tunnel_ip_available 10.11.0.3 wg0 "$tmp_config" || fail "unused tunnel IP rejected"
 if assert_tunnel_ip_available 10.11.0.2 wg0 "$tmp_config"; then fail "existing Peer tunnel IP accepted twice"; fi
 if assert_tunnel_ip_available 192.168.88.10 wg0 "$tmp_config"; then fail "tunnel IP inside another Peer LAN accepted"; fi
