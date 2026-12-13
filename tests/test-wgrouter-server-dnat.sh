@@ -160,12 +160,15 @@ touch "$CLIENT_DIR/$FIXED_IFACE/router-a.conf.png" "$CLIENT_DIR/$FIXED_IFACE/rou
 backup_config() { cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak"; }
 log() { :; }
 ip() { return 0; }
+IPTABLES_LOG="$tmp_root/client-delete-iptables.log"
+: > "$IPTABLES_LOG"
 iptables-save() { printf '%s\n' '-A POSTROUTING -s 10.222.222.2/24 -o eth0 -j SNAT --to-source 198.51.100.25'; }
 iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
 wg() { return 0; }
 wg-quick() { return 0; }
 set -x
 delete_client <<< 'router-a'
+[[ ! -s "$IPTABLES_LOG" ]]
 grep -Fq '[Interface]' "$CONFIG_DIR/$FIXED_IFACE.conf"
 grep -Fq '# router-b' "$CONFIG_DIR/$FIXED_IFACE.conf"
 if grep -Fq '# router-a' "$CONFIG_DIR/$FIXED_IFACE.conf"; then
