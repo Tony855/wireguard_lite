@@ -365,7 +365,8 @@ EOF
 # 为 RouterOS 客户端生成可直接导入的 .rsc 配置。
 # 私钥文件权限为 600；仅在登记了后方 LAN 网段时生成。
 export_routeros_config() {
-    local client_name="$1" client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
+    local client_name="$1"
+    local client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
     local conf="$CONFIG_DIR/$FIXED_IFACE.conf" lan_cidr client_ip client_private psk server_private server_public endpoint listen_port iface_name export_file
     [[ -f "$client_file" && -f "$conf" ]] || return 1
     lan_cidr=$(awk -v name="$client_name" '
