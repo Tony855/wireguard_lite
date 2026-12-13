@@ -126,6 +126,87 @@ unset -f nft
 rm -f "$mock_batch"
 pass "nftables transaction precheck and failure propagation"
 
+# A same-named nftables table is not sufficient proof of ownership. Refuse
+# to reconcile or uninstall when it contains an unmanaged chain/rule.
+ownership_fixture=$(mktemp -d)
+cat > "$ownership_fixture/table.txt" <<'EOF'
+table ip wg_subnet {
+ chain forward {
+  type filter hook forward priority filter; policy accept;
+  iifname "wg0" oifname "eth0" accept comment "wg-subnet-managed"
+ }
+ chain input {
+  type filter hook input priority filter; policy accept;
+ }
+ chain postrouting {
+  type nat hook postrouting priority srcnat; policy accept;
+ }
+}
+EOF
+cat > "$ownership_fixture/foreign-chain.txt" <<'EOF'
+table ip wg_subnet {
+ chain forward {
+  type filter hook forward priority filter; policy accept;
+ }
+ chain input {
+  type filter hook input priority filter; policy accept;
+ }
+ chain postrouting {
+  type nat hook postrouting priority srcnat; policy accept;
+ }
+ chain shared {
+  type filter hook input priority filter; policy accept;
+ }
+}
+EOF
+cat > "$ownership_fixture/foreign-rule.txt" <<'EOF'
+table ip wg_subnet {
+ chain forward {
+  type filter hook forward priority filter; policy accept;
+  tcp dport 22 accept
+ }
+ chain input {
+  type filter hook input priority filter; policy accept;
+ }
+ chain postrouting {
+  type nat hook postrouting priority srcnat; policy accept;
+ }
+}
+EOF
+mock_nft_table="$ownership_fixture/table.txt"
+mock_nft_foreign_chain=0
+mock_nft_foreign_rule=0
+nft() {
+    case "$1 $2 $3" in
+        "list table ip")
+            if [ "$mock_nft_foreign_chain" = 1 ]; then cat "$ownership_fixture/foreign-chain.txt"
+            elif [ "$mock_nft_foreign_rule" = 1 ]; then cat "$ownership_fixture/foreign-rule.txt"
+            else cat "$mock_nft_table"; fi ;;
+        "list chain ip")
+            local chain="${5:-}"
+            local file="$mock_nft_table"
+            [ "$mock_nft_foreign_chain" = 1 ] && file="$ownership_fixture/foreign-chain.txt"
+            [ "$mock_nft_foreign_rule" = 1 ] && file="$ownership_fixture/foreign-rule.txt"
+            awk -v wanted="$chain" '
+                $1 == "chain" && $2 == wanted { printing = 1 }
+                printing { print }
+                printing && /^ *}/ { exit }
+            ' "$file"
+            grep -q "chain $chain" "$file" ;;
+        *) return 1 ;;
+    esac
+}
+nft_table_ownership_valid || fail "script-owned nftables table rejected"
+mock_nft_foreign_chain=1
+if nft_table_ownership_valid; then fail "foreign nftables chain was treated as script-owned"; fi
+mock_nft_foreign_chain=0
+mock_nft_foreign_rule=1
+if nft_table_ownership_valid; then fail "unmanaged nftables rule was treated as script-owned"; fi
+unset -f nft
+rm -rf "$ownership_fixture"
+pass "nftables table, chain and rule ownership fail-closed checks"
+
+
 # Repeated WAN transitions must always render a complete replacement batch.
 for transition_wan in eth1 eth0 eth1; do
     transition_batch=$(mktemp)
