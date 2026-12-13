@@ -127,4 +127,46 @@ grep -Fq '${client_file%.conf}.rsc' "$SCRIPT"
 rm -f "$CLIENT_DIR/$FIXED_IFACE/router-a.conf" "${export_path}"
 [[ ! -e "$export_path" ]]
 
+
+# Exercise the real client deletion function with stubbed host commands.
+eval "$(sed -n '/^delete_client() {/,/^}/p' "$SCRIPT")"
+CONFIG_DIR="$tmp_root/delete-test"
+CLIENT_DIR="$CONFIG_DIR/clients"
+FIXED_IFACE="wg1"
+mkdir -p "$CLIENT_DIR/$FIXED_IFACE"
+cat > "$CONFIG_DIR/$FIXED_IFACE.conf" <<'EOF'
+[Interface]
+Address = 10.222.222.1/24
+PrivateKey = SERVER_PRIVATE_KEY
+ListenPort = 51620
+
+[Peer]
+# router-a
+PublicKey = ROUTER_A_PUBLIC_KEY
+AllowedIPs = 10.222.222.2/32, 192.168.10.0/24
+
+[Peer]
+# router-b
+PublicKey = ROUTER_B_PUBLIC_KEY
+AllowedIPs = 10.222.222.3/32, 192.168.20.0/24
+EOF
+printf '%s\n' '[Interface]' 'Address = 10.222.222.2/24' > "$CLIENT_DIR/$FIXED_IFACE/router-a.conf"
+touch "$CLIENT_DIR/$FIXED_IFACE/router-a.conf.png" "$CLIENT_DIR/$FIXED_IFACE/router-a.rsc"
+backup_config() { cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak"; }
+log() { :; }
+ip() { return 0; }
+iptables-save() { printf '%s\n' '-A POSTROUTING -s 10.222.222.2/24 -o eth0 -j SNAT --to-source 198.51.100.25'; }
+iptables() { return 0; }
+wg() { return 0; }
+wg-quick() { return 0; }
+delete_client <<< 'router-a'
+grep -Fq '[Interface]' "$CONFIG_DIR/$FIXED_IFACE.conf"
+grep -Fq '# router-b' "$CONFIG_DIR/$FIXED_IFACE.conf"
+if grep -Fq '# router-a' "$CONFIG_DIR/$FIXED_IFACE.conf"; then
+    echo "deleted client Peer remained in the server configuration" >&2
+    exit 1
+fi
+[[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf" ]]
+[[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf.png" ]]
+[[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.rsc" ]]
 echo "wgrouter-server DNAT/CIDR regression checks passed"
