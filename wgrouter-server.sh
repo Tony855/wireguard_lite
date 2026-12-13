@@ -403,7 +403,7 @@ export_routeros_config() {
 
 :if ([:len [/ip/firewall/filter find where comment="WGROUTER $iface_name WG to LAN"]] = 0) do={
     /ip/firewall/filter add chain=forward action=accept in-interface="$iface_name" dst-address="$lan_cidr" src-address=10.222.222.1/32 comment="WGROUTER $iface_name WG to LAN" place-before=0
-}
+    }
 :if ([:len [/ip/firewall/filter find where comment="WGROUTER $iface_name LAN return"]] = 0) do={
     /ip/firewall/filter add chain=forward action=accept out-interface="$iface_name" src-address="$lan_cidr" connection-state=established,related comment="WGROUTER $iface_name LAN return" place-before=0
     }
