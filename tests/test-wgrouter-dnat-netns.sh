@@ -32,10 +32,13 @@ wg_ns="g${suffix}"
 lan_router="l${suffix}"
 lan_host="n${suffix}"
 rule_mark="wgrouter-netns-test"
+config_root=""
 
 old_forward="$(sysctl -n net.ipv4.ip_forward)"
 cleanup() {
     set +e
+    iptables -w -t nat -D POSTROUTING -s 10.222.222.0/24 -o "$ext_host" -j SNAT --to-source 198.51.100.25 2>/dev/null
+    [[ -z "$config_root" ]] || rm -rf "$config_root"
     iptables -w -t nat -D PREROUTING -i "$ext_host" -p tcp --dport 18081 -m comment --comment "wgrouter-dnat-netns-$suffix" -j DNAT --to-destination 192.168.10.100:8080 2>/dev/null
     iptables -w -t nat -D POSTROUTING -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate DNAT -m comment --comment "wgrouter-dnat-netns-$suffix" -j SNAT --to-source 10.222.222.1 2>/dev/null
     iptables -w -D FORWARD -i "$ext_host" -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "wgrouter-dnat-netns-$suffix" -j ACCEPT 2>/dev/null
@@ -91,6 +94,45 @@ ip -n "$ns_lan" route add default via 192.168.10.1
 ip route add 192.168.10.0/24 via 10.222.222.2 dev wg1
 sysctl -w net.ipv4.ip_forward=1 >/dev/null
 ip netns exec "$ns_router" sysctl -w net.ipv4.ip_forward=1 >/dev/null
+
+# Generate the interface config through create_interface, then execute
+# its actual PreUp/PreDown SNAT hooks against this isolated network.
+eval "$(sed -n '/^init_ip_pool() {/,/^}/p; /^get_available_public_ip() {/,/^}/p; /^mark_ip_used() {/,/^}/p; /^rollback_ip_allocation() {/,/^}/p; /^get_available_port() {/,/^}/p; /^create_interface() {/,/^}/p' "$SCRIPT")"
+config_root="$(mktemp -d)"
+CONFIG_DIR="$config_root"
+PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
+USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
+LOG_FILE="$CONFIG_DIR/test.log"
+printf '%s\n' '198.51.100.25' > "$PUBLIC_IP_FILE"
+: > "$USED_IP_FILE"
+SUBNET="10.222.222.0/24"
+FIXED_IFACE="wg1"
+log() { :; }
+get_available_port() { printf '%s\n' '51620'; }
+ip() { printf '%s\n' "default via 198.51.100.1 dev $ext_host"; }
+wg() {
+    case "${1:-}" in
+        genkey) printf '%s\n' 'TEST_PRIVATE_KEY' ;;
+        pubkey) printf '%s\n' 'TEST_PUBLIC_KEY' ;;
+        *) return 1 ;;
+    esac
+}
+systemctl() { return 0; }
+create_interface >/dev/null
+unset -f ip wg systemctl get_available_port log
+grep -Fq "PreUp = iptables -t nat -A POSTROUTING -s $SUBNET -o $ext_host -j SNAT --to-source 198.51.100.25" "$CONFIG_DIR/$FIXED_IFACE.conf"
+grep -Fq "PreDown = iptables -t nat -D POSTROUTING -s $SUBNET -o $ext_host -j SNAT --to-source 198.51.100.25" "$CONFIG_DIR/$FIXED_IFACE.conf"
+while IFS= read -r hook_line; do
+    eval "${hook_line#PreUp = }"
+done < <(grep '^PreUp = ' "$CONFIG_DIR/$FIXED_IFACE.conf")
+iptables -w -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_host" -j SNAT --to-source 198.51.100.25
+while IFS= read -r hook_line; do
+    eval "${hook_line#PreDown = }"
+done < <(grep '^PreDown = ' "$CONFIG_DIR/$FIXED_IFACE.conf")
+if iptables -w -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_host" -j SNAT --to-source 198.51.100.25; then
+    echo "generated interface PreDown hook did not remove the SNAT rule" >&2
+    exit 1
+fi
 
 iptables -w -t nat -A PREROUTING -i "$ext_host" -p tcp --dport 18080 -m comment --comment "$rule_mark" -j DNAT --to-destination 192.168.10.100:8080
 iptables -w -t nat -A POSTROUTING -o wg1 -p tcp -d 192.168.10.100 --dport 8080 -m conntrack --ctstate DNAT -m comment --comment "$rule_mark" -j SNAT --to-source 10.222.222.1
