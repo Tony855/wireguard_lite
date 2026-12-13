@@ -273,14 +273,14 @@ pass "interface stop refuses active services and propagates link deletion failur
 
 delete_order=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
 stop_line=$(grep -n 'stop_managed_interface' <<< "$delete_order" | cut -d: -f1)
-reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut -d: -f1)
-remove_config_line=$(grep -n 'rm -f "${CONFIG_DIR}/${iface}.conf"' <<< "$delete_order" | cut -d: -f1)
-[[ -n "$stop_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
-(( stop_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile"
 disable_line=$(grep -n 'systemctl disable "wg-quick@\${iface}"' <<< "$delete_order" | cut -d: -f1)
-[[ -n "$disable_line" ]] || fail "interface deletion does not disable autostart"
-(( reconcile_line < disable_line && disable_line < remove_config_line )) || fail "interface config removed before autostart is disabled"
+stage_config_line=$(grep -n 'mv "${CONFIG_DIR}/${iface}.conf" "$staged_config"' <<< "$delete_order" | cut -d: -f1)
+reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut -d: -f1)
+remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | cut -d: -f1)
+[[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
+(( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile or autostart disable"
 grep -Fq '无法禁用接口自启动，保留接口配置' <<< "$delete_order" || fail "autostart disable failure is not fail-closed"
+grep -Fq '恢复接口配置失败' <<< "$delete_order" || fail "failed nftables reconcile does not restore staged interface config"
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 grep -Fq 'list_managed_interfaces' <<< "$uninstall_body" || fail "uninstall does not use ownership inventory"
 grep -Fq 'stop_managed_interface' <<< "$uninstall_body" || fail "uninstall does not stop owned interfaces first"
