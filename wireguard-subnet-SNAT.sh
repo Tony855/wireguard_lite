@@ -204,6 +204,26 @@ validate_ip() {
     return 0
 }
 
+
+validate_dns_servers() {
+    local input="${1:-}" item
+    local -a entries=() normalized=()
+    [[ -n "$input" ]] || { err "DNS 上游列表不能为空"; return 1; }
+    IFS=',' read -r -a entries <<< "$input"
+    (( ${#entries[@]} >= 1 && ${#entries[@]} <= 4 )) || {
+        err "DNS 上游数量必须为 1 至 4 个"
+        return 1
+    }
+    for item in "${entries[@]}"; do
+        item="${item//[[:space:]]/}"
+        validate_ip "$item" || { err "DNS 上游 IPv4 无效: $item"; return 1; }
+        [[ "$item" != "0.0.0.0" ]] || { err "DNS 上游不能是 0.0.0.0"; return 1; }
+        normalized+=("$item")
+    done
+    DNS_SERVERS_NORMALIZED=$(printf '%s, ' "${normalized[@]}")
+    DNS_SERVERS_NORMALIZED="${DNS_SERVERS_NORMALIZED%, }"
+}
+
 validate_subnet() {
     local cidr="${1:-}"
     [[ "$cidr" == */* ]] || { err "子网须带掩码: $cidr"; return 1; }
@@ -1309,6 +1329,12 @@ add_client_impl() {
     validate_subnet "$subnet" || return 1
     assert_cidr_unclaimed "$subnet" || return 1
 
+    local dns_servers
+    read -rp "客户端 DNS 上游 IPv4（逗号分隔，默认 8.8.8.8,1.1.1.1）: " dns_servers || return 1
+    dns_servers="${dns_servers:-8.8.8.8,1.1.1.1}"
+    validate_dns_servers "$dns_servers" || return 1
+    dns_servers="$DNS_SERVERS_NORMALIZED"
+
     # 接口必须运行以获取公钥
     if ! iface_link_exists "$iface"; then
         err "接口 $iface 未运行, 请先启动"; return 1
@@ -1400,7 +1426,7 @@ EOF
 [Interface]
 PrivateKey = ${cpriv}
 Address = ${client_ip}/${server_mask}
-DNS = 8.8.8.8, 8.8.4.4, 1.1.1.1
+DNS = ${dns_servers}
 
 [Peer]
 PublicKey = ${spub}
