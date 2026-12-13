@@ -800,7 +800,13 @@ init_resources() {
     chmod 700 "$CONFIG_DIR" 2>/dev/null || true
     chmod 700 "$STATE_DIR" 2>/dev/null || true
 
-    [ -f "$PUBLIC_IP_FILE" ] || detect_public_ips || return 1
+    if [ ! -f "$PUBLIC_IP_FILE" ]; then
+        detect_public_ips || return 1
+        atomic_write_str "${STATE_DIR}/public_ip_pool_owned" "created-by-wg-subnet" || {
+            err "无法记录公网 IP 池文件所有权"
+            return 1
+        }
+    fi
     [ -s "$PUBLIC_IP_FILE" ] || { err "公网 IP 池为空: $PUBLIC_IP_FILE"; return 1; }
     local pool_ip
     while IFS= read -r pool_ip; do
@@ -1676,7 +1682,11 @@ uninstall_all_impl() {
         rm -f "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json"
         rm -rf "${CLIENT_DIR}/${iface}"
     done
-    rm -f "$PUBLIC_IP_FILE"
+    if [ -f "${STATE_DIR}/public_ip_pool_owned" ]; then
+        rm -f "$PUBLIC_IP_FILE"
+    else
+        warn "公网 IP 池没有本脚本创建凭据，保留用户文件: $PUBLIC_IP_FILE"
+    fi
     if [ -f "$SYSCTL_FILE" ]; then
         if grep -q "^# Managed-By: wg-subnet$" "$SYSCTL_FILE"; then
             rm -f "$SYSCTL_FILE"
