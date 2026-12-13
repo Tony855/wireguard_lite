@@ -460,9 +460,11 @@ valid_port() {
 dnat_apply_rule() {
     local action="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6" id="$7"
     local mark="wgrouter-dnat-$id"
-    iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || return 1
-    iptables "$action" FORWARD -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || return 1
-    iptables "$action" FORWARD -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || return 1
+    local rc=0
+    iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
+    iptables "$action" FORWARD -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    iptables "$action" FORWARD -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    return "$rc"
 }
 dnat_hook_lines() {
     local id="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6"
@@ -493,16 +495,24 @@ add_dnat_rule() {
     valid_ipv4 "$target_ip" || { echo "错误: 目标 IPv4 地址无效"; return 1; }
     read -r -p "输入内网目标端口: " target_port
     valid_port "$target_port" || { echo "错误: 目标端口无效"; return 1; }
-    if grep -q "^# WGROUTER-DNAT-BEGIN|[^|]*|[^|]*|[^|]*|$ext_port|" "$conf"; then
+    if grep -Eq "^# WGROUTER-DNAT-BEGIN\\|[^|]*\\|[^|]*\\|[^|]*\\|$ext_port\\|" "$conf"; then
         echo "错误: 该公网端口已有 DNAT 规则"; return 1
     fi
     id="$(date +%s)-$-$ext_port"
     backup_config
+    local -a added_protos=()
     for p in $proto; do
         if ! dnat_apply_rule -A "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id"; then
             dnat_apply_rule -D "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" 2>/dev/null || :
-            echo "错误: 添加 iptables DNAT/FORWARD 规则失败"; return 1
+            local rollback_proto
+            for rollback_proto in "${added_protos[@]}"; do
+                dnat_apply_rule -D "$rollback_proto" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" 2>/dev/null || :
+            done
+            echo "错误: 添加 iptables DNAT/FORWARD 规则失败，已回滚本次新增规则"; return 1
         fi
+        added_protos+=("$p")
+    done
+    for p in "${added_protos[@]}"; do
         dnat_hook_lines "$id" "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" >> "$conf"
     done
     chmod 600 "$conf"
