@@ -386,22 +386,22 @@ validate_nft_ifname() {
 
 ensure_nftables() {
     command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
-    nft list table inet wg_subnet >/dev/null 2>&1 || nft add table inet wg_subnet || return 1
-    nft list chain inet wg_subnet forward >/dev/null 2>&1 || nft add chain inet wg_subnet forward '{ type filter hook forward priority filter; policy accept; }' || return 1
-    nft list chain inet wg_subnet input >/dev/null 2>&1 || nft add chain inet wg_subnet input '{ type filter hook input priority filter; policy accept; }' || return 1
-    nft list table ip wg_subnet_nat >/dev/null 2>&1 || nft add table ip wg_subnet_nat || return 1
-    nft list chain ip wg_subnet_nat postrouting >/dev/null 2>&1 || nft add chain ip wg_subnet_nat postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
+    nft list table ip wg_subnet >/dev/null 2>&1 || nft add table ip wg_subnet || return 1
+    nft list chain ip wg_subnet forward >/dev/null 2>&1 || nft add chain ip wg_subnet forward '{ type filter hook forward priority filter; policy accept; }' || return 1
+    nft list chain ip wg_subnet input >/dev/null 2>&1 || nft add chain ip wg_subnet input '{ type filter hook input priority filter; policy accept; }' || return 1
+    nft list table ip wg_subnet >/dev/null 2>&1 || nft add table ip wg_subnet || return 1
+    nft list chain ip wg_subnet postrouting >/dev/null 2>&1 || nft add chain ip wg_subnet postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
 
-    nft list chain inet wg_subnet forward 2>/dev/null | grep -Fq 'hook forward' || {
-        err "inet wg_subnet forward 链不是预期的 forward base chain，拒绝覆盖"
+    nft list chain ip wg_subnet forward 2>/dev/null | grep -Fq 'hook forward' || {
+        err "ip wg_subnet forward 链不是预期的 forward base chain，拒绝覆盖"
         return 1
     }
-    nft list chain inet wg_subnet input 2>/dev/null | grep -Fq 'hook input' || {
-        err "inet wg_subnet input 链不是预期的 input base chain，拒绝覆盖"
+    nft list chain ip wg_subnet input 2>/dev/null | grep -Fq 'hook input' || {
+        err "ip wg_subnet input 链不是预期的 input base chain，拒绝覆盖"
         return 1
     }
-    nft list chain ip wg_subnet_nat postrouting 2>/dev/null | grep -Fq 'hook postrouting' || {
-        err "ip wg_subnet_nat postrouting 链不是预期的 NAT base chain，拒绝覆盖"
+    nft list chain ip wg_subnet postrouting 2>/dev/null | grep -Fq 'hook postrouting' || {
+        err "ip wg_subnet postrouting 链不是预期的 NAT base chain，拒绝覆盖"
         return 1
     }
 }
@@ -414,9 +414,9 @@ build_nft_batch() {
     validate_nft_ifname "$wan" || return 1
     {
         printf '%s\n' \
-            'flush chain inet wg_subnet forward' \
-            'flush chain inet wg_subnet input' \
-            'flush chain ip wg_subnet_nat postrouting'
+            'flush chain ip wg_subnet forward' \
+            'flush chain ip wg_subnet input' \
+            'flush chain ip wg_subnet postrouting'
         for mf in "$config_root"/route_mappings_*.json; do
             [ -f "$mf" ] || continue
             iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
@@ -425,16 +425,16 @@ build_nft_batch() {
             port=$(iface_listen_port "$iface" "$config_root")
             if [ -n "$port" ]; then
                 validate_port "$port" || return 1
-                printf 'add rule inet wg_subnet input iifname "%s" udp dport %s accept comment "wg-subnet-managed"\n' "$wan" "$port"
+                printf 'add rule ip wg_subnet input iifname "%s" udp dport %s accept comment "wg-subnet-managed"\n' "$wan" "$port"
             fi
-            printf 'add rule inet wg_subnet forward iifname "%s" oifname "%s" accept comment "wg-subnet-managed"\n' "$iface" "$wan"
-            printf 'add rule inet wg_subnet forward iifname "%s" oifname "%s" ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface"
-            printf 'add rule inet wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
+            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" accept comment "wg-subnet-managed"\n' "$iface" "$wan"
+            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface"
+            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
             while IFS=$'\t' read -r dip pub; do
                 [ -n "$dip" ] && [ -n "$pub" ] || continue
                 validate_ip "$dip" || return 1
                 validate_ip "$pub" || return 1
-                printf 'add rule ip wg_subnet_nat postrouting ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$dip" "$wan" "$pub"
+                printf 'add rule ip wg_subnet postrouting ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$dip" "$wan" "$pub"
             done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         done
     } > "$output"
@@ -1218,10 +1218,10 @@ show_interface_status_impl() {
 
 show_firewall_status() {
     printf '\n%s===== nftables 防火墙状态 =====%s\n' "$C_BLU" "$C_RST"
-    printf 'inet wg_subnet forward/input:\n'
-    nft -a list table inet wg_subnet 2>/dev/null | sed 's/^/  /' || true
-    printf '\nip wg_subnet_nat postrouting:\n'
-    nft -a list table ip wg_subnet_nat 2>/dev/null | sed 's/^/  /' || true
+    printf 'ip wg_subnet forward/input:\n'
+    nft -a list table ip wg_subnet 2>/dev/null | sed 's/^/  /' || true
+    printf '\nip wg_subnet postrouting:\n'
+    nft -a list table ip wg_subnet 2>/dev/null | sed 's/^/  /' || true
     printf '\nconntrack: %s\n' "$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo N/A)"
 }
 
@@ -1231,13 +1231,13 @@ health_check_impl() {
     wan=$(get_wan_iface)
     [ -n "$wan" ] || { warn "未找到默认 WAN 接口"; issues=$((issues + 1)); }
 
-    nft list chain inet wg_subnet forward >/dev/null 2>&1 || {
+    nft list chain ip wg_subnet forward >/dev/null 2>&1 || {
         warn "nftables forward chain 缺失"; issues=$((issues + 1))
     }
-    nft list chain inet wg_subnet input >/dev/null 2>&1 || {
+    nft list chain ip wg_subnet input >/dev/null 2>&1 || {
         warn "nftables input chain 缺失"; issues=$((issues + 1))
     }
-    nft list chain ip wg_subnet_nat postrouting >/dev/null 2>&1 || {
+    nft list chain ip wg_subnet postrouting >/dev/null 2>&1 || {
         warn "nftables SNAT chain 缺失"; issues=$((issues + 1))
     }
     if [ -f "${STATE_DIR}/reconcile_failed" ]; then
@@ -1246,9 +1246,9 @@ health_check_impl() {
     fi
 
     local f iface port dip pub forward_rules input_rules nat_rules
-    forward_rules=$(nft -a list chain inet wg_subnet forward 2>/dev/null || true)
-    input_rules=$(nft -a list chain inet wg_subnet input 2>/dev/null || true)
-    nat_rules=$(nft -a list chain ip wg_subnet_nat postrouting 2>/dev/null || true)
+    forward_rules=$(nft -a list chain ip wg_subnet forward 2>/dev/null || true)
+    input_rules=$(nft -a list chain ip wg_subnet input 2>/dev/null || true)
+    nat_rules=$(nft -a list chain ip wg_subnet postrouting 2>/dev/null || true)
     for f in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$f" ] || continue
         iface=$(basename "$f" | sed 's/^route_mappings_//; s/[.]json$//')
@@ -1312,8 +1312,8 @@ diagnose_impl() {
     printf 'WAN 接口: %s\n' "$(get_wan_iface)"
     printf '监听端口: %s\n' "$(iface_listen_port "$iface")"
     printf '规则计数: SNAT=%s FWD=%s\n' \
-        "$(nft -a list chain ip wg_subnet_nat postrouting 2>/dev/null | grep -c 'add rule' || true)" \
-        "$(nft -a list chain inet wg_subnet forward 2>/dev/null | grep -c 'add rule' || true)"
+        "$(nft -a list chain ip wg_subnet postrouting 2>/dev/null | grep -c 'add rule' || true)" \
+        "$(nft -a list chain ip wg_subnet forward 2>/dev/null | grep -c 'add rule' || true)"
 }
 
 #-------------------------------------------------------------------------------
@@ -1516,8 +1516,7 @@ uninstall_all_impl() {
     done
 
     uninstall_persistence_service
-    nft delete table inet wg_subnet 2>/dev/null || true
-    nft delete table ip wg_subnet_nat 2>/dev/null || true
+    nft delete table ip wg_subnet 2>/dev/null || true
     remove_legacy_iptables_rules || warn "旧版专属 iptables 链未能完全清理"
 
     rm -f "$PUBLIC_IP_FILE"
