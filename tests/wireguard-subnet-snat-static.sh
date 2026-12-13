@@ -395,6 +395,12 @@ grep -Fq '新接口无法安全停止，保留配置、映射和所有权记录'
 grep -Fq 'atomic_write_str "$mf" "{}"' <<< "$create_body" || fail "interface mapping is not atomically initialized"
 grep -Fq 'list_managed_interfaces' <<< "$uninstall_body" || fail "uninstall does not use ownership inventory"
 grep -Fq 'stop_managed_interface' <<< "$uninstall_body" || fail "uninstall does not stop owned interfaces first"
+uninstall_stop_line=$(grep -n 'stop_managed_interface "$iface"' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
+uninstall_nft_preflight_line=$(grep -n 'nft_table_ownership_valid' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
+uninstall_iptables_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight ||' <<< "$uninstall_body" | cut -d: -f1)
+uninstall_persistence_preflight_line=$(grep -n 'cleanup_legacy_iptables_persistence "" preflight ||' <<< "$uninstall_body" | cut -d: -f1)
+[[ -n "$uninstall_stop_line" && -n "$uninstall_nft_preflight_line" && -n "$uninstall_iptables_preflight_line" && -n "$uninstall_persistence_preflight_line" ]] || fail "full uninstall preflight stages are incomplete"
+(( uninstall_nft_preflight_line < uninstall_stop_line && uninstall_iptables_preflight_line < uninstall_stop_line && uninstall_persistence_preflight_line < uninstall_stop_line )) || fail "uninstall stops interfaces before all firewall ownership preflights"
 if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall_body"; then
     fail "uninstall deletes shared WireGuard directory or shared packages"
 fi
