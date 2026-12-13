@@ -112,6 +112,10 @@ grep -Fq 'endpoint-address="198.51.100.25" endpoint-port=51620' "$export_path"
 grep -Fq 'allowed-address=10.222.222.1/32' "$export_path"
 grep -Fq 'dst-address="192.168.10.0/24"' "$export_path"
 grep -Fq 'src-address=10.222.222.1/32' "$export_path"
+grep -Fq ':if ([:len [/interface/wireguard find where name="wg-2"]] = 0) do={' "$export_path"
+grep -Fq ':if ([:len [/interface/wireguard/peers find where interface="wg-2" and public-key="DERIVED_SERVER_PUBLIC_KEY"]] = 0) do={' "$export_path"
+grep -Fq ':if ([:len [/ip/firewall/filter find where comment="WGROUTER wg-2 WG to LAN"]] = 0) do={' "$export_path"
+grep -Fq ':if ([:len [/ip/firewall/filter find where comment="WGROUTER wg-2 LAN return"]] = 0) do={' "$export_path"
 if grep -Eq 'allowed-address=0.0.0.0/0|add[[:space:]].*dst-address=0.0.0.0/0' "$export_path"; then
     echo "RouterOS export unexpectedly routes the default network" >&2
     exit 1
@@ -121,7 +125,7 @@ fi
 cp "$export_path" "$tmp_root/first.rsc"
 export_routeros_config router-a >/dev/null
 cmp -s "$tmp_root/first.rsc" "$export_path"
-[[ "$(grep -Fxc '/interface/wireguard' "$export_path")" == "1" ]]
+[[ "$(grep -Fxc ':if ([:len [/interface/wireguard find where name="wg-2"]] = 0) do={' "$export_path")" == "1" ]]
 
 # The client deletion path must remove the generated RouterOS export.
 grep -Fq '${client_file%.conf}.rsc' "$SCRIPT"
