@@ -171,22 +171,20 @@ get_available_port() {
 }
 
 create_interface() {
-    init_ip_pool
     echo "正在创建WireGuard接口..."
     log "开始创建接口"
-    
-    public_ip=$(get_available_public_ip) || { echo "$public_ip"; return 1; }
-    mark_ip_used "$public_ip"
 
-    # 持久化存储公网IP
-    echo "$public_ip" > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
-
+    # Check before allocating an address so an existing interface's metadata
+    # and IP-pool reservation can never be overwritten by a failed create.
     if [ -f "$CONFIG_DIR/$FIXED_IFACE.conf" ]; then
         echo "错误: 接口 $FIXED_IFACE 已存在"
         log "接口已存在"
-        rollback_ip_allocation "$public_ip"
         return 1
     fi
+
+    init_ip_pool
+    public_ip=$(get_available_public_ip) || { echo "$public_ip"; return 1; }
+    mark_ip_used "$public_ip"
 
     ext_if=$(ip route show default | awk '/default/ {print $5; exit}')  # 添加 exit 确保仅取第一个默认路由的接口
     [ -z "$ext_if" ] && { 
@@ -200,6 +198,9 @@ create_interface() {
         rollback_ip_allocation "$public_ip"
         return 1 
     }
+
+    # Persist the selected public IP only after all preflight checks pass.
+    echo "$public_ip" > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
 
     server_private=$(wg genkey)
     server_public=$(echo "$server_private" | wg pubkey)
@@ -481,13 +482,13 @@ delete_interface() {
     
     systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
-    
-    # 回滚公网IP分配
+
+    # Read the allocation marker before removing it, then release that exact IP.
     public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     if [ -n "$public_ip" ]; then
         sed -i "/^$public_ip$/d" "$USED_IP_FILE" 2>/dev/null
     fi
+    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
     
     # 清理iptables规则
     iptables-save -t nat | grep "SNAT --to-source" | grep " -s $SUBNET " | while read -r line; do
