@@ -156,6 +156,11 @@ if grep -Eq '/etc/sysctl.conf|/etc/default/irqbalance|tcp_congestion_control|net
 fi
 grep -Fq 'net.ipv4.ip_forward=1' <<< "$optimize_body" || fail "minimal forwarding sysctl is missing"
 pass "public IP pool ownership and minimal system integration"
+if grep -Eq 'add-apt-repository|backports\.list|sources\.list\.d' <<< "$install_body"; then
+    fail "installer modifies global apt repository configuration"
+fi
+grep -Fq 'nftables wireguard-tools qrencode curl jq' <<< "$install_body" || fail "installer package set is incomplete"
+pass "installer does not alter global apt repository configuration"
 health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
 grep -Fq "type filter hook forward" <<< "$health_body" || fail "health check does not validate forward base-chain type"
 grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does not validate input base-chain type"
