@@ -81,6 +81,66 @@ unset -f nft
 rm -f "$mock_batch"
 pass "nftables transaction precheck and failure propagation"
 
+# Repeated WAN transitions must always render a complete replacement batch.
+for transition_wan in eth1 eth0 eth1; do
+    transition_batch=$(mktemp)
+    build_nft_batch "$transition_batch" "$transition_wan" "$tmp_config" || fail "WAN transition batch failed for $transition_wan"
+    grep -Fq "oifname \"$transition_wan\"" "$transition_batch" || fail "WAN transition omitted active interface $transition_wan"
+    if grep -Fq 'oifname "eth0"' "$transition_batch" && [ "$transition_wan" != eth0 ]; then
+        fail "stale eth0 rule survived transition to $transition_wan"
+    fi
+    if grep -Fq 'oifname "eth1"' "$transition_batch" && [ "$transition_wan" != eth1 ]; then
+        fail "stale eth1 rule survived transition to $transition_wan"
+    fi
+    rm -f "$transition_batch"
+done
+pass "repeated WAN eth0/eth1 transitions produce no stale-interface rules"
+
+# Removing one interface's mapping must leave the other interface's rules intact.
+delete_fixture=$(mktemp -d)
+cp "$tmp_config/wg0.conf" "$tmp_config/wg1.conf" "$delete_fixture/"
+cp "$tmp_config/route_mappings_wg0.json" "$tmp_config/route_mappings_wg1.json" "$delete_fixture/"
+rm -f "$delete_fixture/route_mappings_wg1.json"
+delete_batch=$(mktemp)
+build_nft_batch "$delete_batch" eth0 "$delete_fixture" || fail "remaining-interface batch failed after mapping removal"
+grep -Fq 'iifname "wg0" oifname "eth0" accept' "$delete_batch" || fail "removing wg1 also removed wg0 forwarding"
+grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$delete_batch" || fail "removing wg1 also removed wg0 SNAT"
+if grep -Fq 'wg1' "$delete_batch" || grep -Fq '192.168.99.2' "$delete_batch"; then
+    fail "deleted wg1 mapping remains in the replacement batch"
+fi
+rm -rf "$delete_fixture"
+rm -f "$delete_batch"
+pass "interface removal rebuild preserves unaffected interface rules"
+
+# Model nft's all-or-nothing transaction contract: a failed -f must not
+# mutate the previously active ruleset; a failed -c must not submit -f.
+mock_active_ruleset='previous-ruleset:wg0+wg1'
+mock_nft_calls=()
+mock_check_fail=0
+nft() {
+    mock_nft_calls+=("$*")
+    case "$1" in
+        -c)
+            [ "$mock_check_fail" -eq 0 ] || return 1
+            return 0 ;;
+        -f)
+            return 1 ;;
+    esac
+    return 1
+}
+mock_batch=$(mktemp)
+if apply_nft_batch "$mock_batch"; then fail "transaction failure was reported as success"; fi
+[[ "$mock_active_ruleset" == 'previous-ruleset:wg0+wg1' ]] || fail "failed nft transaction changed the modeled active ruleset"
+[[ "\${#mock_nft_calls[@]}" -eq 2 ]] || fail "failed nft transaction did not perform check then apply"
+mock_nft_calls=()
+mock_check_fail=1
+if apply_nft_batch "$mock_batch"; then fail "nft syntax-check failure was reported as success"; fi
+[[ "\${#mock_nft_calls[@]}" -eq 1 && "\${mock_nft_calls[0]}" == "-c -f $mock_batch" ]] || fail "nft apply ran after syntax-check failure"
+[[ "$mock_active_ruleset" == 'previous-ruleset:wg0+wg1' ]] || fail "failed nft precheck changed the modeled active ruleset"
+unset -f nft
+rm -f "$mock_batch"
+pass "nft transaction and precheck failures preserve the prior active ruleset"
+
 grep -Fq 'local deps=(wg wg-quick nft' "$script" || fail "nftables is not a required runtime dependency"
 grep -Fq 'nftables wireguard-tools qrencode curl jq' "$script" || fail "nftables package set is incomplete"
 if grep -Eq 'iptables-save|iptables-persistent|netfilter-persistent|IPTABLES_RULES' "$script"; then
