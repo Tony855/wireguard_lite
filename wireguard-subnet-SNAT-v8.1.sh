@@ -348,9 +348,11 @@ record_managed_interface() {
     manifest="$state_root/managed_interfaces"
     tmp=$(mktemp "${manifest}.XXXXXX") || return 1
     if [ -f "$manifest" ]; then
-        grep -Fxv "$iface" "$manifest" > "$tmp" || [ "$?" -eq 1 ] || { rm -f "$tmp"; return 1; }
+        grep -Fxv "$iface" "$manifest" > "$tmp" || {
+            [ "$?" -eq 1 ] || { rm -f "$tmp"; return 1; }
+        }
     fi
-    printf '%s\n' "$iface" >> "$tmp"
+    printf "%s\n" "$iface" >> "$tmp"
     sort -u "$tmp" -o "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 600 "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$manifest"
@@ -384,13 +386,40 @@ list_managed_interfaces() {
     fi
     for f in "$config_root"/route_mappings_*.json; do
         [ -f "$f" ] || continue
-        iface=$(basename "$f" | sed 's/^route_mappings_//; s/\.json$//')
+        iface=$(basename "$f" | sed "s/^route_mappings_//; s/\.json$//")
         validate_iface "$iface" >/dev/null 2>&1 || continue
         seen["$iface"]=1
     done
     for f in "$config_root"/*.conf; do
         [ -f "$f" ] || continue
-        grep -q '^# Managed-By: wg-subnet
+        grep -q "^# Managed-By: wg-subnet$" "$f" || continue
+        iface=$(basename "$f" .conf)
+        validate_iface "$iface" >/dev/null 2>&1 || continue
+        seen["$iface"]=1
+    done
+    printf "%s\n" "${!seen[@]}" | sort
+}
+
+stop_managed_interface() {
+    local iface="$1"
+    validate_iface "$iface" || return 1
+    systemctl stop "wg-quick@${iface}" >/dev/null 2>&1 || true
+    if systemctl is-active --quiet "wg-quick@${iface}" 2>/dev/null; then
+        err "接口服务仍处于 active 状态，拒绝删除配置: $iface"
+        return 1
+    fi
+    if iface_link_exists "$iface"; then
+        ip link delete "$iface" >/dev/null 2>&1 || {
+            err "无法停止接口设备: $iface"
+            return 1
+        }
+    fi
+    if iface_link_exists "$iface"; then
+        err "接口设备仍存在，拒绝删除配置: $iface"
+        return 1
+    fi
+    return 0
+}
 
 # 读取接口的 ListenPort
 iface_listen_port() {
