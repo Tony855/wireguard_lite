@@ -942,30 +942,44 @@ restart_interface_impl() {
 }
 
 delete_interface_impl() {
-    local iface; iface=$(select_interface) || return $?
+    local iface mf staged_mapping="" wan
+    iface=$(select_interface) || return $?
     read -rp "确认删除接口 $iface？(y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
-    local mf; mf=$(mapping_file "$iface")
-
-    if [ -f "$mf" ]; then
-        rm -f "$mf"
-    fi
-
-    systemctl stop    "wg-quick@${iface}" 2>/dev/null || true
-    systemctl disable "wg-quick@${iface}" 2>/dev/null || true
-    if iface_link_exists "$iface"; then
-        ip link delete "$iface" 2>/dev/null || true
-    fi
-
-    rm -f "${CONFIG_DIR}/${iface}.conf"
-    rm -rf "${CLIENT_DIR}/${iface}"
-
-    reconcile_impl 1 || {
-        err "接口配置已删除，但 nftables 规则尚未同步；请检查 WAN 状态后重新 reconcile"
+    wan=$(get_wan_iface)
+    [ -n "$wan" ] || {
+        err "WAN 不可用，拒绝删除接口以免留下旧 nftables 规则"
         return 1
     }
-    ok "接口 $iface 已删除"
+    mf=$(mapping_file "$iface")
+    stop_managed_interface "$iface" || return 1
+
+    if [ -f "$mf" ]; then
+        staged_mapping=$(mktemp "${mf}.delete.XXXXXX") || return 1
+        rm -f "$staged_mapping"
+        mv "$mf" "$staged_mapping" || {
+            rm -f "$staged_mapping"
+            err "暂存接口映射失败，未删除配置"
+            return 1
+        }
+    fi
+
+    if ! reconcile_impl 1; then
+        if [ -n "$staged_mapping" ] && [ -f "$staged_mapping" ]; then
+            mv "$staged_mapping" "$mf" || err "恢复接口映射失败: $mf"
+        fi
+        start_interface_impl "$iface" || warn "接口规则同步失败后，接口未能自动重新启动"
+        err "nftables 规则同步失败，保留接口配置；请修复 WAN/映射后重试"
+        return 1
+    fi
+
+    [ -n "$staged_mapping" ] && rm -f "$staged_mapping"
+    systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || warn "接口服务自启动状态未能清除: $iface"
+    rm -f "${CONFIG_DIR}/${iface}.conf"
+    rm -rf "${CLIENT_DIR}/${iface}"
+    forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+    ok "接口 $iface 已删除，nftables 规则已同步"
 }
 
 #-------------------------------------------------------------------------------
@@ -1449,7 +1463,7 @@ install_dependencies() {
     apt-get update >/dev/null 2>&1 || { err "apt update 失败"; return 1; }
 
     apt-get install -y --no-install-recommends \
-        nftables qrencode curl jq cron iputils-ping iftop irqbalance \
+        nftables qrencode curl jq \
         >/dev/null 2>&1 || { err "nftables 基础依赖安装失败"; return 1; }
 
     case "$OS" in
@@ -1481,9 +1495,6 @@ install_dependencies() {
             ;;
     esac
 
-    systemctl enable cron >/dev/null 2>&1 || true
-    systemctl start  cron >/dev/null 2>&1 || true
-
     optimize_system
     install_self
     install_persistence_service
@@ -1492,40 +1503,14 @@ install_dependencies() {
 }
 
 optimize_system() {
-    info "系统优化..."
-
-    local params=(
-        "net.ipv4.ip_forward=1"
-        "net.core.default_qdisc=fq"
-        "net.ipv4.tcp_congestion_control=bbr"
-        "net.core.netdev_max_backlog = 16384"
-        "net.core.somaxconn = 8192"
-        "net.ipv4.tcp_rmem = 4096 87380 134217728"
-        "net.ipv4.tcp_wmem = 4096 65536 134217728"
-        "net.ipv4.tcp_tw_reuse = 1"
-        "net.ipv4.tcp_fin_timeout = 30"
-        "net.netfilter.nf_conntrack_max = 1048576"
-    )
-
-    local p
-    for p in "${params[@]}"; do
-        grep -qxF "$p" /etc/sysctl.conf 2>/dev/null || echo "$p" >> /etc/sysctl.conf
-    done
-
-    modprobe tcp_bbr 2>/dev/null || true
-    sysctl -p >/dev/null 2>&1 || true
-
-    if command -v irqbalance >/dev/null 2>&1; then
-        cat > /etc/default/irqbalance <<'EOF'
-ENABLED="1"
-ONESHOT="0"
-IRQBALANCE_ARGS="--hintpolicy=exact --powerthresh=10 --deepestcache=1"
-EOF
-        systemctl enable irqbalance >/dev/null 2>&1 || true
-        systemctl restart irqbalance >/dev/null 2>&1 || true
-    fi
-
-    ok "系统优化完成"
+    info "配置 WireGuard 转发所需的最小 sysctl..."
+    mkdir -p "$(dirname "$SYSCTL_FILE")" || return 1
+    printf '%s\n' 'net.ipv4.ip_forward=1' | atomic_write_stdin "$SYSCTL_FILE" || return 1
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || {
+        err "无法启用 IPv4 转发"
+        return 1
+    }
+    ok "IPv4 转发已启用；未修改 BBR、irqbalance 或其他全局网络调优项"
 }
 
 #-------------------------------------------------------------------------------
@@ -1615,33 +1600,53 @@ uninstall_persistence_service() {
 # 完全卸载
 #-------------------------------------------------------------------------------
 uninstall_all_impl() {
-    read -rp "确认完全卸载？将删除本脚本创建的 WireGuard 接口、配置和 nftables 专属规则 (y/N) " c || return 1
+    read -rp "确认完全卸载？将删除本脚本登记的 WireGuard 接口、配置和 nftables 专属规则 (y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
     info "开始卸载..."
-    local f iface
-    for f in "$CONFIG_DIR"/route_mappings_*.json; do
-        [ -f "$f" ] || continue
-        iface=$(basename "$f" | sed 's/^route_mappings_//; s/[.]json$//')
-        info "处理接口 $iface..."
-        systemctl stop "wg-quick@${iface}" 2>/dev/null || true
-        systemctl disable "wg-quick@${iface}" 2>/dev/null || true
-        if iface_link_exists "$iface"; then
-            ip link delete "$iface" 2>/dev/null || true
-        fi
-        rm -f "${CONFIG_DIR}/${iface}.conf" "$f"
-        rm -rf "${CLIENT_DIR}/${iface}"
+    local iface f cleanup_failed=0
+    local interfaces=()
+    mapfile -t interfaces < <(list_managed_interfaces "$CONFIG_DIR" "$STATE_DIR")
+
+    # Stop every owned interface before deleting any configuration.
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        stop_managed_interface "$iface" || {
+            err "接口 $iface 无法安全停止，停止卸载并保留配置"
+            return 1
+        }
     done
 
     uninstall_persistence_service
-    nft delete table ip wg_subnet 2>/dev/null || true
-    remove_legacy_iptables_rules || warn "旧版专属 iptables 链未能完全清理"
-    cleanup_legacy_iptables_persistence || warn "旧版 rules.v4 专属链清理失败"
 
-    rm -f "$PUBLIC_IP_FILE"
+    if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft delete table ip wg_subnet || {
+            err "无法删除本脚本 nftables 表，保留接口配置和状态以便重试"
+            return 1
+        }
+    fi
+    remove_legacy_iptables_rules || {
+        err "旧版专属 iptables 链清理失败，保留配置以便重试"
+        return 1
+    }
+    cleanup_legacy_iptables_persistence || {
+        err "旧版 rules.v4 清理失败，保留配置以便重试"
+        return 1
+    }
+
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || true
+        rm -f "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json"
+        rm -rf "${CLIENT_DIR}/${iface}"
+    done
+    rm -f "$PUBLIC_IP_FILE" "$SYSCTL_FILE"
+    rm -f "$SELF_INSTALL_PATH"
+    rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9]
     rm -rf "$STATE_DIR"
     rmdir "$CLIENT_DIR" 2>/dev/null || true
-    ok "本脚本资源卸载完成；未删除系统其他 nftables/iptables 规则或共享依赖"
+    ok "本脚本资源卸载完成；未删除 /etc/wireguard、其他 WireGuard 配置、全局防火墙规则或共享依赖"
+    warn "没有卸载 nftables、wireguard-tools、jq 等共享系统软件包；运行时 ip_forward 保持当前值，避免影响其他转发服务"
 }
 
 #-------------------------------------------------------------------------------
