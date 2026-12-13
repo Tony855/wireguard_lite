@@ -391,6 +391,19 @@ ensure_nftables() {
     nft list chain inet wg_subnet input >/dev/null 2>&1 || nft add chain inet wg_subnet input '{ type filter hook input priority filter; policy accept; }' || return 1
     nft list table ip wg_subnet_nat >/dev/null 2>&1 || nft add table ip wg_subnet_nat || return 1
     nft list chain ip wg_subnet_nat postrouting >/dev/null 2>&1 || nft add chain ip wg_subnet_nat postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
+
+    nft list chain inet wg_subnet forward 2>/dev/null | grep -Fq 'hook forward' || {
+        err "inet wg_subnet forward 链不是预期的 forward base chain，拒绝覆盖"
+        return 1
+    }
+    nft list chain inet wg_subnet input 2>/dev/null | grep -Fq 'hook input' || {
+        err "inet wg_subnet input 链不是预期的 input base chain，拒绝覆盖"
+        return 1
+    }
+    nft list chain ip wg_subnet_nat postrouting 2>/dev/null | grep -Fq 'hook postrouting' || {
+        err "ip wg_subnet_nat postrouting 链不是预期的 NAT base chain，拒绝覆盖"
+        return 1
+    }
 }
 
 # Render the complete owned ruleset. nft -f applies this file as one kernel
@@ -451,16 +464,7 @@ remove_legacy_iptables_rules() {
     fi
 }
 
-# Compatibility hooks: live firewall state is exclusively managed by reconcile.
-_add_snat() { [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ]; }
-_del_snat() { return 0; }
-_add_forward() { [ -n "${1:-}" ] && [ -n "${2:-}" ]; }
-_del_forward() { return 0; }
-_add_input_rule() { [ -n "${1:-}" ] && [ -n "${2:-}" ]; }
-_del_input_rule() { return 0; }
-
 # Runtime state is restored at boot by the owned systemd reconcile service.
-save_rules() { return 0; }
 
 # nft -f submits all flush/add operations in one kernel transaction.
 apply_nft_batch() {
