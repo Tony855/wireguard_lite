@@ -825,6 +825,11 @@ if assert_tunnel_ip_available 10.12.0.1 wg0 "$tmp_config"; then fail "other inte
 if assert_tunnel_ip_available 10.12.0.3 wg0 "$tmp_config"; then fail "tunnel IP inside another interface subnet accepted"; fi
 pass "cross-interface tunnel IP uniqueness checks"
 
+# The route-client flow must pass its selected interface to the tunnel-IP guard.
+grep -Fq 'assert_tunnel_ip_available "$client_ip" "$iface" || return 1' "$script" || \
+    fail "route-client tunnel IP guard omits the selected interface argument"
+pass "route-client tunnel IP guard receives the selected interface under set -u"
+
 # Used public IP enumeration must work under set -u and accept an isolated
 # config root, otherwise allocated addresses can be offered again.
 printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
