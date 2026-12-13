@@ -15,7 +15,8 @@ source "$script"
     mock_calls=()
     mock_fail_target=""
     systemctl() {
-        mock_calls+=("$1${2:+ $2}")
+        local unit="${2:-}"
+        mock_calls+=("$1${unit:+ $unit}")
         [[ "$1 ${2:-}" != "$mock_fail_target" ]] || return 1
         return 0
     }
