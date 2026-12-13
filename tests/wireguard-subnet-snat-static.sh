@@ -91,6 +91,22 @@ grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned IPv4 nftables 
 grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
 pass "nftables-only dependency, scoped cleanup and boot restore"
 
+if awk '
+    /^remove_legacy_iptables_rules\(\) \{/ { inside = 1 }
+    inside && /^}/ { inside = 0; next }
+    /^[[:space:]]*(iptables|command -v iptables)[[:space:]]/ && !inside { bad = 1 }
+    END { exit bad }
+' "$script"; then
+    :
+else
+    fail "iptables commands exist outside the one-time legacy migration cleanup"
+fi
+restart_body=$(sed -n '/^restart_interface_impl() {/,/^}/p' "$script")
+grep -Fq '接口已启动，但 nftables 规则同步失败' <<< "$restart_body" || fail "restart reports success when nftables reconcile fails"
+delete_iface_body=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
+grep -Fq 'nftables 规则尚未同步' <<< "$delete_iface_body" || fail "interface deletion hides nftables reconcile failure"
+pass "native nftables backend is exclusive outside legacy cleanup and lifecycle errors are surfaced"
+
 # WAN and every mapped interface must be validated before creating or mutating
 # any owned nftables chain.
 reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
