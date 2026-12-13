@@ -103,17 +103,17 @@ CONFIG_DIR="$config_root"
 PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
 USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
 LOG_FILE="$CONFIG_DIR/test.log"
-printf '%s\\n' '198.51.100.25' > "$PUBLIC_IP_FILE"
+printf '%s\n' '198.51.100.25' > "$PUBLIC_IP_FILE"
 : > "$USED_IP_FILE"
 SUBNET="10.222.222.0/24"
 FIXED_IFACE="wg1"
 log() { :; }
-get_available_port() { printf '%s\\n' '51620'; }
-ip() { printf '%s\\n' "default via 198.51.100.1 dev $ext_host"; }
+get_available_port() { printf '%s\n' '51620'; }
+ip() { printf '%s\n' "default via 198.51.100.1 dev $ext_host"; }
 wg() {
     case "${1:-}" in
-        genkey) printf '%s\\n' 'TEST_PRIVATE_KEY' ;;
-        pubkey) printf '%s\\n' 'TEST_PUBLIC_KEY' ;;
+        genkey) printf '%s\n' 'TEST_PRIVATE_KEY' ;;
+        pubkey) printf '%s\n' 'TEST_PUBLIC_KEY' ;;
         *) return 1 ;;
     esac
 }
