@@ -214,3 +214,11 @@ if assert_tunnel_ip_available 192.168.88.10 wg0 "$tmp_config"; then fail "tunnel
 if assert_tunnel_ip_available 10.12.0.1 wg0 "$tmp_config"; then fail "other interface server address accepted as tunnel IP"; fi
 if assert_tunnel_ip_available 10.12.0.3 wg0 "$tmp_config"; then fail "tunnel IP inside another interface subnet accepted"; fi
 pass "cross-interface tunnel IP uniqueness checks"
+
+# Used public IP enumeration must work under set -u and accept an isolated
+# config root, otherwise allocated addresses can be offered again.
+printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+mapfile -t used_public < <(_list_used_public_ips "$tmp_config")
+[[ "${#used_public[@]}" -eq 1 && "${used_public[0]}" == "1.1.1.1" ]] || \
+    fail "used public IP lookup failed under strict unset-variable handling"
+pass "used public IP lookup honors config root under set -u"
