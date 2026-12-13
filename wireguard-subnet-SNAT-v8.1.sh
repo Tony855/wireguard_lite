@@ -186,11 +186,15 @@ validate_ip() {
     local a b c d
     IFS=. read -r a b c d <<< "$ip"
 
-    [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ && \
-       "$c" =~ ^[0-9]+$ && "$d" =~ ^[0-9]+$ ]] || {
+    # Require canonical decimal octets: reject signs, oversized values and
+    # leading-zero forms that different networking tools may parse differently.
+    [[ "$a" =~ ^(0|[1-9][0-9]{0,2})$ && \
+       "$b" =~ ^(0|[1-9][0-9]{0,2})$ && \
+       "$c" =~ ^(0|[1-9][0-9]{0,2})$ && \
+       "$d" =~ ^(0|[1-9][0-9]{0,2})$ ]] || {
         err "IP 格式无效: $ip"; return 1
     }
-    ((a <= 255 && b <= 255 && c <= 255 && d <= 255)) || {
+    ((10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255)) || {
         err "IP 超出范围: $ip"; return 1
     }
     return 0
@@ -256,7 +260,35 @@ assert_cidr_unclaimed() {
     done < <(list_config_cidrs "$root")
     return 0
 }
+# Verify a selected downstream LAN is represented by exactly one Peer on
+# the selected interface and does not overlap any other server/Peer route.
+assert_peer_subnet_unambiguous() {
+    local candidate="$1" current_iface="$2" root="${3:-$CONFIG_DIR}"
+    local row kind iface route matches=0
+    while IFS='|' read -r kind iface route; do
+        [ -n "$route" ] || continue
+        cidr_to_range "$route" >/dev/null || {
+            err "现有服务器路由 CIDR 无效: $iface $route"
+            return 1
+        }
+        if [ "$kind" = "P" ] && [ "$iface" = "$current_iface" ] && [ "$route" = "$candidate" ]; then
+            matches=$((matches + 1))
+            continue
+        fi
+        if cidr_overlaps "$candidate" "$route"; then
+            err "下游子网路由歧义: $candidate 与 $iface 的 $route 重叠"
+            return 1
+        fi
+    done < <(list_config_cidrs "$root")
+    [ "$matches" -eq 1 ] || {
+        err "下游子网 $candidate 在接口 $current_iface 上必须且只能属于一个 Peer (实际: $matches)"
+        return 1
+    }
+    return 0
+}
+
 assert_tunnel_ip_available() {
+    local candidate="$1" current_iface="$2" root="${3:-$CONFIG_DIR}" row kind iface route hostassert_tunnel_ip_available() {
     local candidate="$1" current_iface="$2" root="${3:-$CONFIG_DIR}" row kind iface route host
     while IFS='|' read -r kind iface route; do
         [ -n "$route" ] || continue
@@ -963,6 +995,7 @@ add_downstream_impl() {
         [ "$choice" -le "${#subnets[@]}" ] || { err "无效选择"; return 1; }
     local subnet="${subnets[$((choice - 1))]}"
     [ "${subnet#*/}" -eq 24 ] || { err "目前仅支持 /24 下游子网"; return 1; }
+    assert_peer_subnet_unambiguous "$subnet" "$iface" || return 1
 
     local count
     read -rp "分配公网 IP 数量: " count || return 1
