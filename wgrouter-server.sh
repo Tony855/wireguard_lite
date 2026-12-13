@@ -444,15 +444,121 @@ uninstall_wireguard() {
 # ========================
 # 主菜单
 # ========================
+
+# ========================
+# DNAT 端口转发
+# ========================
+valid_ipv4() {
+    local ip="$1" a b c d
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    IFS=. read -r a b c d <<< "$ip"
+    for octet in "$a" "$b" "$c" "$d"; do (( 10#$octet <= 255 )) || return 1; done
+}
+valid_port() {
+    [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
+}
+dnat_apply_rule() {
+    local action="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6" id="$7"
+    local mark="wgrouter-dnat-$id"
+    iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || return 1
+    iptables "$action" FORWARD -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || return 1
+    iptables "$action" FORWARD -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || return 1
+}
+dnat_hook_lines() {
+    local id="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6"
+    local mark="wgrouter-dnat-$id"
+    cat <<EOF
+# WGROUTER-DNAT-BEGIN|$id|$proto|$ext_if|$ext_port|$target_ip|$target_port
+PostUp = iptables -t nat -A PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
+PostUp = iptables -A FORWARD -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostUp = iptables -A FORWARD -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostDown = iptables -t nat -D PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
+PostDown = iptables -D FORWARD -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostDown = iptables -D FORWARD -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+# WGROUTER-DNAT-END|$id
+EOF
+}
+add_dnat_rule() {
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" ext_if target_ip ext_port target_port proto id p
+    [[ -f "$conf" ]] || { echo "错误: 请先创建接口 $FIXED_IFACE"; return 1; }
+    ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
+    [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "错误: 无法识别默认出口网卡"; return 1; }
+    read -r -p "输入协议 (tcp/udp/both): " proto
+    proto=$(printf '%s' "$proto" | tr '[:upper:]' '[:lower:]')
+    [[ "$proto" == "both" ]] && proto="tcp udp"
+    [[ "$proto" == "tcp" || "$proto" == "udp" || "$proto" == "tcp udp" ]] || { echo "错误: 协议仅支持 tcp、udp、both"; return 1; }
+    read -r -p "输入公网入口端口: " ext_port
+    valid_port "$ext_port" || { echo "错误: 公网端口无效"; return 1; }
+    read -r -p "输入内网目标 IPv4: " target_ip
+    valid_ipv4 "$target_ip" || { echo "错误: 目标 IPv4 地址无效"; return 1; }
+    read -r -p "输入内网目标端口: " target_port
+    valid_port "$target_port" || { echo "错误: 目标端口无效"; return 1; }
+    if grep -q "^# WGROUTER-DNAT-BEGIN|[^|]*|[^|]*|[^|]*|$ext_port|" "$conf"; then
+        echo "错误: 该公网端口已有 DNAT 规则"; return 1
+    fi
+    id="$(date +%s)-$-$ext_port"
+    backup_config
+    for p in $proto; do
+        if ! dnat_apply_rule -A "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id"; then
+            dnat_apply_rule -D "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" 2>/dev/null || :
+            echo "错误: 添加 iptables DNAT/FORWARD 规则失败"; return 1
+        fi
+        dnat_hook_lines "$id" "$p" "$ext_if" "$ext_port" "$target_ip" "$target_port" >> "$conf"
+    done
+    chmod 600 "$conf"
+    echo "DNAT 规则已添加，编号: $id"
+    echo "公网入口: $ext_if:$ext_port -> $target_ip:$target_port"
+    echo "注意: 内网目标必须具有经 WireGuard 返回的路由；脚本不会自动修改内网路由或对目标流量做 SNAT。"
+    log "添加 DNAT: $id $proto $ext_if:$ext_port -> $target_ip:$target_port"
+}
+list_dnat_rules() {
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" found=0 marker id proto ext_if ext_port target_ip target_port
+    [[ -f "$conf" ]] || { echo "WireGuard 接口尚未创建"; return 1; }
+    while IFS='|' read -r marker id proto ext_if ext_port target_ip target_port; do
+        [[ "$marker" == "# WGROUTER-DNAT-BEGIN" ]] || continue
+        printf '编号: %s | 协议: %s | 公网入口: %s:%s -> %s:%s\n' "$id" "$proto" "$ext_if" "$ext_port" "$target_ip" "$target_port"
+        found=1
+    done < "$conf"
+    (( found )) || echo "当前没有 DNAT 规则"
+}
+delete_dnat_rule() {
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" id tmp line marker rid proto ext_if ext_port target_ip target_port found=0
+    [[ -f "$conf" ]] || { echo "错误: 接口配置不存在"; return 1; }
+    list_dnat_rules
+    read -r -p "输入要删除的 DNAT 规则编号: " id
+    [[ "$id" =~ ^[0-9]+-[0-9]+-[0-9]+$ ]] || { echo "错误: 规则编号无效"; return 1; }
+    while IFS= read -r line; do
+        [[ "$line" == "# WGROUTER-DNAT-BEGIN|"* ]] || continue
+        IFS='|' read -r marker rid proto ext_if ext_port target_ip target_port <<< "$line"
+        [[ "$rid" == "$id" ]] || continue
+        found=1
+        dnat_apply_rule -D "$proto" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" 2>/dev/null || :
+    done < "$conf"
+    (( found )) || { echo "错误: 未找到该规则"; return 1; }
+    backup_config
+    tmp=$(mktemp) || return 1
+    awk -F'|' -v wanted="$id" '
+        $1 == "# WGROUTER-DNAT-BEGIN" && $2 == wanted { skip=1; next }
+        $1 == "# WGROUTER-DNAT-END" && $2 == wanted { skip=0; next }
+        !skip { print }
+    ' "$conf" > "$tmp" && mv "$tmp" "$conf"
+    chmod 600 "$conf"
+    echo "DNAT 规则 $id 已删除"
+    log "删除 DNAT: $id"
+}
+
 main_menu() {
     PS3='请选择操作: '
-    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "完全卸载" "退出")
+    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "添加DNAT转发" "删除DNAT转发" "查看DNAT转发" "重启接口" "删除接口" "完全卸载" "退出")
     select opt in "${options[@]}"; do
         case $opt in
             "安装依赖") install_dependencies ;;
             "创建接口") create_interface ;;
             "添加客户端") add_client ;;
             "删除客户端") delete_client ;;
+            "添加DNAT转发") add_dnat_rule ;;
+            "删除DNAT转发") delete_dnat_rule ;;
+            "查看DNAT转发") list_dnat_rules ;;
             "重启接口") restart_interface ;;
             "删除接口") delete_interface ;;
             "完全卸载") uninstall_wireguard ;;
