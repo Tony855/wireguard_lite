@@ -1432,6 +1432,10 @@ health_check_impl() {
             fi
         done <<< "$managed_rules"
     fi
+    if nft -a list table ip wg_subnet 2>/dev/null | grep -Eiq '(^|[[:space:]])(dnat|redirect)([[:space:]]|$)|dport 53|sport 53'; then
+        warn "脚本专属 nftables 表中发现已移除的 DNAT 或 DNS 拦截规则"
+        issues=$((issues + 1))
+    fi
     if [ -f "${STATE_DIR}/reconcile_failed" ]; then
         warn "上次 nftables reconcile 失败: $(cat "${STATE_DIR}/reconcile_failed" 2>/dev/null)"
         issues=$((issues + 1))
