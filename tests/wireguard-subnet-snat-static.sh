@@ -156,6 +156,7 @@ mock_delete_fail=1
 if stop_managed_interface wg0; then fail "failed link deletion reported success"; fi
 [[ "$mock_link_exists" -eq 1 ]] || fail "failed link deletion changed mocked device state"
 unset -f systemctl iface_link_exists ip
+iface_link_exists() { ip link show "$1" >/dev/null 2>&1; }
 pass "interface stop refuses active services and propagates link deletion failures"
 
 delete_order=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
