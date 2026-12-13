@@ -349,10 +349,10 @@ install_dependencies() {
     )
     for param in "${sysctl_conf[@]}"; do
         if ! grep -qxF "$param" /etc/sysctl.conf; then
-            echo "$param" >> /etc/sysctl.conf || return 1
             mkdir -p "$(dirname "$SYSCTL_OWNED_FILE")" || return 1
             touch "$SYSCTL_OWNED_FILE" || return 1
-            grep -qxF "$param" "$SYSCTL_OWNED_FILE" 2>/dev/null || echo "$param" >> "$SYSCTL_OWNED_FILE" || return 1
+            echo "$param" >> "$SYSCTL_OWNED_FILE" || return 1
+            echo "$param" >> /etc/sysctl.conf || return 1
         fi
     done
     sysctl -p >/dev/null 2>&1
