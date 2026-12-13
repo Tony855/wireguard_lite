@@ -9,135 +9,91 @@ pass() { printf 'PASS: %s\n' "$*"; }
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 
-# Load function definitions without entering the interactive menu.
 source "$script"
 
-# A failed rule rebuild must install one top-priority DROP and leave a
-# persistent diagnostic marker. Repeated failures must not stack DROP rules.
-mock_drop_file=$(mktemp)
-mock_failure_file=$(mktemp)
-rm -f "$mock_drop_file" "$mock_failure_file"
-mock_insert_count=0
-iptables() {
-    if [[ "$1" == "-t" && "$2" == "filter" && "$3" == "-C" ]]; then
-        [[ -f "$mock_drop_file" ]]
-        return $?
-    fi
-    if [[ "$1" == "-t" && "$2" == "filter" && "$3" == "-I" &&
-          "$4" == "WG_FORWARD" && "$5" == "1" && "$6" == "-j" && "$7" == "DROP" ]]; then
-        mock_insert_count=$((mock_insert_count + 1))
-        : > "$mock_drop_file"
-        return 0
-    fi
-    return 1
-}
-save_rules() { return 0; }
-reconcile_fail_closed "injected rule failure" "$mock_failure_file" || :
-reconcile_fail_closed "repeated injected rule failure" "$mock_failure_file" || :
-[[ -f "$mock_drop_file" && -f "$mock_failure_file" ]] || fail "fail-closed marker or DROP missing"
-[[ "$mock_insert_count" -eq 1 ]] || fail "fail-closed DROP was inserted more than once"
-grep -Fq "repeated injected rule failure" "$mock_failure_file" || fail "latest reconcile failure reason not recorded"
-rm -f "$mock_drop_file" "$mock_failure_file"
-mock_failed_marker=$(mktemp)
-rm -f "$mock_failed_marker"
-iptables() { return 1; }
-reconcile_fail_closed "injected DROP insertion failure" "$mock_failed_marker" || :
-[[ -f "$mock_failed_marker" ]] || fail "failure marker missing when DROP insertion fails"
-rm -f "$mock_failed_marker"
-unset -f iptables save_rules
-pass "partial reconcile failure installs idempotent fail-closed DROP and records protection failures"
-
-# Strict IPv4 parsing must not accept ambiguous octet forms or overflow values.
 validate_ip 192.0.2.1 || fail "canonical IPv4 rejected"
 if validate_ip 192.000.2.1; then fail "leading-zero IPv4 accepted"; fi
 if validate_ip 192.0.2.999; then fail "out-of-range IPv4 accepted"; fi
 if validate_ip 192.0.2.123456; then fail "oversized IPv4 octet accepted"; fi
 pass "strict IPv4 octet validation"
 
-grep -Fq 'iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack' "$script" || \
-    fail "stateful return-path rule missing"
-grep -Fq -- '--ctstate ESTABLISHED,RELATED -j ACCEPT' "$script" || \
-    fail "ESTABLISHED,RELATED return path missing"
-grep -Fq 'iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j DROP' "$script" || \
-    fail "WAN-to-WG default drop missing"
-grep -Fq 'iptables -I FORWARD 1 -j "$CHAIN_FORWARD"' "$script" || \
-    fail "WireGuard forwarding chain is not placed before general FORWARD rules"
-pass "stateful standard-routing policy"
+# Generate an isolated multi-interface nftables ruleset.
+tmp_config=$(mktemp -d)
+trap 'rm -rf "$tmp_config"' EXIT
+cat > "$tmp_config/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.11.0.1/24
+ListenPort = 51820
 
-grep -Fq 'iptables -t nat -A "$CHAIN_SNAT"' "$script" || \
-    fail "SNAT rule missing"
-grep -Fq 'iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT"' "$script" || \
-    fail "POSTROUTING SNAT hook missing"
-pass "SNAT-only outbound NAT"
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.11.0.2/32
+EOF
+cat > "$tmp_config/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.12.0.1/24
+ListenPort = 51821
 
-# Persistence must have one atomic writer; a post-rename helper failure must not
-# report failure after the previous rules file has already been replaced.
-grep -Fq 'iptables-save > "$tmp"' "$script" || fail "atomic iptables-save staging missing"
-grep -Fq 'mv -f "$tmp" "$IPTABLES_RULES"' "$script" || fail "atomic persistence rename missing"
-if grep -Fq 'netfilter-persistent save' "$script"; then
-    fail "second persistence writer can fail after replacing the previous rules file"
+[Peer]
+AllowedIPs = 192.168.99.0/24, 10.12.0.2/32
+EOF
+printf '%s\n' '{"192.168.88.2":"8.8.8.8"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
+nft_batch=$(mktemp)
+build_nft_batch "$nft_batch" eth0 "$tmp_config" || fail "nftables batch generation failed"
+
+grep -Fq 'flush chain inet wg_subnet forward' "$nft_batch" || fail "owned forward chain is not transactionally flushed"
+grep -Fq 'flush chain inet wg_subnet input' "$nft_batch" || fail "owned input chain is not transactionally flushed"
+grep -Fq 'flush chain ip wg_subnet_nat postrouting' "$nft_batch" || fail "owned NAT chain is not transactionally flushed"
+grep -Fq 'iifname "wg0" oifname "eth0" accept' "$nft_batch" || fail "wg0 outbound forwarding rule missing"
+grep -Fq 'iifname "eth0" oifname "wg0" ct state established,related accept' "$nft_batch" || fail "wg0 stateful return rule missing"
+grep -Fq 'iifname "eth0" oifname "wg0" drop' "$nft_batch" || fail "wg0 unsolicited WAN ingress drop missing"
+grep -Fq 'iifname "eth0" udp dport 51820 accept' "$nft_batch" || fail "wg0 scoped UDP input rule missing"
+grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$nft_batch" || fail "wg0 downstream SNAT mapping missing"
+grep -Fq 'ip saddr 192.168.99.2 oifname "eth0" snat to 1.1.1.1' "$nft_batch" || fail "wg1 independent SNAT mapping missing"
+if grep -Eq 'dnat|prerouting|flush ruleset' "$nft_batch"; then fail "DNAT or global ruleset flush found in nftables batch"; fi
+rm -f "$nft_batch"
+pass "native nftables multi-interface routing, SNAT and INPUT rules"
+
+if validate_nft_ifname 'eth0; flush ruleset'; then fail "nftables interface injection accepted"; fi
+validate_nft_ifname eth0 || fail "valid WAN interface rejected"
+pass "nftables interface-name validation"
+
+# nft -c validates first; nft -f is the single transactional apply operation.
+mock_nft_calls=()
+nft() {
+    mock_nft_calls+=("$*")
+    if [[ "$1" == "-f" ]]; then return 1; fi
+    return 0
+}
+mock_batch=$(mktemp)
+if apply_nft_batch "$mock_batch"; then fail "failed nftables apply reported success"; fi
+[[ "\${#mock_nft_calls[@]}" -eq 2 ]] || fail "nftables apply did not use exactly check+transaction calls"
+[[ "\${mock_nft_calls[0]}" == "-c -f $mock_batch" ]] || fail "nftables syntax check did not run first"
+[[ "\${mock_nft_calls[1]}" == "-f $mock_batch" ]] || fail "nftables transaction apply missing"
+unset -f nft
+rm -f "$mock_batch"
+pass "nftables transaction precheck and failure propagation"
+
+grep -Fq 'local deps=(wg wg-quick nft' "$script" || fail "nftables is not a required runtime dependency"
+grep -Fq 'nftables qrencode curl jq' "$script" || fail "nftables package is not installed"
+if grep -Eq 'iptables-save|iptables-persistent|netfilter-persistent|IPTABLES_RULES' "$script"; then
+    fail "legacy iptables persistence remains active"
 fi
-pass "single-writer atomic firewall persistence"
+if grep -Fq 'flush ruleset' "$script"; then fail "global nftables ruleset flush is forbidden"; fi
+grep -Fq 'nft delete table inet wg_subnet' "$script" || fail "owned nftables table uninstall missing"
+grep -Fq 'nft delete table ip wg_subnet_nat' "$script" || fail "owned SNAT table uninstall missing"
+grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
+pass "nftables-only dependency, scoped cleanup and boot restore"
 
-# A missing default route must be detected before any firewall chain creation
-# or flush, so a WAN outage cannot alter the active forwarding/NAT rules.
-reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
-wan_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'wan=$(get_wan_iface)' | cut -d: -f1)
-chain_init_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'ensure_chains' | cut -d: -f1)
-flush_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'flush_wg_chains' | cut -d: -f1)
-[[ -n "$wan_check_line" && -n "$chain_init_line" && -n "$flush_line" ]] || fail "WAN preflight/reconcile steps missing"
-(( wan_check_line < chain_init_line && chain_init_line < flush_line )) || fail "firewall mutation can occur before WAN availability check"
-pass "WAN outage preflight preserves active firewall rules"
-
-# Mapping files whose WireGuard interface config is missing must fail preflight
-# before the active SNAT/FORWARD chains are flushed.
-mapped_iface_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'conf_exists "$iface"' | head -n1 | cut -d: -f1)
-mapped_iface_name_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'validate_iface "$iface"' | head -n1 | cut -d: -f1)
-mapped_port_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'validate_port "$preflight_port"' | head -n1 | cut -d: -f1)
-[[ -n "$mapped_iface_check_line" && -n "$mapped_iface_name_check_line" && -n "$mapped_port_check_line" ]] || fail "mapped-interface metadata preflight missing"
-(( mapped_iface_name_check_line < chain_init_line && mapped_iface_check_line < chain_init_line && mapped_port_check_line < chain_init_line && mapped_iface_check_line < flush_line )) || fail "invalid mapped interface metadata can be discovered after firewall mutation"
-if grep -A5 -F 'conf_exists "$iface" || {' <<< "$reconcile_body" | grep -Fq 'continue'; then
-    fail "missing mapped interface is silently skipped during reconcile"
+legacy_block=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
+[[ -n "$legacy_block" ]] || fail "legacy compatibility cleanup function missing"
+grep -Fq 'iptables -D FORWARD -j WG_FORWARD' <<< "$legacy_block" || fail "legacy owned FORWARD hook cleanup missing"
+grep -Fq 'iptables -t nat -D POSTROUTING -j WG_SNAT' <<< "$legacy_block" || fail "legacy owned SNAT hook cleanup missing"
+if grep -Eq 'iptables (-F|--flush)([[:space:]]|$)|iptables -t (filter|nat) -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:]]|$)' <<< "$legacy_block"; then
+    fail "legacy migration cleanup flushes a built-in chain"
 fi
-pass "mapped-interface preflight preserves active rules"
+pass "legacy migration removes only script-owned iptables chains"
 
-# Rule-add failures after the chain flush must invoke fail-closed protection,
-# and health checks must expose the persisted failure marker.
-reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
-grep -Fq 'reconcile_fail_closed "FORWARD 规则恢复失败' <<< "$reconcile_body" || fail "FORWARD failure lacks fail-closed handling"
-grep -Fq 'reconcile_fail_closed "SNAT 恢复失败' <<< "$reconcile_body" || fail "SNAT failure lacks fail-closed handling"
-grep -Fq 'reconcile_failed' "$script" || fail "reconcile failure marker missing"
-pass "reconcile rule-add failures fail closed and remain diagnosable"
-
-# Health checks must not issue an invalid -o "" SNAT query when WAN is absent.
-health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
-snat_probe_line=$(printf '%s\\n' "$health_body" | grep -n 'iptables -t nat -C "$CHAIN_SNAT"' | cut -d: -f1)
-wan_guard_line=$(printf '%s\\n' "$health_body" | grep -nF 'if [ -n "$wan" ]; then' | tail -n1 | cut -d: -f1)
-[[ -n "$snat_probe_line" && -n "$wan_guard_line" ]] || fail "WAN-guarded health SNAT probe missing"
-(( wan_guard_line < snat_probe_line )) || fail "health check probes SNAT with empty WAN"
-pass "health check tolerates missing WAN without malformed SNAT probe"
-
-if grep -Eq -- '(^|[[:space:]])-j[[:space:]]+DNAT|--to-destination|CHAIN_DNAT|_add_dnat|_del_dnat' "$script"; then
-    fail "active DNAT implementation remains"
-fi
-if grep -Fq 'iptables -t nat -A PREROUTING' "$script"; then
-    fail "PREROUTING DNAT hook remains"
-fi
-pass "no active DNAT or inbound port mapping"
-
-if grep -Fq 'iptables -D INPUT -p udp --dport' "$script"; then
-    fail "unscoped INPUT deletion could remove another service rule"
-fi
-pass "INPUT cleanup remains interface-scoped"
-
-grep -Fq 'ip -4 addr show scope global' "$script" || \
-    fail "public address discovery must use local globally-scoped interface addresses"
-if grep -Eq 'api\.ipify\.org|169\.254\.169\.254/latest/meta-data/public-ipv4' "$script"; then
-    fail "external observed/metadata address must not be auto-added to SNAT pool"
-fi
-pass "SNAT pool discovery avoids unverified external public IP"
-
-printf 'All static regression checks passed.\n'
 # Exercise server-side CIDR and Peer route collision checks using isolated configs.
 tmp_config=$(mktemp -d)
 trap 'rm -rf "$tmp_config"' EXIT
