@@ -401,7 +401,7 @@ _del_snat() {
 }
 
 _add_forward() {
-    local wg="$1" wan="$2" outbound_added=0
+    local wg="$1" wan="$2" outbound_added=0 return_added=0 deny_added=0
     [ -n "$wg" ] && [ -n "$wan" ] || return 1
 
     iptables -C "$CHAIN_FORWARD" -m conntrack --ctstate INVALID -j DROP 2>/dev/null || \
@@ -418,14 +418,26 @@ _add_forward() {
         --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
         if ! iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
             --ctstate ESTABLISHED,RELATED -j ACCEPT; then
-            # Do not leave a one-way interface rule when return-path setup fails.
-            if [ "$outbound_added" -eq 1 ]; then
-                iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
-                    --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
-                    warn "回程规则创建失败，且清理临时出站规则失败: $wg -> $wan"
-            fi
+            [ "$outbound_added" -eq 0 ] || iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
+                --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || warn "回程规则失败且出站规则回滚失败: $wg"
             return 1
         fi
+        return_added=1
+    fi
+
+    # An explicit DROP is required because an unmatched packet returns to the
+    # parent FORWARD chain, whose policy may be ACCEPT.
+    if ! iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+        ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null; then
+        if ! iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+            ! --ctstate ESTABLISHED,RELATED -j DROP; then
+            [ "$return_added" -eq 0 ] || iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+                --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || warn "入站拒绝规则失败且回程放行回滚失败: $wg"
+            [ "$outbound_added" -eq 0 ] || iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -m conntrack \
+                --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || warn "入站拒绝规则失败且出站规则回滚失败: $wg"
+            return 1
+        fi
+        deny_added=1
     fi
 }
 _del_forward() {
@@ -435,6 +447,8 @@ _del_forward() {
         --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
     iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
         --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+    iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
+        ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null || true
 }
 
 # 添加接口的 INPUT 放行规则 (限制 WAN, 并兼容旧格式)
@@ -1207,6 +1221,11 @@ health_check_impl() {
         iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$iface" -m conntrack \
             --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || {
             warn "缺少 Conntrack 回程规则: $wan -> $iface"
+            issues=$((issues + 1))
+        }
+        iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$iface" -m conntrack \
+            ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null || {
+            warn "缺少 WAN 新建/非回程流量拒绝规则: $wan -> $iface"
             issues=$((issues + 1))
         }
 
