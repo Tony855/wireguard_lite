@@ -284,6 +284,15 @@ disable_failure_block=$(sed -n '/systemctl disable "wg-quick@\${iface}" .*|| {/,
 grep -Fq 'start_interface_impl "$iface"' <<< "$disable_failure_block" || fail "interface is not restarted when autostart disable fails"
 grep -Fq '恢复接口配置失败' <<< "$delete_order" || fail "failed nftables reconcile does not restore staged interface config"
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
+create_body=$(sed -n '/^create_interface_impl() {/,/^}/p' "$script")
+config_write_line=$(grep -n 'cat > "$config_tmp"' <<< "$create_body" | cut -d: -f1)
+manifest_line=$(grep -n 'record_managed_interface "$iface"' <<< "$create_body" | cut -d: -f1)
+start_line=$(grep -n 'start_interface_impl "$iface"' <<< "$create_body" | cut -d: -f1)
+reconcile_create_line=$(grep -n 'if ! reconcile_impl 1' <<< "$create_body" | cut -d: -f1)
+[[ -n "$config_write_line" && -n "$manifest_line" && -n "$start_line" && -n "$reconcile_create_line" ]] || fail "interface creation transaction stages missing"
+(( config_write_line < manifest_line && manifest_line < start_line && start_line < reconcile_create_line )) || fail "interface ownership is recorded before atomic config creation or resources start too early"
+grep -Fq '新接口无法安全停止，保留配置、映射和所有权记录' <<< "$create_body" || fail "failed interface creation may delete files while interface remains active"
+grep -Fq 'atomic_write_str "$mf" "{}"' <<< "$create_body" || fail "interface mapping is not atomically initialized"
 grep -Fq 'list_managed_interfaces' <<< "$uninstall_body" || fail "uninstall does not use ownership inventory"
 grep -Fq 'stop_managed_interface' <<< "$uninstall_body" || fail "uninstall does not stop owned interfaces first"
 if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall_body"; then
