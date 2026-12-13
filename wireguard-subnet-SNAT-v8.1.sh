@@ -442,9 +442,9 @@ build_nft_batch() {
 # One-time migration cleanup: remove only the old, script-owned iptables
 # chains and their exact jump hooks. Never flush a built-in chain or ruleset.
 cleanup_legacy_iptables_persistence() {
-    local rules_file="\${1:-/etc/iptables/rules.v4}" tmp
+    local rules_file="${1:-/etc/iptables/rules.v4}" tmp
     [ -f "$rules_file" ] || return 0
-    tmp=$(mktemp "\${rules_file}.XXXXXX") || return 1
+    tmp=$(mktemp "${rules_file}.XXXXXX") || return 1
     if ! awk '
         /^:WG_(SNAT|FORWARD|DNAT)[[:space:]]/ { next }
         /^-A WG_(SNAT|FORWARD|DNAT)([[:space:]]|$)/ { next }
@@ -461,7 +461,10 @@ cleanup_legacy_iptables_persistence() {
         return 0
     fi
     chmod --reference="$rules_file" "$tmp" 2>/dev/null || chmod 600 "$tmp" 2>/dev/null || true
-    mv -f "$tmp" "$rules_file"
+    mv -f "$tmp" "$rules_file" || {
+        rm -f "$tmp"
+        return 1
+    }
 }
 
 remove_legacy_iptables_rules() {
