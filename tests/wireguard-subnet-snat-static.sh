@@ -59,6 +59,27 @@ printf 'All static regression checks passed.\n'
 # Exercise server-side CIDR and Peer route collision checks using isolated configs.
 tmp_config=$(mktemp -d)
 trap 'rm -rf "$tmp_config"' EXIT
+
+# Exercise SNAT pool and persisted mapping integrity with isolated fixture files.
+pool_file="$tmp_config/public_ips.txt"
+reserved_file="$tmp_config/reserved_ip"
+printf '%s\\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\\n' '8.8.8.8' > "$reserved_file"
+validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid SNAT pool rejected"
+printf '%s\\n' '8.8.8.8' '8.8.8.8' > "$pool_file"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate SNAT pool entry accepted"; fi
+printf '%s\\n' '8.8.8.8' '1.1.1.1' > "$pool_file"
+printf '%s\\n' '9.9.9.9' > "$reserved_file"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "reserved IP outside pool accepted"; fi
+printf '%s\\n' '8.8.8.8' > "$reserved_file"
+printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid persisted mapping rejected"
+printf '%s\\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg1.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "duplicate public IP mapping across interfaces accepted"; fi
+rm -f "$tmp_config/route_mappings_wg1.json"
+printf '%s\\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping to unapproved public IP accepted"; fi
+pass "SNAT pool and persisted mapping integrity checks"
 cat > "$tmp_config/wg0.conf" <<'EOF'
 [Interface]
 Address = 10.11.0.1/24
