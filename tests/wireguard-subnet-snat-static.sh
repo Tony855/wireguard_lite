@@ -182,7 +182,9 @@ grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninst
 (
     mock_mode=missing
     mock_rm_called=0
+    mock_calls=()
     systemctl() {
+        mock_calls+=("$*")
         case "$1" in
             stop|disable)
                 [ "$mock_mode" != missing ] || return 1
@@ -199,11 +201,17 @@ grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninst
     ok() { :; }
     err() { :; }
     # A never-installed unit returns errors from stop/disable but is not active/enabled.
-    uninstall_persistence_service || exit 1
+    if ! uninstall_persistence_service; then
+        printf 'missing-unit cleanup failed; calls: %s\\n' "${mock_calls[*]}" >&2
+        exit 1
+    fi
     mock_mode=active
     mock_rm_called=0
-    if uninstall_persistence_service; then exit 1; fi
-    [ "$mock_rm_called" -eq 0 ] || exit 1
+    if uninstall_persistence_service; then
+        printf 'active-unit cleanup unexpectedly succeeded; calls: %s\\n' "${mock_calls[*]}" >&2
+        exit 1
+    fi
+    [ "$mock_rm_called" -eq 0 ] || { printf 'systemd files removed while timer active\\n' >&2; exit 1; }
 ) || fail "systemd uninstall does not safely handle missing/active units"
 pass "systemd uninstall handles absent units and refuses active-unit cleanup"
 grep -Fq 'uninstall_persistence_service ||' <<< "$uninstall_body" || fail "full uninstall ignores systemd cleanup failure"
