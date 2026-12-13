@@ -486,6 +486,25 @@ save_rules() {
     return 0
 }
 
+# A failed rebuild must not leave a partially populated forwarding chain
+# accepting traffic. A single chain-level DROP keeps all routed WG traffic
+# closed until the next successful reconcile replaces the chain contents.
+reconcile_fail_closed() {
+    local reason="$1" failure_file="${2:-${STATE_DIR}/reconcile_failed}"
+    err "$reason"
+    if ! iptables -t filter -C "$CHAIN_FORWARD" -j DROP 2>/dev/null; then
+        iptables -t filter -I "$CHAIN_FORWARD" 1 -j DROP || {
+            err "无法在 $CHAIN_FORWARD 插入 fail-closed DROP；请立即检查防火墙"
+            return 1
+        }
+    fi
+    mkdir -p "$(dirname "$failure_file")" 2>/dev/null || true
+    printf '%s\n' "$reason" > "$failure_file" 2>/dev/null || \
+        warn "无法写入 reconcile 故障标记: $failure_file"
+    save_rules || warn "fail-closed 规则持久化失败"
+    return 1
+}
+
 #-------------------------------------------------------------------------------
 # reconcile — 从 JSON 完全重建 iptables WG_* 链
 #-------------------------------------------------------------------------------
@@ -516,14 +535,17 @@ reconcile_impl() {
     done
 
     ensure_chains || { err "初始化 WireGuard 防火墙链失败"; return 1; }
-    flush_wg_chains || { err "清理 WireGuard 防火墙链失败"; return 1; }
+    flush_wg_chains || {
+        reconcile_fail_closed "清理 WireGuard 防火墙链失败，已尝试阻断 WG 转发"
+        return 1
+    }
 
     for mf in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$mf" ] || continue
         iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
 
         _add_forward "$iface" "$wan" || {
-            err "FORWARD 规则恢复失败: $iface"
+            reconcile_fail_closed "FORWARD 规则恢复失败: $iface，已尝试阻断 WG 转发"
             return 1
         }
 
@@ -531,7 +553,7 @@ reconcile_impl() {
         port=$(iface_listen_port "$iface")
         if [ -n "$port" ]; then
             _add_input_rule "$wan" "$port" || {
-                err "INPUT 规则恢复失败: $iface port=$port"
+                reconcile_fail_closed "INPUT 规则恢复失败: $iface port=$port，已尝试阻断 WG 转发"
                 return 1
             }
         fi
@@ -539,7 +561,7 @@ reconcile_impl() {
         while IFS=$'\t' read -r dip pub; do
             [ -n "$dip" ] && [ -n "$pub" ] || continue
             _add_snat "$dip" "$pub" "$wan" || {
-                err "SNAT 恢复失败: $dip => $pub"
+                reconcile_fail_closed "SNAT 恢复失败: $dip => $pub，已尝试阻断 WG 转发"
                 return 1
             }
             count=$((count + 1))
@@ -549,6 +571,7 @@ reconcile_impl() {
     save_rules || { err "防火墙持久化失败，reconcile 未完成"; return 1; }
     mkdir -p "$STATE_DIR"
     date +%s > "${STATE_DIR}/last_reconcile"
+    rm -f "${STATE_DIR}/reconcile_failed"
 
     [ "$quiet" = "1" ] || ok "reconcile 完成: ${count} 条映射"
     return 0
@@ -1276,6 +1299,11 @@ show_firewall_status() {
 health_check_impl() {
     printf '\n%s===== 健康检查 =====%s\n' "$C_BLU" "$C_RST"
     local issues=0
+
+    if [ -f "${STATE_DIR}/reconcile_failed" ]; then
+        warn "上次 reconcile 规则重建失败，当前 WG 转发处于 fail-closed 状态"
+        issues=$((issues + 1))
+    fi
 
     iptables -t nat -L "$CHAIN_SNAT" >/dev/null 2>&1 || {
         warn "链 $CHAIN_SNAT 缺失"; issues=$((issues + 1))
