@@ -100,8 +100,8 @@ PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
 USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
 LOG_FILE="$tmp_root/delete.log"
 mkdir -p "$CONFIG_DIR"
-printf '%s\\n' '198.51.100.40' > "$USED_IP_FILE"
-printf '%s\\n' '198.51.100.40' > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
+printf '%s\n' '198.51.100.40' > "$USED_IP_FILE"
+printf '%s\n' '198.51.100.40' > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
 cat > "$CONFIG_DIR/$FIXED_IFACE.conf" <<'EOF'
 [Interface]
 Address = 10.222.222.1/24
@@ -111,10 +111,10 @@ systemctl() { return 0; }
 IPTABLES_LOG="$tmp_root/delete-iptables.log"
 : > "$IPTABLES_LOG"
 iptables-save() {
-    printf '%s\\n' "iptables-save was called" >> "$IPTABLES_LOG"
-    printf '%s\\n' '-A POSTROUTING -s 10.222.222.0/24 -o eth1 -j SNAT --to-source 203.0.113.99'
+    printf '%s\n' "iptables-save was called" >> "$IPTABLES_LOG"
+    printf '%s\n' '-A POSTROUTING -s 10.222.222.0/24 -o eth1 -j SNAT --to-source 203.0.113.99'
 }
-iptables() { printf '%s\\n' "$*" >> "$IPTABLES_LOG"; }
+iptables() { printf '%s\n' "$*" >> "$IPTABLES_LOG"; }
 delete_interface <<< 'y' >/dev/null
 [[ ! -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]]
 [[ ! -e "$CONFIG_DIR/${FIXED_IFACE}_public_ip" ]]
