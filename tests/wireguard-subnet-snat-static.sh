@@ -87,8 +87,7 @@ if grep -Eq 'iptables-save|iptables-persistent|netfilter-persistent|IPTABLES_RUL
     fail "legacy iptables persistence remains active"
 fi
 if grep -Fq 'flush ruleset' "$script"; then fail "global nftables ruleset flush is forbidden"; fi
-grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned nftables table uninstall missing"
-grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned SNAT table uninstall missing"
+grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned IPv4 nftables table uninstall missing"
 grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
 pass "nftables-only dependency, scoped cleanup and boot restore"
 
@@ -133,7 +132,20 @@ COMMIT
 COMMIT
 EOF
 cleanup_legacy_iptables_persistence "$legacy_rules_file" || fail "legacy iptables persistence cleanup failed"
-if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) |^-A WG_(SNAT|FORWARD|DNAT) |^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)
+if grep -Eq '^:WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
+    fail "script-owned legacy chain declarations remain in persisted rules"
+fi
+if grep -Eq '^-A WG_(SNAT|FORWARD|DNAT) ' "$legacy_rules_file"; then
+    fail "script-owned legacy chain rules remain in persisted rules"
+fi
+if grep -Eq '^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)$' "$legacy_rules_file"; then
+    fail "script-owned legacy hooks remain in persisted rules"
+fi
+grep -Fq -- '-A INPUT -i eth0 -p udp --dport 51820 -j ACCEPT' "$legacy_rules_file" || fail "unowned INPUT rule was removed"
+grep -Fq -- '-A FORWARD -j OTHER_SERVICE' "$legacy_rules_file" || fail "unrelated FORWARD rule was removed"
+rm -f "$legacy_rules_file"
+pass "legacy persistence cleanup preserves unrelated firewall rules"
+rm -rf "$tmp_config"
 
 # Exercise server-side CIDR and Peer route collision checks using isolated configs.
 tmp_config=$(mktemp -d)
