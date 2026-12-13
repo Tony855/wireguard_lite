@@ -1945,6 +1945,21 @@ uninstall_all_impl() {
     local interfaces=()
     mapfile -t interfaces < <(list_managed_interfaces "$CONFIG_DIR" "$STATE_DIR")
 
+    if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft_table_ownership_valid || {
+            err "nftables 表所有权预检失败，未停止或删除任何接口资源"
+            return 1
+        }
+    fi
+    legacy_iptables_cleanup_preflight || {
+        err "旧版运行态 iptables 规则所有权预检失败，停止卸载"
+        return 1
+    }
+    cleanup_legacy_iptables_persistence "" preflight || {
+        err "旧版 rules.v4 所有权预检失败，停止卸载"
+        return 1
+    }
+
     for iface in "${interfaces[@]}"; do
         [ -n "$iface" ] || continue
         stop_managed_interface "$iface" || {
@@ -1961,20 +1976,7 @@ uninstall_all_impl() {
         }
     done
 
-    if nft list table ip wg_subnet >/dev/null 2>&1; then
-        nft_table_ownership_valid || {
-            err "nftables 表所有权预检失败，未停止或删除任何接口资源"
-            return 1
-        }
-    fi
-    legacy_iptables_cleanup_preflight || {
-        err "旧版运行态 iptables 规则所有权预检失败，停止卸载"
-        return 1
-    }
-    cleanup_legacy_iptables_persistence "" preflight || {
-        err "旧版 rules.v4 所有权预检失败，停止卸载"
-        return 1
-    }
+
 
     uninstall_persistence_service || {
         err "无法安全移除自愈服务，保留接口配置和防火墙规则"
