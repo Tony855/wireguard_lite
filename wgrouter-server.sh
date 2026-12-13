@@ -479,17 +479,41 @@ delete_interface() {
     systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null
 
-    # Read the allocation marker before removing it, then release that exact IP.
+    # Read the allocation marker and the exact PreUp rule before removing config.
     public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
+    local preup_rule=""
+    local -a preup_parts=()
+    if [[ -f "$CONFIG_DIR/$FIXED_IFACE.conf" ]]; then
+        preup_rule=$(sed -n 's/^[[:space:]]*PreUp[[:space:]]*=[[:space:]]*//p' "$CONFIG_DIR/$FIXED_IFACE.conf" | grep -m1 '^iptables -t nat -A POSTROUTING ' || :)
+    fi
+
     if [ -n "$public_ip" ]; then
         sed -i "/^$public_ip$/d" "$USED_IP_FILE" 2>/dev/null
     fi
+
+    # Delete only the exact interface SNAT rule. Do not sweep unrelated rules
+    # sharing the same WireGuard source subnet.
+    if [[ -n "$preup_rule" ]]; then
+        read -r -a preup_parts <<< "$preup_rule"
+        if (( ${#preup_parts[@]} == 13 )) &&
+            [[ "${preup_parts[0]}" == "iptables" &&
+               "${preup_parts[1]}" == "-t" &&
+               "${preup_parts[2]}" == "nat" &&
+               "${preup_parts[3]}" == "-A" &&
+               "${preup_parts[4]}" == "POSTROUTING" &&
+               "${preup_parts[5]}" == "-s" &&
+               "${preup_parts[6]}" == "$SUBNET" &&
+               "${preup_parts[7]}" == "-o" &&
+               -n "${preup_parts[8]}" &&
+               "${preup_parts[9]}" == "-j" &&
+               "${preup_parts[10]}" == "SNAT" &&
+               "${preup_parts[11]}" == "--to-source" &&
+               "${preup_parts[12]}" == "$public_ip" ]]; then
+            iptables -t nat -D POSTROUTING "${preup_parts[@]:5}"
+        fi
+    fi
+
     rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
-    
-    # 清理iptables规则
-    iptables-save -t nat | grep "SNAT --to-source" | grep " -s $SUBNET " | while read -r line; do
-        iptables -t nat -D POSTROUTING ${line#*-A POSTROUTING }
-    done
     
     echo "接口 $FIXED_IFACE 已删除"
     log "接口删除成功"
