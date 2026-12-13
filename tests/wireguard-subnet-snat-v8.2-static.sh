@@ -248,6 +248,11 @@ nft() {
         *) return 1 ;;
     esac
 }
+# Keep nft output out of grep -q pipelines: with pipefail, an early grep exit
+# can turn a valid base-chain match into a false negative via SIGPIPE.
+if awk '/nft list chain/ && index($0, "| grep -Fq") { found = 1 } END { exit !found }' "$script"; then
+    fail "nft base-chain validation still uses a grep -q pipeline"
+fi
 nft_table_ownership_valid || fail "script-owned nftables table rejected"
 mock_nft_foreign_chain=1
 if nft_table_ownership_valid; then fail "foreign nftables chain was treated as script-owned"; fi
