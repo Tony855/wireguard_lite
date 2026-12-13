@@ -496,13 +496,14 @@ reconcile_impl() {
     command -v jq       >/dev/null 2>&1 || { err "jq 未安装";       return 1; }
     validate_public_ip_state || { err "公网 IP 池或映射状态校验失败，保留当前防火墙规则"; return 1; }
 
-    ensure_chains || { err "初始化 WireGuard 防火墙链失败"; return 1; }
     local wan
     wan=$(get_wan_iface)
     if [ -z "$wan" ]; then
-        err "未找到默认 WAN 接口，保留现有 SNAT/FORWARD 规则，不执行破坏性重建"
+        err "未找到默认 WAN 接口，保留现有 SNAT/FORWARD 规则，不执行防火墙变更"
         return 1
     fi
+
+    ensure_chains || { err "初始化 WireGuard 防火墙链失败"; return 1; }
     flush_wg_chains || { err "清理 WireGuard 防火墙链失败"; return 1; }
 
     local mf iface count=0
