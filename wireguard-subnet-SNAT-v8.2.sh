@@ -542,17 +542,29 @@ nft_table_ownership_valid() {
         if nft list chain ip wg_subnet "$chain" >/dev/null 2>&1; then
             case "$chain" in
                 forward)
-                    nft list chain ip wg_subnet "$chain" 2>/dev/null | grep -Fq 'type filter hook forward' || {
+                    chain_dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || {
+                        err "无法读取 ip wg_subnet $chain 链"
+                        return 1
+                    }
+                    grep -F 'type filter hook forward' <<< "$chain_dump" >/dev/null || {
                         err "ip wg_subnet forward 链类型异常，拒绝覆盖"
                         return 1
                     } ;;
                 input)
-                    nft list chain ip wg_subnet "$chain" 2>/dev/null | grep -Fq 'type filter hook input' || {
+                    chain_dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || {
+                        err "无法读取 ip wg_subnet $chain 链"
+                        return 1
+                    }
+                    grep -F 'type filter hook input' <<< "$chain_dump" >/dev/null || {
                         err "ip wg_subnet input 链类型异常，拒绝覆盖"
                         return 1
                     } ;;
                 postrouting)
-                    nft list chain ip wg_subnet "$chain" 2>/dev/null | grep -Fq 'type nat hook postrouting' || {
+                    chain_dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || {
+                        err "无法读取 ip wg_subnet $chain 链"
+                        return 1
+                    }
+                    grep -F 'type nat hook postrouting' <<< "$chain_dump" >/dev/null || {
                         err "ip wg_subnet postrouting 链类型异常，拒绝覆盖"
                         return 1
                     } ;;
@@ -1689,17 +1701,20 @@ health_check_impl() {
     nft list chain ip wg_subnet postrouting >/dev/null 2>&1 || {
         warn "nftables SNAT chain 缺失"; issues=$((issues + 1))
     }
-    if nft list chain ip wg_subnet forward 2>/dev/null | grep -Fq 'type filter hook forward'; then
+    forward_chain_dump=$(nft list chain ip wg_subnet forward 2>/dev/null) || forward_chain_dump=
+    if grep -F 'type filter hook forward' <<< "$forward_chain_dump" >/dev/null; then
         :
     else
         warn "nftables forward 不是预期的 filter base chain"; issues=$((issues + 1))
     fi
-    if nft list chain ip wg_subnet input 2>/dev/null | grep -Fq 'type filter hook input'; then
+    input_chain_dump=$(nft list chain ip wg_subnet input 2>/dev/null) || input_chain_dump=
+    if grep -F 'type filter hook input' <<< "$input_chain_dump" >/dev/null; then
         :
     else
         warn "nftables input 不是预期的 filter base chain"; issues=$((issues + 1))
     fi
-    if nft list chain ip wg_subnet postrouting 2>/dev/null | grep -Fq 'type nat hook postrouting'; then
+    postrouting_chain_dump=$(nft list chain ip wg_subnet postrouting 2>/dev/null) || postrouting_chain_dump=
+    if grep -F 'type nat hook postrouting' <<< "$postrouting_chain_dump" >/dev/null; then
         :
     else
         warn "nftables postrouting 不是预期的 NAT base chain"; issues=$((issues + 1))
