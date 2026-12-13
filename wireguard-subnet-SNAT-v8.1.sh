@@ -996,6 +996,7 @@ create_interface_impl() {
     read -rp "接口名 (如 wg1): " iface || return 1
     validate_iface "$iface" || return 1
     conf_exists "$iface" && { err "接口 $iface 已存在"; return 1; }
+    is_managed_interface "$iface" && { err "接口 $iface 已有本脚本所有权记录或遗留映射，拒绝覆盖"; return 1; }
     local wan
     wan=$(get_wan_iface)
     [ -n "$wan" ] || { err "未找到默认 WAN 接口，拒绝创建无法安全放行的接口"; return 1; }
@@ -1006,13 +1007,14 @@ create_interface_impl() {
     server_ip="${server_ip}/24"
     assert_cidr_unclaimed "$server_ip" || return 1
 
-    local port priv pub
+    local port priv pub config_file config_tmp mf client_dir mapping_created=0
     port=$(_alloc_listen_port) || { err "无法分配监听端口"; return 1; }
-    priv=$(wg genkey)
-    pub=$(printf '%s' "$priv" | wg pubkey)
+    priv=$(wg genkey) || { err "无法生成 WireGuard 私钥"; return 1; }
+    pub=$(printf '%s' "$priv" | wg pubkey) || { err "无法生成 WireGuard 公钥"; return 1; }
 
-    record_managed_interface "$iface" || { err "无法记录接口所有权"; return 1; }
-    cat > "${CONFIG_DIR}/${iface}.conf" <<EOF
+    config_file="${CONFIG_DIR}/${iface}.conf"
+    config_tmp=$(mktemp "${CONFIG_DIR}/.${iface}.conf.XXXXXX") || return 1
+    if ! cat > "$config_tmp" <<EOF
 # Managed-By: wg-subnet
 [Interface]
 Address = ${server_ip}
@@ -1021,28 +1023,64 @@ ListenPort = ${port}
 SaveConfig = false
 MTU = 1420
 EOF
-    chmod 600 "${CONFIG_DIR}/${iface}.conf"
-
-    if ! start_interface_impl "$iface"; then
-        rm -f "${CONFIG_DIR}/${iface}.conf"
-        forget_managed_interface "$iface" || true
-        err "接口启动失败"; return 1
+    then
+        rm -f "$config_tmp"
+        err "写入接口配置失败"
+        return 1
     fi
+    chmod 600 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
+    mv -f "$config_tmp" "$config_file" || { rm -f "$config_tmp"; return 1; }
 
-    mkdir -p "${CLIENT_DIR}/${iface}"
-    local mf; mf=$(mapping_file "$iface")
-    [ -f "$mf" ] || atomic_write_str "$mf" "{}"
-
-    reconcile_impl 1 || {
-        err "防火墙规则重建失败，回收新建接口"
-        systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
-        ip link delete "$iface" >/dev/null 2>&1 || true
-        rm -f "${CONFIG_DIR}/$iface.conf" "$mf"
-        rm -rf "${CLIENT_DIR}/$iface"
-        forget_managed_interface "$iface" || true
-        reconcile_impl 1 || warn "接口回收后 nftables 规则重建仍失败"
+    # The config marker is a recovery source if the process stops before the
+    # manifest update; record ownership only after the complete config exists.
+    record_managed_interface "$iface" || {
+        rm -f "$config_file"
+        err "无法记录接口所有权"
         return 1
     }
+
+    client_dir="${CLIENT_DIR}/${iface}"
+    mf=$(mapping_file "$iface")
+    if ! mkdir -p "$client_dir"; then
+        rm -f "$config_file"
+        forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+        err "创建客户端目录失败"
+        return 1
+    fi
+    if [ ! -f "$mf" ]; then
+        atomic_write_str "$mf" "{}" || {
+            rm -rf "$client_dir"
+            rm -f "$config_file"
+            forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+            err "创建接口映射文件失败"
+            return 1
+        }
+        mapping_created=1
+    fi
+
+    if ! start_interface_impl "$iface"; then
+        rm -f "$config_file"
+        [ "$mapping_created" -eq 1 ] && rm -f "$mf"
+        rm -rf "$client_dir"
+        forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+        err "接口启动失败"
+        return 1
+    fi
+
+    if ! reconcile_impl 1; then
+        err "防火墙规则重建失败，尝试停止新建接口"
+        systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
+        if systemctl is-active --quiet "wg-quick@$iface" 2>/dev/null || iface_link_exists "$iface"; then
+            err "新接口无法安全停止，保留配置、映射和所有权记录，禁止删除活动接口文件"
+            return 1
+        fi
+        rm -f "$config_file" || warn "接口配置清理失败: $config_file"
+        [ "$mapping_created" -eq 1 ] && rm -f "$mf" || true
+        rm -rf "$client_dir" || warn "客户端目录清理失败: $client_dir"
+        forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
+        reconcile_impl 1 || warn "接口回收后 nftables 规则重建仍失败"
+        return 1
+    fi
     ok "接口 $iface 创建成功"
     info "  公钥: ${pub:0:24}..."
     info "  端口: $port"
