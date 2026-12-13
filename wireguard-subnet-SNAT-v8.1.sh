@@ -1496,58 +1496,156 @@ uninstall_persistence_service() {
 # 完全卸载
 #-------------------------------------------------------------------------------
 uninstall_all_impl() {
-    read -rp "确认完全卸载？将删除所有本脚本创建的接口和规则 (y/N) " c || return 1
-    [[ "$c" =~ ^[Yy]$ ]] || return 0
+    read -r -p "确认完全卸载？将删除 /etc/wireguard 全部内容、脚本自愈服务和本脚本专属防火墙链。输入大写 YES 确认: " confirm || return 1
+    [[ "$confirm" == "YES" ]] || {
+        info "已取消卸载"
+        return 0
+    }
 
-    info "开始卸载..."
+    command -v jq >/dev/null 2>&1 || { err "缺少 jq，无法安全预检映射文件"; return 1; }
+    command -v iptables >/dev/null 2>&1 || { err "缺少 iptables，无法安全清理专属防火墙链"; return 1; }
 
-    local wan f iface
-    wan=$(get_wan_iface)
+    local conf f iface dip pub port wan
+    local -a interfaces=()
+    local -a package_candidates=(wireguard-tools wireguard wireguard-dkms wireguard-go iptables-persistent netfilter-persistent)
+    local -a installed_packages=()
 
+    # Discover all configured, mapped and active WireGuard interfaces.
+    for conf in "$CONFIG_DIR"/*.conf; do
+        [ -f "$conf" ] || continue
+        iface=$(basename "$conf" .conf)
+        [[ "$iface" =~ ^[a-zA-Z0-9]{1,15}$ ]] || { err "接口配置文件名异常: $conf"; return 1; }
+        interfaces+=("$iface")
+    done
     for f in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$f" ] || continue
         iface=$(basename "$f" | sed 's/^route_mappings_//; s/\.json$//')
+        [[ "$iface" =~ ^[a-zA-Z0-9]{1,15}$ ]] || { err "映射文件接口名异常: $f"; return 1; }
+        [[ " ${interfaces[*]} " == *" $iface "* ]] || interfaces+=("$iface")
+    done
+    if command -v wg >/dev/null 2>&1; then
+        while read -r iface; do
+            [ -n "$iface" ] || continue
+            [[ "$iface" =~ ^[a-zA-Z0-9]{1,15}$ ]] || { err "活动接口名异常: $iface"; return 1; }
+            [[ " ${interfaces[*]} " == *" $iface "* ]] || interfaces+=("$iface")
+        done < <(wg show interfaces 2>/dev/null | tr ' ' '\n')
+    fi
 
-        info "处理接口 $iface..."
-        while IFS=$'\t' read -r dip pub; do
-            [ -n "$dip" ] || continue
-                _del_snat "$dip" "$pub" "$wan"
-        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
+    # Validate every JSON mapping before stopping interfaces or touching firewall rules.
+    for f in "$CONFIG_DIR"/route_mappings_*.json; do
+        [ -f "$f" ] || continue
+        jq -e 'type == "object" and all(to_entries[]; (.key | type == "string") and (.value | type == "string"))' "$f" >/dev/null || {
+            err "映射文件格式无效，停止卸载: $f"
+            return 1
+        }
+        while read -r dip pub; do
+            validate_ip "$dip" && validate_ip "$pub" || {
+                err "映射包含无效 IPv4，停止卸载: $dip => $pub"
+                return 1
+            }
+        done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$f")
+    done
 
-        _del_forward "$iface" "$wan"
-
-        local port
-        port=$(iface_listen_port "$iface")
-        [ -n "$port" ] && _del_input_rule "$wan" "$port"
-
-        systemctl stop    "wg-quick@${iface}" 2>/dev/null || true
-        systemctl disable "wg-quick@${iface}" 2>/dev/null || true
-        if iface_link_exists "$iface"; then
-            ip link delete "$iface" 2>/dev/null || true
+    wan=$(get_wan_iface)
+    # Stop all interfaces first. Do not delete config if an active interface
+    # cannot be stopped through systemd or the explicit fallback.
+    for iface in "${interfaces[@]}"; do
+        if ! systemctl disable --now "wg-quick@$iface" >/dev/null 2>&1; then
+            if iface_link_exists "$iface"; then
+                if command -v wg-quick >/dev/null 2>&1; then
+                    wg-quick down "$iface" >/dev/null 2>&1 || ip link delete "$iface" >/dev/null 2>&1 || {
+                        err "无法停止接口 $iface，停止卸载"
+                        return 1
+                    }
+                else
+                    ip link delete "$iface" >/dev/null 2>&1 || {
+                        err "无法停止接口 $iface，停止卸载"
+                        return 1
+                    }
+                fi
+            fi
         fi
+    done
 
-        rm -f "${CONFIG_DIR}/${iface}.conf"
-        rm -rf "${CLIENT_DIR}/${iface}"
-        rm -f "$f"
+    # Remove this script's exact INPUT port rules for configured interfaces.
+    if [ -n "$wan" ]; then
+        for iface in "${interfaces[@]}"; do
+            port=$(iface_listen_port "$iface")
+            if [ -n "$port" ]; then
+                _del_input_rule "$wan" "$port" || {
+                    err "清理接口 $iface 的 INPUT 端口规则失败"
+                    return 1
+                }
+            fi
         done
+    else
+        warn "未检测到默认 WAN，跳过按当前 WAN 匹配的 INPUT 规则清理"
+    fi
 
-    uninstall_persistence_service
+    # Remove only dedicated chain jumps/chains. Never flush global FORWARD/NAT.
+    if iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT" 2>/dev/null; then
+        iptables -t nat -D POSTROUTING -j "$CHAIN_SNAT" || { err "移除 SNAT 链跳转失败"; return 1; }
+    fi
+    if iptables -C FORWARD -j "$CHAIN_FORWARD" 2>/dev/null; then
+        iptables -D FORWARD -j "$CHAIN_FORWARD" || { err "移除 FORWARD 链跳转失败"; return 1; }
+    fi
+    _remove_legacy_dnat || { err "移除旧版 WG_DNAT 链失败"; return 1; }
 
-    iptables -t nat -D POSTROUTING -j "$CHAIN_SNAT"    2>/dev/null || true
-    _remove_legacy_dnat || warn "清理旧 WG_DNAT 链失败"
-    iptables         -D FORWARD    -j "$CHAIN_FORWARD" 2>/dev/null || true
+    if iptables -t nat -L "$CHAIN_SNAT" >/dev/null 2>&1; then
+        iptables -t nat -F "$CHAIN_SNAT" || { err "清空专属 SNAT 链失败"; return 1; }
+        iptables -t nat -X "$CHAIN_SNAT" || { err "删除专属 SNAT 链失败"; return 1; }
+    fi
+    if iptables -L "$CHAIN_FORWARD" >/dev/null 2>&1; then
+        iptables -F "$CHAIN_FORWARD" || { err "清空专属 FORWARD 链失败"; return 1; }
+        iptables -X "$CHAIN_FORWARD" || { err "删除专属 FORWARD 链失败"; return 1; }
+    fi
 
-    iptables -t nat -F "$CHAIN_SNAT"    2>/dev/null || true
-    iptables -t nat -X "$CHAIN_SNAT"    2>/dev/null || true
-    iptables         -F "$CHAIN_FORWARD" 2>/dev/null || true
-    iptables         -X "$CHAIN_FORWARD" 2>/dev/null || true
+    uninstall_persistence_service || { err "移除自愈服务失败"; return 1; }
+    systemctl disable --now netfilter-persistent >/dev/null 2>&1 || true
+    rm -f "$IPTABLES_RULES" /etc/iptables/rules.v6 /etc/iptables/ip6tables.rules
+    rmdir /etc/iptables 2>/dev/null || true
 
-    rm -f "$PUBLIC_IP_FILE"
+    # Remove only sysctl settings recorded as newly added by this installer.
+    if [ -f "$SYSCTL_OWNED_FILE" ] && [ -f /etc/sysctl.conf ]; then
+        local sysctl_tmp
+        sysctl_tmp=$(mktemp) || return 1
+        awk 'NR==FNR { owned[$0]=1; next } !($0 in owned)' "$SYSCTL_OWNED_FILE" /etc/sysctl.conf > "$sysctl_tmp" || {
+            rm -f "$sysctl_tmp"
+            return 1
+        }
+        cat "$sysctl_tmp" > /etc/sysctl.conf || { rm -f "$sysctl_tmp"; return 1; }
+        rm -f "$sysctl_tmp"
+        sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
+    fi
+    if [ -f "$IRQBALANCE_CREATED_FILE" ]; then
+        systemctl disable --now irqbalance >/dev/null 2>&1 || true
+        rm -f /etc/default/irqbalance
+    fi
+    if [ -f "$BACKPORTS_CREATED_FILE" ]; then
+        rm -f /etc/apt/sources.list.d/backports.list
+    fi
+
+    rm -rf "$CONFIG_DIR" || { err "删除 WireGuard 配置目录失败"; return 1; }
     rm -rf "$STATE_DIR"
-    rmdir "$CLIENT_DIR" 2>/dev/null || true
+    rm -f "$SELF_INSTALL_PATH" "$LOG_FILE" "$LOCK_FILE"
+    systemctl daemon-reload || { err "systemd daemon-reload 失败"; return 1; }
 
-    save_rules
-    ok "卸载完成"
+    if command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        for pkg in "${package_candidates[@]}"; do
+            if dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null | grep -qx installed; then
+                installed_packages+=("$pkg")
+            fi
+        done
+        if (( ${#installed_packages[@]} > 0 )); then
+            apt-get purge -y "${installed_packages[@]}" || {
+                err "WireGuard/防火墙持久化软件包清理失败"
+                return 1
+            }
+        fi
+    fi
+
+    ok "WireGuard Subnet 完全卸载完成。仅删除专属 WG_* 链和明确确认的持久化文件；未清空全局防火墙链，未卸载 iptables 核心包或执行 autoremove。"
 }
 
 #-------------------------------------------------------------------------------
