@@ -294,7 +294,7 @@ add_client() {
 
 [Peer]
 # $client_name
-$( [[ -n "$lan_cidr" ]] && printf '# WGROUTER-LAN-CIDR=%s\\n' "$lan_cidr" )
+$( [[ -n "$lan_cidr" ]] && printf '# WGROUTER-LAN-CIDR=%s\n' "$lan_cidr" )
 PublicKey = $client_public
 PresharedKey = $client_preshared
 AllowedIPs = $client_ip/32$( [[ -n "$lan_cidr" ]] && printf ', %s' "$lan_cidr" )
@@ -344,12 +344,65 @@ EOF
         fi
     fi
 
+    if [[ -n "$lan_cidr" ]]; then
+        local routeros_export
+        routeros_export=$(export_routeros_config "$client_name") || {
+            echo "警告: RouterOS .rsc 配置生成失败，请检查客户端密钥及 LAN 网段登记"
+            log "RouterOS 配置导出失败: $client_name"
+        }
+        [[ -n "$routeros_export" ]] && echo "RouterOS 导入文件: $routeros_export"
+    fi
+
     echo "客户端 $client_name 添加成功！"
     echo "出口公网IP: $public_ip"
     [[ -n "$lan_cidr" ]] && echo "RouterOS 后方 LAN 网段: $lan_cidr（已加入服务端 Peer AllowedIPs）"
     echo "配置文件: $client_file"
     echo "二维码: ${client_file}.png"
     log "客户端添加成功: $client_name"
+}
+
+
+# 为 RouterOS 客户端生成可直接导入的 .rsc 配置。
+# 私钥文件权限为 600；仅在登记了后方 LAN 网段时生成。
+export_routeros_config() {
+    local client_name="$1" client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" lan_cidr client_ip client_private psk server_private server_public endpoint listen_port iface_name export_file
+    [[ -f "$client_file" && -f "$conf" ]] || return 1
+    lan_cidr=$(awk -v name="$client_name" '
+        /^\[Peer\][[:space:]]*$/ { in_peer=1; matched=0; next }
+        in_peer && $0 == "# " name { matched=1; next }
+        in_peer && matched && /^# WGROUTER-LAN-CIDR=/ { sub(/^# WGROUTER-LAN-CIDR=/, ""); print; exit }
+    ' "$conf")
+    [[ -n "$lan_cidr" ]] || return 2
+    client_ip=$(awk -F= '/^[[:space:]]*Address[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); split($2,a,"/"); print a[1]; exit }' "$client_file")
+    client_private=$(awk -F= '/^[[:space:]]*PrivateKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$client_file")
+    psk=$(awk -F= '/^[[:space:]]*PresharedKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$client_file")
+    server_private=$(awk -F= '/^[[:space:]]*PrivateKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$conf")
+    endpoint=$(cat "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" 2>/dev/null | tr -d '\r')
+    listen_port=$(awk -F= '/^[[:space:]]*ListenPort[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$conf")
+    valid_ipv4 "$client_ip" && valid_ipv4 "$endpoint" && valid_port "$listen_port" || return 1
+    [[ -n "$client_private" && -n "$psk" && -n "$server_private" ]] || return 1
+    server_public=$(printf '%s\n' "$server_private" | wg pubkey) || return 1
+    iface_name="wg-\${client_ip##*.}"
+    export_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.rsc"
+    cat > "$export_file" <<EOF
+# WireGuard RouterOS import for $client_name
+# LAN: $lan_cidr
+/interface/wireguard
+add name="$iface_name" listen-port=51821 mtu=1420 private-key="$client_private"
+
+/ip/address
+add address="$client_ip/24" interface="$iface_name"
+
+/interface/wireguard/peers
+add interface="$iface_name" public-key="$server_public" preshared-key="$psk" endpoint-address="$endpoint" endpoint-port=$listen_port allowed-address=10.222.222.1/32 persistent-keepalive=25s
+
+/ip/firewall/filter
+add chain=forward action=accept in-interface="$iface_name" dst-address="$lan_cidr" comment="WGROUTER $client_name WG to LAN" place-before=0
+add chain=forward action=accept out-interface="$iface_name" src-address="$lan_cidr" connection-state=established,related comment="WGROUTER $client_name LAN return" place-before=0
+EOF
+    chmod 600 "$export_file"
+    printf '%s\n' "$export_file"
 }
 
 # 删除客户端
