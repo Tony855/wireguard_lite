@@ -2110,10 +2110,10 @@ main_menu() {
 14) 重新安装/更新自愈服务
 15) 移除自愈服务
 16) 完全卸载
-17) 退出
+0) 退出
 EOF
         local c
-        read -rp "选择 [1-17]: " c || { info "再见"; exit 0; }
+        read -rp "选择 [0-16]: " c || { info "再见"; exit 0; }
         case "$c" in
             1)  install_dependencies ;;
             2)  check_dependencies && \
@@ -2139,7 +2139,7 @@ EOF
             15) uninstall_persistence_service ;;
             16) check_dependencies && \
                 with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_all_impl ;;
-            17) info "再见"; exit 0 ;;
+            0)  info "再见"; exit 0 ;;
             *)  err "无效选择" ;;
         esac
     done
