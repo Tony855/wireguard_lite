@@ -737,7 +737,7 @@ list_dnat_rules() {
     (( found )) || echo "当前没有 DNAT 规则"
 }
 delete_dnat_rule() {
-    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" id tmp line marker rid proto ext_if ext_port target_ip target_port snat_ip found=0
+    local conf="$CONFIG_DIR/$FIXED_IFACE.conf" id tmp line marker rid proto ext_if ext_port target_ip target_port snat_ip found=0 delete_failed=0
     [[ -f "$conf" ]] || { echo "错误: 接口配置不存在"; return 1; }
     list_dnat_rules
     read -r -p "输入要删除的 DNAT 规则编号: " id
@@ -747,9 +747,14 @@ delete_dnat_rule() {
         IFS='|' read -r marker rid proto ext_if ext_port target_ip target_port snat_ip <<< "$line"
         [[ "$rid" == "$id" ]] || continue
         found=1
-        dnat_apply_rule -D "$proto" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" "$snat_ip" 2>/dev/null || :
+        dnat_apply_rule -D "$proto" "$ext_if" "$ext_port" "$target_ip" "$target_port" "$id" "$snat_ip" 2>/dev/null || delete_failed=1
     done < "$conf"
     (( found )) || { echo "错误: 未找到该规则"; return 1; }
+    if (( delete_failed )); then
+        echo "警告: 部分 DNAT/FORWARD 规则删除失败，配置块已保留，请检查 iptables 后重试"
+        log "DNAT 规则删除失败，保留配置: $id"
+        return 1
+    fi
     backup_config
     tmp=$(mktemp) || return 1
     awk -F'|' -v wanted="$id" '
