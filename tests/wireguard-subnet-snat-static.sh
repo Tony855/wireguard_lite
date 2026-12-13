@@ -82,7 +82,7 @@ rm -f "$mock_batch"
 pass "nftables transaction precheck and failure propagation"
 
 grep -Fq 'local deps=(wg wg-quick nft' "$script" || fail "nftables is not a required runtime dependency"
-grep -Fq 'nftables qrencode curl jq' "$script" || fail "nftables package is not installed"
+grep -Fq 'nftables wireguard-tools qrencode curl jq' "$script" || fail "nftables package set is incomplete"
 if grep -Eq 'iptables-save|iptables-persistent|netfilter-persistent|IPTABLES_RULES' "$script"; then
     fail "legacy iptables persistence remains active"
 fi
