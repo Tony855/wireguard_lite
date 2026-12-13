@@ -225,7 +225,7 @@ EOF
         log "接口创建成功"
     else
         rollback_ip_allocation "$public_ip"
-        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf"
+        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
         echo "错误: 服务启动失败"
         log "接口启动失败"
         return 1
