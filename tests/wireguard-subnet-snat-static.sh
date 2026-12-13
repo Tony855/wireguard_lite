@@ -180,31 +180,27 @@ grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninst
 # Mock systemd to prove a never-installed unit is harmless and an active unit
 # that refuses to stop prevents deletion of the service files.
 (
-    mock_fail_stop=0
-    mock_active=0
+    mock_mode=missing
     mock_rm_called=0
     systemctl() {
-        case "$1 $2 $3" in
-            "stop wg-subnet-reconcile.timer")
-                [ "$mock_fail_stop" -eq 0 ] || return 1
+        case "$1" in
+            stop|disable)
+                [ "$mock_mode" != missing ] || return 1
+                if [ "$mock_mode" = active ] && [ "$1" = stop ] && [ "$2" = wg-subnet-reconcile.timer ]; then return 1; fi
                 return 0 ;;
-            "stop wg-subnet-reconcile.service") return 0 ;;
-            "disable wg-subnet-reconcile.timer"|"disable wg-subnet-reconcile.service") return 0 ;;
-            "is-active --quiet wg-subnet-reconcile.timer")
-                [ "$mock_active" -eq 1 ] ;;
-            "is-active --quiet wg-subnet-reconcile.service") return 1 ;;
-            "is-enabled --quiet wg-subnet-reconcile.timer"|"is-enabled --quiet wg-subnet-reconcile.service") return 1 ;;
-            "daemon-reload  ") return 0 ;;
+            is-active)
+                [ "$mock_mode" = active ] && [ "$3" = wg-subnet-reconcile.timer ] ;;
+            is-enabled) return 1 ;;
+            daemon-reload) return 0 ;;
             *) return 0 ;;
         esac
     }
     rm() { mock_rm_called=1; return 0; }
     ok() { :; }
     err() { :; }
-    # Missing/inactive units can be cleaned without treating "not found" as fatal.
+    # A never-installed unit returns errors from stop/disable but is not active/enabled.
     uninstall_persistence_service || exit 1
-    mock_fail_stop=1
-    mock_active=1
+    mock_mode=active
     mock_rm_called=0
     if uninstall_persistence_service; then exit 1; fi
     [ "$mock_rm_called" -eq 0 ] || exit 1
