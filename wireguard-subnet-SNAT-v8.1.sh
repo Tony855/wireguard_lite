@@ -389,7 +389,6 @@ ensure_nftables() {
     nft list table ip wg_subnet >/dev/null 2>&1 || nft add table ip wg_subnet || return 1
     nft list chain ip wg_subnet forward >/dev/null 2>&1 || nft add chain ip wg_subnet forward '{ type filter hook forward priority filter; policy accept; }' || return 1
     nft list chain ip wg_subnet input >/dev/null 2>&1 || nft add chain ip wg_subnet input '{ type filter hook input priority filter; policy accept; }' || return 1
-    nft list table ip wg_subnet >/dev/null 2>&1 || nft add table ip wg_subnet || return 1
     nft list chain ip wg_subnet postrouting >/dev/null 2>&1 || nft add chain ip wg_subnet postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
 
     nft list chain ip wg_subnet forward 2>/dev/null | grep -Fq 'hook forward' || {
