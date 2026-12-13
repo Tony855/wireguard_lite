@@ -276,7 +276,7 @@ stop_line=$(grep -n 'stop_managed_interface' <<< "$delete_order" | cut -d: -f1)
 disable_line=$(grep -n 'systemctl disable "wg-quick@\${iface}"' <<< "$delete_order" | cut -d: -f1)
 stage_config_line=$(grep -n 'mv "${CONFIG_DIR}/${iface}.conf" "$staged_config"' <<< "$delete_order" | cut -d: -f1)
 reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut -d: -f1)
-remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | cut -d: -f1)
+remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | tail -n1 | cut -d: -f1)
 [[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
 (( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile or autostart disable"
 grep -Fq '无法禁用接口自启动，保留接口配置' <<< "$delete_order" || fail "autostart disable failure is not fail-closed"
