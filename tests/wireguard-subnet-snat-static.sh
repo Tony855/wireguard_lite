@@ -254,6 +254,8 @@ if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fa
 printf '%s\n' '8.8.8.8' > "$reserved_file"
 printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file" || fail "valid persisted mapping rejected"
+printf '%s\n' '{"192.168.88.2":"8.8.8.8"}' > "$tmp_config/route_mappings_wg0.json"
+if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "server-reserved public IP was assigned to a downstream device"; fi
 printf '%s\n' '{"192.168.88.0":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "network address accepted as downstream host"; fi
 printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
@@ -285,9 +287,9 @@ ListenPort = 51831
 [Peer]
 AllowedIPs = 192.168.99.0/24, 10.22.0.2/32
 EOF
-printf '%s\n' 8.8.8.8 1.1.1.1 9.9.9.9 > "$integration_pool"
+printf '%s\n' 8.8.8.8 1.1.1.1 9.9.9.9 4.4.4.4 > "$integration_pool"
 printf '%s\n' 8.8.8.8 > "$integration_reserved"
-printf '%s\n' '{"192.168.88.2":"8.8.8.8","192.168.88.3":"9.9.9.9"}' > "$integration_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"4.4.4.4","192.168.88.3":"9.9.9.9"}' > "$integration_config/route_mappings_wg0.json"
 printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$integration_config/route_mappings_wg1.json"
 validate_public_ip_state "$integration_config" "$integration_pool" "$integration_reserved" || fail "integrated multi-interface public IP validation failed"
 integration_batch=$(mktemp)
