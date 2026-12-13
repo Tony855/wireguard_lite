@@ -8,6 +8,10 @@ pass() { printf 'PASS: %s\n' "$*"; }
 [[ -s "$script" ]] || fail "server script missing"
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
+source "$script"
+# Ensure helper functions are loaded before exercising their failure paths.
+type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
+type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
 
 # Atomic replacement failures must preserve the original file and clean temp files.
 atomic_fixture=$(mktemp -d)
@@ -28,7 +32,6 @@ unset -f mv
 rm -rf "$atomic_fixture"
 pass "atomic JSON and text write failures preserve original files and clean temporary files"
 
-source "$script"
 # Ownership checks must prevent delete operations from touching unrelated
 # WireGuard configurations while retaining manifest and legacy-map discovery.
 ownership_config=$(mktemp -d)
