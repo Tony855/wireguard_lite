@@ -97,7 +97,7 @@ grep -Fq 'iifname "eth0" oifname "wg0" ct state established,related accept' "$nf
 grep -Fq 'iifname "eth0" oifname "wg0" drop' "$nft_batch" || fail "wg0 unsolicited WAN ingress drop missing"
 grep -Fq 'iifname "eth0" udp dport 51820 accept' "$nft_batch" || fail "wg0 scoped UDP input rule missing"
 grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$nft_batch" || fail "wg0 downstream SNAT mapping missing"
-grep -Fq 'ip saddr 192.168.99.2 oifname "eth0" snat to 1.1.1.1' "$nft_batch" || fail "wg1 independent SNAT mapping missing"
+grep -Fq 'iifname "wg1" ip saddr 192.168.99.2 oifname "eth0" snat to 1.1.1.1' "$nft_batch" || fail "wg1 independent SNAT mapping missing"
 if grep -Eq 'dnat|prerouting|flush ruleset' "$nft_batch"; then fail "DNAT or global ruleset flush found in nftables batch"; fi
 nft_batch_wan2=$(mktemp)
 build_nft_batch "$nft_batch_wan2" eth1 "$tmp_config" || fail "WAN-switch nftables batch generation failed"
@@ -530,13 +530,13 @@ atomic_jq "$mapping_file_path" --arg k "192.168.89.2" --arg v "6.6.6.6" '.[$k] =
 validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "two-Peer mapping state rejected"
 build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "two-Peer mapping ruleset failed"
 [[ "$(grep -c 'snat to' "$mapping_batch")" -eq 2 ]] || fail "adding mapping did not create exactly two SNAT rules"
-grep -Fq 'ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "new Peer mapping missing from generated rules"
+grep -Fq 'iifname "wg0" ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "new Peer mapping missing from generated rules"
 
 atomic_jq "$mapping_file_path" --arg k "192.168.88.2" 'del(.[$k])' || fail "deleting first Peer mapping failed"
 validate_public_ip_state "$mapping_fixture" "$mapping_pool" "$mapping_reserved" || fail "remaining Peer mapping state rejected"
 build_nft_batch "$mapping_batch" eth0 "$mapping_fixture" || fail "remaining Peer mapping ruleset failed"
 [[ "$(grep -c 'snat to' "$mapping_batch")" -eq 1 ]] || fail "deleting mapping did not remove exactly one SNAT rule"
-grep -Fq 'ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "unmodified Peer mapping was not preserved"
+grep -Fq 'iifname "wg0" ip saddr 192.168.89.2 oifname "eth0" snat to 6.6.6.6' "$mapping_batch" || fail "unmodified Peer mapping was not preserved"
 if grep -Fq '192.168.88.2' "$mapping_batch"; then fail "deleted Peer mapping remains in generated rules"; fi
 
 rm -f "$mapping_batch" "$mapping_pool" "$mapping_reserved"
