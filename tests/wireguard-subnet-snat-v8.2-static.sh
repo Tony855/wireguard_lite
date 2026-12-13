@@ -593,9 +593,9 @@ fi
 grep -Fq 'nftables wireguard-tools qrencode curl jq' <<< "$install_body" || fail "installer package set is incomplete"
 pass "installer does not alter global apt repository configuration"
 health_body=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
-grep -Fq "type filter hook forward" <<< "$health_body" || fail "health check does not validate forward base-chain type"
-grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does not validate input base-chain type"
-grep -Fq "type nat hook postrouting" <<< "$health_body" || fail "health check does not validate NAT base-chain type"
+grep -Fq 'nft_chain_definition_valid forward "$forward_chain_dump"' <<< "$health_body" || fail "health check does not validate forward base-chain definition"
+grep -Fq 'nft_chain_definition_valid input "$input_chain_dump"' <<< "$health_body" || fail "health check does not validate input base-chain definition"
+grep -Fq 'nft_chain_definition_valid postrouting "$postrouting_chain_dump"' <<< "$health_body" || fail "health check does not validate NAT base-chain definition"
 grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
 grep -Fq '发现已移除的 DNAT 或 DNS 拦截规则' <<< "$health_body" || fail "health check does not detect forbidden DNAT or DNS interception rules"
 grep -Fq "printf '%s\\\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
