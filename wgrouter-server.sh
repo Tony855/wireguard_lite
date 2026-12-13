@@ -460,10 +460,14 @@ valid_port() {
 dnat_apply_rule() {
     local action="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6" id="$7"
     local mark="wgrouter-dnat-$id" forward_action="$action"
-    [[ "$action" == "-A" ]] && forward_action="-I"
+    local -a forward_position=()
+    if [[ "$action" == "-A" ]]; then
+        forward_action="-I"
+        forward_position=(1)
+    fi
     local rc=0
     iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
-    iptables "$forward_action" FORWARD 1 -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
     iptables "$forward_action" FORWARD 1 -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
     return "$rc"
 }
@@ -474,7 +478,7 @@ dnat_hook_lines() {
 # WGROUTER-DNAT-BEGIN|$id|$proto|$ext_if|$ext_port|$target_ip|$target_port
 PostUp = iptables -t nat -A PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
 PostUp = iptables -I FORWARD 1 -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
-PostUp = iptables -A FORWARD -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostUp = iptables -I FORWARD 1 -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 PostDown = iptables -t nat -D PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
 PostDown = iptables -D FORWARD -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 PostDown = iptables -D FORWARD -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
