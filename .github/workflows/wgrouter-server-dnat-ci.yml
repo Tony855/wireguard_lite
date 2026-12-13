@@ -8,6 +8,7 @@ on:
       - 'wgrouter-server.sh'
       - 'tests/test-wgrouter-server-dnat.sh'
       - 'tests/test-wgrouter-dnat-netns.sh'
+      - 'tests/test-wgrouter-interface-lifecycle.sh'
       - '.github/workflows/wgrouter-server-dnat-ci.yml'
   pull_request:
     paths:
@@ -31,7 +32,10 @@ jobs:
           bash -n wgrouter-server.sh
           bash -n tests/test-wgrouter-server-dnat.sh
           bash -n tests/test-wgrouter-dnat-netns.sh
+          bash -n tests/test-wgrouter-interface-lifecycle.sh
       - name: RouterOS LAN and DNAT regression checks
         run: bash tests/test-wgrouter-server-dnat.sh
       - name: Isolated DNAT/SNAT network namespace integration
         run: sudo bash tests/test-wgrouter-dnat-netns.sh
+      - name: Interface public-IP lifecycle regression
+        run: bash tests/test-wgrouter-interface-lifecycle.sh
