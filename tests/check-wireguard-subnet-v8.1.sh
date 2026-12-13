@@ -25,6 +25,9 @@ grep -Fq -- '--ctstate NEW,ESTABLISHED,RELATED -j ACCEPT' "$SCRIPT"
 grep -Fq -- '--ctstate ESTABLISHED,RELATED -j ACCEPT' "$SCRIPT"
 grep -Fq 'route_mappings_' "$SCRIPT"
 grep -Fq '_remove_legacy_dnat' "$SCRIPT"
+grep -Fq 'save_rules || { err "保存防火墙规则或持久化失败"; return 1; }' "$SCRIPT" || fail "reconcile ignores firewall persistence failure"
+grep -Fq 'WireGuard INPUT 端口规则恢复失败' "$SCRIPT" || fail "reconcile ignores INPUT rule failure"
+grep -Fq 'Validate every persisted mapping before flushing' "$SCRIPT" || fail "reconcile flushes working chains before mapping preflight"
 grep -Fq 'iptables -t nat -D PREROUTING -j WG_DNAT' "$SCRIPT"
 
 # Exercise the actual firewall helper functions with a stateful iptables mock.
