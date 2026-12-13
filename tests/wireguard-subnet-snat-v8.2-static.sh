@@ -32,18 +32,18 @@ nft() {
     if [[ "$*" == "-a list chain ip wg_subnet forward" ]]; then cat "$mock_nft_forward"; else return 1; fi
 }
 nft_chain_rules_match_expected forward "$parity_batch" || fail "matching kernel rule sequence rejected"
-awk 'NR==1 { second=$0; next } NR==2 { print second; print $0; exit }' "$parity_actual" > "$parity_tmp/reordered"
 # Rebuild a valid chain dump with the rules in reverse order.
 {
     sed -n '1,3p' "$parity_actual"
-    sed -n '5p;4p' "$parity_actual"
+    sed -n '5p' "$parity_actual"
+    sed -n '4p' "$parity_actual"
     sed -n '6,7p' "$parity_actual"
 } > "$parity_tmp/reordered"
 mock_nft_forward="$parity_tmp/reordered"
 if nft_chain_rules_match_expected forward "$parity_batch"; then fail "reordered kernel rules accepted"; fi
 {
     sed -n '1,5p' "$parity_actual"
-    sed -n '4p'
+    sed -n '4p' "$parity_actual"
     sed -n '6,7p' "$parity_actual"
 } > "$parity_tmp/duplicated"
 mock_nft_forward="$parity_tmp/duplicated"
