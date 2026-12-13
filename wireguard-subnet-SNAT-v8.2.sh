@@ -529,8 +529,8 @@ nft_chain_rules_are_owned() {
 nft_chain_definition_valid() {
     local chain="$1" dump="$2" expected
     case "$chain" in
-        forward)
-            expected='^[[:space:]]*type filter hook forward priority filter; policy accept;[[:space:]]*
+        forward) expected='^[[:space:]]*type filter hook forward priority filter; policy accept;[[:space:]]*    local dump chain chain_dump
+    dump=$(nft list table ip wg_subnet 2>/dev/null) || return 1
     printf '%s\n' "$dump" | awk '
         /^[[:space:]]*(chain|set|map|flowtable|counter|quota|ct[[:space:]]+helper|limit|meter|synproxy)[[:space:]]/ {
             if ($1 != "chain" || ($2 != "forward" && $2 != "input" && $2 != "postrouting")) bad = 1
@@ -2278,8 +2278,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"
 fi
  ;;
-        input)
-            expected='^[[:space:]]*type filter hook input priority filter; policy accept;[[:space:]]*
+        input) expected='^[[:space:]]*type filter hook input priority filter; policy accept;[[:space:]]*    local dump chain
+    dump=$(nft list table ip wg_subnet 2>/dev/null) || return 1
     printf '%s\n' "$dump" | awk '
         /^[[:space:]]*(chain|set|map|flowtable|counter|quota|ct[[:space:]]+helper|limit|meter|synproxy)[[:space:]]/ {
             if ($1 != "chain" || ($2 != "forward" && $2 != "input" && $2 != "postrouting")) bad = 1
@@ -4033,8 +4033,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"
 fi
  ;;
-        postrouting)
-            expected='^[[:space:]]*type nat hook postrouting priority srcnat; policy accept;[[:space:]]*
+        postrouting) expected='^[[:space:]]*type nat hook postrouting priority srcnat; policy accept;[[:space:]]*    local dump chain
+    dump=$(nft list table ip wg_subnet 2>/dev/null) || return 1
     printf '%s\n' "$dump" | awk '
         /^[[:space:]]*(chain|set|map|flowtable|counter|quota|ct[[:space:]]+helper|limit|meter|synproxy)[[:space:]]/ {
             if ($1 != "chain" || ($2 != "forward" && $2 != "input" && $2 != "postrouting")) bad = 1
@@ -5794,7 +5794,7 @@ fi
 }
 
 nft_table_ownership_valid() {
-    local dump chain chain_dump
+    local dump chain
     dump=$(nft list table ip wg_subnet 2>/dev/null) || return 1
     printf '%s\n' "$dump" | awk '
         /^[[:space:]]*(chain|set|map|flowtable|counter|quota|ct[[:space:]]+helper|limit|meter|synproxy)[[:space:]]/ {
