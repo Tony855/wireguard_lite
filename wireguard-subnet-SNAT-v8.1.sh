@@ -675,7 +675,7 @@ validate_public_ip_state() {
 
     for f in "$config_root"/route_mappings_*.json; do
         [ -f "$f" ] || continue
-        map_iface=$(basename "$f" | sed 's/^route_mappings_//; s/\\.json$//')
+        map_iface=$(basename "$f" | sed 's/^route_mappings_//; s/\.json$//')
         jq -e 'type == "object"' "$f" >/dev/null 2>&1 || {
             err "映射文件不是有效 JSON 对象: $f"
             return 1
