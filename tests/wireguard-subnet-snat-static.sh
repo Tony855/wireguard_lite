@@ -29,6 +29,29 @@ rm -rf "$atomic_fixture"
 pass "atomic JSON and text write failures preserve original files and clean temporary files"
 
 source "$script"
+# Ownership checks must prevent delete operations from touching unrelated
+# WireGuard configurations while retaining manifest and legacy-map discovery.
+ownership_config=$(mktemp -d)
+ownership_state=$(mktemp -d)
+cat > "$ownership_config/wg-owned.conf" <<'EOF'
+# Managed-By: wg-subnet
+[Interface]
+Address = 10.40.0.1/24
+EOF
+cat > "$ownership_config/wg-unowned.conf" <<'EOF'
+[Interface]
+Address = 10.41.0.1/24
+EOF
+printf '%s\\n' '{}' > "$ownership_config/route_mappings_wg-legacy.json"
+printf '%s\\n' 'wg-manifest' > "$ownership_state/managed_interfaces"
+is_managed_interface wg-owned "$ownership_config" "$ownership_state" || fail "marked interface not recognized as managed"
+is_managed_interface wg-legacy "$ownership_config" "$ownership_state" || fail "legacy mapping interface not recognized as managed"
+is_managed_interface wg-manifest "$ownership_config" "$ownership_state" || fail "manifest interface not recognized as managed"
+if is_managed_interface wg-unowned "$ownership_config" "$ownership_state"; then
+    fail "unowned WireGuard config incorrectly recognized as managed"
+fi
+rm -rf "$ownership_config" "$ownership_state"
+pass "destructive interface operations enforce script ownership"
 # Keep unit tests independent of privileged system log paths.
 err() { :; }
 warn() { :; }
