@@ -377,215 +377,150 @@ check_dependencies() {
 }
 
 #-------------------------------------------------------------------------------
-# iptables 原语
+# nftables 原语
 #-------------------------------------------------------------------------------
-remove_legacy_dnat() {
-    local legacy_chain="WG_DNAT"
-    while iptables -t nat -C PREROUTING -j "$legacy_chain" 2>/dev/null; do
-        iptables -t nat -D PREROUTING -j "$legacy_chain" || return 1
+validate_nft_ifname() {
+    [[ "${1:-}" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || {
+        err "网络接口名不适用于 nftables: ${1:-}"
+        return 1
+    }
+}
+
+ensure_nftables() {
+    command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
+    nft list table inet wg_subnet >/dev/null 2>&1 || nft add table inet wg_subnet || return 1
+    nft list chain inet wg_subnet forward >/dev/null 2>&1 || nft add chain inet wg_subnet forward '{ type filter hook forward priority filter; policy accept; }' || return 1
+    nft list chain inet wg_subnet input >/dev/null 2>&1 || nft add chain inet wg_subnet input '{ type filter hook input priority filter; policy accept; }' || return 1
+    nft list table ip wg_subnet_nat >/dev/null 2>&1 || nft add table ip wg_subnet_nat || return 1
+    nft list chain ip wg_subnet_nat postrouting >/dev/null 2>&1 || nft add chain ip wg_subnet_nat postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
+}
+
+# Render the complete owned ruleset. nft -f applies this file as one kernel
+# transaction: a failed flush/add batch leaves the previous active rules intact.
+build_nft_batch() {
+    local output="$1" wan="$2" config_root="${3:-$CONFIG_DIR}"
+    local mf iface port dip pub
+    validate_nft_ifname "$wan" || return 1
+    {
+        printf '%s\n' \
+            'flush chain inet wg_subnet forward' \
+            'flush chain inet wg_subnet input' \
+            'flush chain ip wg_subnet_nat postrouting'
+        for mf in "$config_root"/route_mappings_*.json; do
+            [ -f "$mf" ] || continue
+            iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
+            validate_iface "$iface" || return 1
+            validate_nft_ifname "$iface" || return 1
+            port=$(iface_listen_port "$iface" "$config_root")
+            if [ -n "$port" ]; then
+                validate_port "$port" || return 1
+                printf 'add rule inet wg_subnet input iifname "%s" udp dport %s accept comment "wg-subnet-managed"\n' "$wan" "$port"
+            fi
+            printf 'add rule inet wg_subnet forward iifname "%s" oifname "%s" accept comment "wg-subnet-managed"\n' "$iface" "$wan"
+            printf 'add rule inet wg_subnet forward iifname "%s" oifname "%s" ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface"
+            printf 'add rule inet wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
+            while IFS=$'\t' read -r dip pub; do
+                [ -n "$dip" ] && [ -n "$pub" ] || continue
+                validate_ip "$dip" || return 1
+                validate_ip "$pub" || return 1
+                printf 'add rule ip wg_subnet_nat postrouting ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$dip" "$wan" "$pub"
+            done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+        done
+    } > "$output"
+}
+
+# One-time migration cleanup: remove only the old, script-owned iptables
+# chains and their exact jump hooks. Never flush a built-in chain or ruleset.
+remove_legacy_iptables_rules() {
+    command -v iptables >/dev/null 2>&1 || return 0
+    while iptables -t nat -C POSTROUTING -j WG_SNAT 2>/dev/null; do
+        iptables -t nat -D POSTROUTING -j WG_SNAT || return 1
     done
-    if iptables -t nat -L "$legacy_chain" >/dev/null 2>&1; then
-        iptables -t nat -F "$legacy_chain" || return 1
-        iptables -t nat -X "$legacy_chain" || return 1
+    while iptables -C FORWARD -j WG_FORWARD 2>/dev/null; do
+        iptables -D FORWARD -j WG_FORWARD || return 1
+    done
+    while iptables -t nat -C PREROUTING -j WG_DNAT 2>/dev/null; do
+        iptables -t nat -D PREROUTING -j WG_DNAT || return 1
+    done
+    if iptables -t nat -L WG_SNAT >/dev/null 2>&1; then
+        iptables -t nat -F WG_SNAT && iptables -t nat -X WG_SNAT || return 1
+    fi
+    if iptables -L WG_FORWARD >/dev/null 2>&1; then
+        iptables -F WG_FORWARD && iptables -X WG_FORWARD || return 1
+    fi
+    if iptables -t nat -L WG_DNAT >/dev/null 2>&1; then
+        iptables -t nat -F WG_DNAT && iptables -t nat -X WG_DNAT || return 1
     fi
 }
 
-ensure_chains() {
-    iptables -t nat -N "$CHAIN_SNAT" 2>/dev/null || \
-        iptables -t nat -L "$CHAIN_SNAT" >/dev/null 2>&1 || return 1
-    iptables -N "$CHAIN_FORWARD" 2>/dev/null || \
-        iptables -L "$CHAIN_FORWARD" >/dev/null 2>&1 || return 1
-    iptables -t nat -C POSTROUTING -j "$CHAIN_SNAT" 2>/dev/null || \
-        iptables -t nat -I POSTROUTING 1 -j "$CHAIN_SNAT" || return 1
-    iptables -C FORWARD -j "$CHAIN_FORWARD" 2>/dev/null || \
-        iptables -I FORWARD 1 -j "$CHAIN_FORWARD" || return 1
-    remove_legacy_dnat || return 1
-}
+# Compatibility hooks: live firewall state is exclusively managed by reconcile.
+_add_snat() { [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ]; }
+_del_snat() { return 0; }
+_add_forward() { [ -n "${1:-}" ] && [ -n "${2:-}" ]; }
+_del_forward() { return 0; }
+_add_input_rule() { [ -n "${1:-}" ] && [ -n "${2:-}" ]; }
+_del_input_rule() { return 0; }
 
-flush_wg_chains() {
-    iptables -t nat -F "$CHAIN_SNAT" || return 1
-    iptables -F "$CHAIN_FORWARD" || return 1
-}
+# Runtime state is restored at boot by the owned systemd reconcile service.
+save_rules() { return 0; }
 
-_add_snat() {
-    local dip="$1" pub="$2" wan="$3"
-    [ -n "$dip" ] && [ -n "$pub" ] && [ -n "$wan" ] || return 1
-    local r=(-s "$dip" -o "$wan" -j SNAT --to-source "$pub")
-    iptables -t nat -C "$CHAIN_SNAT" "${r[@]}" 2>/dev/null && return 0
-    iptables -t nat -A "$CHAIN_SNAT" "${r[@]}" || return 1
-    debug "+ SNAT $dip => $pub via $wan"
-    return 0
-}
-
-_del_snat() {
-    local dip="$1" pub="$2" wan="$3"
-    [ -n "$dip" ] && [ -n "$pub" ] && [ -n "$wan" ] || return 1
-    local r=(-s "$dip" -o "$wan" -j SNAT --to-source "$pub")
-    iptables -t nat -C "$CHAIN_SNAT" "${r[@]}" 2>/dev/null || return 1
-    iptables -t nat -D "$CHAIN_SNAT" "${r[@]}" 2>/dev/null
-}
-
-_add_forward() {
-    local wg="$1" wan="$2"
-    [ -n "$wg" ] && [ -n "$wan" ] || return 1
-    while iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j ACCEPT 2>/dev/null; do :; done
-    while iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -j ACCEPT 2>/dev/null; do :; done
-    iptables -C "$CHAIN_FORWARD" -i "$wg" -o "$wan" -j ACCEPT 2>/dev/null || \
-        iptables -A "$CHAIN_FORWARD" -i "$wg" -o "$wan" -j ACCEPT || return 1
-    iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
-        --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
-        iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
-        --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
-    iptables -C "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j DROP 2>/dev/null || \
-        iptables -A "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j DROP || return 1
-}
-
-_del_forward() {
-    local wg="$1" wan="$2"
-    [ -n "$wg" ] && [ -n "$wan" ] || return 0
-    iptables -D "$CHAIN_FORWARD" -i "$wg" -o "$wan" -j ACCEPT 2>/dev/null || true
-    iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -m conntrack \
-        --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
-    iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j DROP 2>/dev/null || true
-    iptables -D "$CHAIN_FORWARD" -i "$wan" -o "$wg" -j ACCEPT 2>/dev/null || true
-}
-
-# 添加接口的 INPUT 放行规则 (限制 WAN, 并兼容旧格式)
-_add_input_rule() {
-    local wan="$1" port="$2"
-    [ -n "$wan" ] && [ -n "$port" ] || return 1
-    iptables -C INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null && return 0
-    iptables -A INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT
-}
-
-# 删除接口的 INPUT 放行规则 (两种格式都尝试)
-_del_input_rule() {
-    local wan="$1" port="$2"
-    [ -n "$wan" ] && [ -n "$port" ] || return 0
-    while iptables -D INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null; do :; done
-}
-
-save_rules() {
-    local tmp
-    mkdir -p "$(dirname "$IPTABLES_RULES")" || return 1
-    tmp=$(mktemp "${IPTABLES_RULES}.XXXXXX") || return 1
-    if ! iptables-save > "$tmp" 2>/dev/null; then
-        rm -f "$tmp"
-        warn "iptables-save 导出失败，保留原持久化文件"
-        return 1
-    fi
-    chmod --reference="$IPTABLES_RULES" "$tmp" 2>/dev/null || chmod 600 "$tmp" 2>/dev/null || true
-    if ! mv -f "$tmp" "$IPTABLES_RULES"; then
-        rm -f "$tmp"
-        warn "原子更新 $IPTABLES_RULES 失败"
-        return 1
-    fi
-    # IPTABLES_RULES is the persistence target consumed by netfilter-persistent.
-    # The atomic rename above is the commit point; do not run a second writer
-    # after it, because a later failure cannot restore the previous file.
-    return 0
-}
-
-# A failed rebuild must not leave a partially populated forwarding chain
-# accepting traffic. A single chain-level DROP keeps all routed WG traffic
-# closed until the next successful reconcile replaces the chain contents.
-reconcile_fail_closed() {
-    local reason="$1" failure_file="${2:-${STATE_DIR}/reconcile_failed}"
-    err "$reason"
-    mkdir -p "$(dirname "$failure_file")" 2>/dev/null || true
-    printf '%s\n' "$reason" > "$failure_file" 2>/dev/null || \
-        warn "无法写入 reconcile 故障标记: $failure_file"
-    if ! iptables -t filter -C "$CHAIN_FORWARD" -j DROP 2>/dev/null; then
-        iptables -t filter -I "$CHAIN_FORWARD" 1 -j DROP || {
-            err "无法在 $CHAIN_FORWARD 插入 fail-closed DROP；请立即检查防火墙"
-            return 1
-        }
-    fi
-    save_rules || warn "fail-closed 规则持久化失败"
-    return 1
-}
-
-#-------------------------------------------------------------------------------
-# reconcile — 从 JSON 完全重建 iptables WG_* 链
-#-------------------------------------------------------------------------------
 reconcile_impl() {
     local quiet="${1:-0}"
-
-    command -v iptables >/dev/null 2>&1 || { err "iptables 未安装"; return 1; }
-    command -v jq       >/dev/null 2>&1 || { err "jq 未安装";       return 1; }
+    command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
+    command -v jq  >/dev/null 2>&1 || { err "jq 未安装"; return 1; }
     validate_public_ip_state || { err "公网 IP 池或映射状态校验失败，保留当前防火墙规则"; return 1; }
 
     local wan
     wan=$(get_wan_iface)
     if [ -z "$wan" ]; then
-        err "未找到默认 WAN 接口，保留现有 SNAT/FORWARD 规则，不执行防火墙变更"
+        err "未找到默认 WAN 接口，保留现有 nftables SNAT/FORWARD 规则，不执行防火墙变更"
         return 1
     fi
+    validate_nft_ifname "$wan" || return 1
 
-    local mf iface count=0
-    # Validate every mapped interface before touching the active firewall chains.
-    # A stale mapping file must not silently erase its forwarding/NAT rules.
+    local mf iface preflight_port
     for mf in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$mf" ] || continue
         iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
-        validate_iface "$iface" || {
-            err "映射文件 $mf 的接口名无效，保留当前防火墙规则"
-            return 1
-        }
-        conf_exists "$iface" || {
-            err "映射文件 $mf 对应接口 $iface 配置缺失，保留当前防火墙规则"
-            return 1
-        }
-        local preflight_port
+        validate_iface "$iface" || { err "映射文件接口名无效: $mf"; return 1; }
+        conf_exists "$iface" || { err "映射文件对应接口配置缺失: $iface"; return 1; }
+        validate_nft_ifname "$iface" || return 1
         preflight_port=$(iface_listen_port "$iface")
         if [ -n "$preflight_port" ]; then
-            validate_port "$preflight_port" || {
-                err "接口 $iface 的监听端口无效，保留当前防火墙规则"
-                return 1
-            }
+            validate_port "$preflight_port" || return 1
         fi
     done
 
-    ensure_chains || { err "初始化 WireGuard 防火墙链失败"; return 1; }
-    flush_wg_chains || {
-        reconcile_fail_closed "清理 WireGuard 防火墙链失败，已尝试阻断 WG 转发"
+    ensure_nftables || { err "初始化 nftables 专属表/链失败"; return 1; }
+    local batch
+    batch=$(mktemp "${STATE_DIR}/nft-reconcile.XXXXXX") || return 1
+    if ! build_nft_batch "$batch" "$wan"; then
+        rm -f "$batch"
+        err "生成 nftables 规则事务失败，保留当前活动规则"
+        return 1
+    fi
+    if ! nft -c -f "$batch" >/dev/null 2>&1; then
+        rm -f "$batch"
+        printf '%s\n' "nftables batch validation failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        err "nftables 规则预检失败，旧规则保持不变"
+        return 1
+    fi
+    if ! nft -f "$batch"; then
+        rm -f "$batch"
+        printf '%s\n' "nftables transaction failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        err "nftables 事务应用失败，内核应保留事务前规则；请检查 nftables 错误"
+        return 1
+    fi
+    rm -f "$batch"
+
+    remove_legacy_iptables_rules || {
+        printf '%s\n' "legacy iptables cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        err "nftables 已应用，但旧版专属 iptables 链清理失败"
         return 1
     }
-
-    for mf in "$CONFIG_DIR"/route_mappings_*.json; do
-        [ -f "$mf" ] || continue
-        iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
-
-        _add_forward "$iface" "$wan" || {
-            reconcile_fail_closed "FORWARD 规则恢复失败: $iface，已尝试阻断 WG 转发"
-            return 1
-        }
-
-        local port
-        port=$(iface_listen_port "$iface")
-        if [ -n "$port" ]; then
-            _add_input_rule "$wan" "$port" || {
-                reconcile_fail_closed "INPUT 规则恢复失败: $iface port=$port，已尝试阻断 WG 转发"
-                return 1
-            }
-        fi
-
-        while IFS=$'\t' read -r dip pub; do
-            [ -n "$dip" ] && [ -n "$pub" ] || continue
-            _add_snat "$dip" "$pub" "$wan" || {
-                reconcile_fail_closed "SNAT 恢复失败: $dip => $pub，已尝试阻断 WG 转发"
-                return 1
-            }
-            count=$((count + 1))
-        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
-    done
-
-    save_rules || { err "防火墙持久化失败，reconcile 未完成"; return 1; }
-    mkdir -p "$STATE_DIR"
     date +%s > "${STATE_DIR}/last_reconcile"
     rm -f "${STATE_DIR}/reconcile_failed"
-
-    [ "$quiet" = "1" ] || ok "reconcile 完成: ${count} 条映射"
+    [ "$quiet" = "1" ] || ok "nftables reconcile 完成"
     return 0
 }
 
@@ -593,6 +528,9 @@ reconcile_cli() {
     with_lock "$LOCK_TIMEOUT_RECONCILE" reconcile_impl 1
 }
 
+#-------------------------------------------------------------------------------
+# 状态派生: 已用公网 IP 从所有映射 JSON 派生
+#-------------------------------------------------------------------------------
 #-------------------------------------------------------------------------------
 # 状态派生: 已用公网 IP 从所有映射 JSON 派生
 #-------------------------------------------------------------------------------
