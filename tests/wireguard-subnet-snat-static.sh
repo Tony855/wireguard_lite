@@ -358,6 +358,8 @@ Address = 10.21.0.1/24
 ListenPort = 51830
 [Peer]
 AllowedIPs = 192.168.88.0/24, 10.21.0.2/32
+[Peer]
+AllowedIPs = 192.168.89.0/24, 10.21.0.3/32
 EOF
 cat > "$integration_config/wg1.conf" <<'EOF'
 [Interface]
@@ -366,14 +368,14 @@ ListenPort = 51831
 [Peer]
 AllowedIPs = 192.168.99.0/24, 10.22.0.2/32
 EOF
-printf '%s\n' 8.8.8.8 1.1.1.1 9.9.9.9 4.4.4.4 > "$integration_pool"
+printf '%s\n' 8.8.8.8 1.1.1.1 9.9.9.9 4.4.4.4 5.5.5.5 > "$integration_pool"
 printf '%s\n' 8.8.8.8 > "$integration_reserved"
-printf '%s\n' '{"192.168.88.2":"4.4.4.4","192.168.88.3":"9.9.9.9"}' > "$integration_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"4.4.4.4","192.168.88.3":"9.9.9.9","192.168.89.2":"5.5.5.5"}' > "$integration_config/route_mappings_wg0.json"
 printf '%s\n' '{"192.168.99.2":"1.1.1.1"}' > "$integration_config/route_mappings_wg1.json"
 validate_public_ip_state "$integration_config" "$integration_pool" "$integration_reserved" || fail "integrated multi-interface public IP validation failed"
 integration_batch=$(mktemp)
 build_nft_batch "$integration_batch" eth0 "$integration_config" || fail "integrated multi-interface nftables batch failed"
-[[ "$(grep -c 'snat to' "$integration_batch")" -eq 3 ]] || fail "integrated ruleset does not contain three independent SNAT mappings"
+[[ "$(grep -c 'snat to' "$integration_batch")" -eq 4 ]] || fail "integrated ruleset does not contain four independent SNAT mappings"
 for iface in wg0 wg1; do
     grep -Fq "iifname \"$iface\" oifname \"eth0\" accept" "$integration_batch" || fail "missing full-tunnel forwarding for $iface"
     grep -Fq "iifname \"eth0\" oifname \"$iface\" ct state established,related accept" "$integration_batch" || fail "missing conntrack return for $iface"
