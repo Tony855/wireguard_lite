@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script="wireguard-subnet-SNAT-v8.1.sh"
+script="wireguard-subnet-SNAT.sh"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$*"; }
 
-[[ -s "$script" ]] || fail "server script missing"
+[[ -s "$script" ]] || fail "canonical server script missing"
+compat_script="wireguard-subnet-SNAT-v8.1.sh"
+[[ -s "$compat_script" ]] || fail "compatibility entry point missing"
+bash -n "$compat_script" || fail "compatibility entry point syntax"
+grep -Fq 'exec "${SCRIPT_DIR}/wireguard-subnet-SNAT.sh" "$@"' "$compat_script" || fail "compatibility entry point does not delegate to canonical implementation"
+pass "single canonical implementation and compatibility delegation"
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 source "$script"
