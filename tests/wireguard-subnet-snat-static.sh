@@ -44,6 +44,16 @@ if grep -Fq 'netfilter-persistent save' "$script"; then
 fi
 pass "single-writer atomic firewall persistence"
 
+# A missing default route must be detected before any firewall chain creation
+# or flush, so a WAN outage cannot alter the active forwarding/NAT rules.
+reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
+wan_check_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'wan=$(get_wan_iface)' | cut -d: -f1)
+chain_init_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'ensure_chains' | cut -d: -f1)
+flush_line=$(printf '%s\\n' "$reconcile_body" | grep -n 'flush_wg_chains' | cut -d: -f1)
+[[ -n "$wan_check_line" && -n "$chain_init_line" && -n "$flush_line" ]] || fail "WAN preflight/reconcile steps missing"
+(( wan_check_line < chain_init_line && chain_init_line < flush_line )) || fail "firewall mutation can occur before WAN availability check"
+pass "WAN outage preflight preserves active firewall rules"
+
 if grep -Eq -- '(^|[[:space:]])-j[[:space:]]+DNAT|--to-destination|CHAIN_DNAT|_add_dnat|_del_dnat' "$script"; then
     fail "active DNAT implementation remains"
 fi
