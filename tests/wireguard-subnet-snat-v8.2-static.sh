@@ -129,6 +129,8 @@ validate_ip 192.0.2.1 || fail "canonical IPv4 rejected"
 if validate_ip 192.000.2.1; then fail "leading-zero IPv4 accepted"; fi
 if validate_ip 192.0.2.999; then fail "out-of-range IPv4 accepted"; fi
 if validate_ip 192.0.2.123456; then fail "oversized IPv4 octet accepted"; fi
+if validate_ip "10..10.1.1"; then fail "empty IPv4 octet accepted"; fi
+if validate_ip "10.10.1.1.1"; then fail "extra IPv4 octet accepted"; fi
 pass "strict IPv4 octet validation"
 
 # DNS is configurable but remains ordinary full-tunnel traffic (no DNS NAT).
@@ -467,6 +469,12 @@ grep -Fq 'start_interface_impl "$iface"' <<< "$disable_failure_block" || fail "i
 grep -Fq '恢复接口配置失败' <<< "$delete_order" || fail "failed nftables reconcile does not restore staged interface config"
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 create_body=$(sed -n '/^create_interface_impl() {/,/^}/p' "$script")
+grep -Fq 'while true; do' <<< "$create_body" || fail "server tunnel IP prompt does not allow retry after invalid input"
+grep -Fq '创建阶段: 启动 WireGuard 接口' <<< "$create_body" || fail "interface startup stage timing marker missing"
+grep -Fq '创建阶段: 同步 nftables 规则' <<< "$create_body" || fail "nftables reconcile stage timing marker missing"
+start_impl=$(sed -n '/^start_interface_impl() {/,/^}/p' "$script")
+grep -Fq 'systemd start' <<< "$start_impl" || fail "systemd start timing marker missing"
+grep -Fq 'wg-quick up' <<< "$start_impl" || fail "wg-quick fallback timing marker missing"
 config_write_line=$(grep -n 'cat > "$config_tmp"' <<< "$create_body" | cut -d: -f1)
 manifest_line=$(grep -n 'record_managed_interface "$iface"' <<< "$create_body" | cut -d: -f1)
 start_line=$(grep -n 'start_interface_impl "$iface"' <<< "$create_body" | cut -d: -f1)

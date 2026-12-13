@@ -1083,22 +1083,34 @@ select_interface() {
 # 接口操作
 #-------------------------------------------------------------------------------
 start_interface_impl() {
-    local iface="$1"
+    local iface="$1" started=$SECONDS i
+    info "启动阶段: systemd enable ($iface)"
     systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
+    info "阶段完成: systemd enable，耗时 $((SECONDS - started)) 秒"
 
+    started=$SECONDS
+    info "启动阶段: systemd start ($iface)"
     if systemctl start "wg-quick@${iface}" 2>/dev/null; then
-        local i
+        info "阶段完成: systemd start 命令返回，耗时 $((SECONDS - started)) 秒"
         for i in 1 2 3 4 5; do
-            systemctl is-active "wg-quick@${iface}" >/dev/null 2>&1 && return 0
+            systemctl is-active "wg-quick@${iface}" >/dev/null 2>&1 && {
+                info "阶段完成: 接口进入 active，累计耗时 $((SECONDS - started)) 秒"
+                return 0
+            }
             sleep 1
         done
+    else
+        warn "阶段失败: systemd start，耗时 $((SECONDS - started)) 秒"
     fi
 
-    warn "systemctl 启动失败, 尝试 wg-quick up"
-    wg-quick up "$iface" >/dev/null 2>&1 && {
+    started=$SECONDS
+    warn "启动阶段: systemd 未确认接口 active，尝试 wg-quick up"
+    if wg-quick up "$iface" >/dev/null 2>&1; then
         systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
+        info "阶段完成: wg-quick up，耗时 $((SECONDS - started)) 秒"
         return 0
-    }
+    fi
+    err "阶段失败: wg-quick up，耗时 $((SECONDS - started)) 秒"
     return 1
 }
 
@@ -1156,8 +1168,14 @@ create_interface_impl() {
     [ -n "$wan" ] || { err "未找到默认 WAN 接口，拒绝创建无法安全放行的接口"; return 1; }
 
     local server_ip
-    read -rp "服务器隧道 IP (如 10.11.0.1): " server_ip || return 1
-    validate_ip "$server_ip" || return 1
+    while true; do
+        read -rp "服务器隧道 IP (如 10.11.0.1): " server_ip || return 1
+        if validate_ip "$server_ip"; then
+            break
+        fi
+        warn "请输入合法 IPv4 地址，例如 10.11.0.1；输入 0) 取消创建"
+        [[ "$server_ip" == "0" ]] && { info "已取消创建接口"; return 0; }
+    done
     server_ip="${server_ip}/24"
     assert_cidr_unclaimed "$server_ip" || return 1
 
@@ -1209,6 +1227,8 @@ EOF
         mapping_created=1
     fi
 
+    local stage_started=$SECONDS
+    info "创建阶段: 启动 WireGuard 接口"
     if ! start_interface_impl "$iface"; then
         systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
         if systemctl is-active --quiet "wg-quick@$iface" 2>/dev/null || iface_link_exists "$iface"; then
@@ -1220,6 +1240,9 @@ EOF
         return 1
     fi
 
+    info "创建阶段完成: WireGuard 接口启动，耗时 $((SECONDS - stage_started)) 秒"
+    stage_started=$SECONDS
+    info "创建阶段: 同步 nftables 规则"
     if ! reconcile_impl 1; then
         err "防火墙规则重建失败，尝试停止新建接口"
         systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
@@ -1231,6 +1254,7 @@ EOF
         reconcile_impl 1 || warn "接口回收后 nftables 规则重建仍失败"
         return 1
     fi
+    info "创建阶段完成: nftables 同步，耗时 $((SECONDS - stage_started)) 秒"
     ok "接口 $iface 创建成功"
     info "  公钥: ${pub:0:24}..."
     info "  端口: $port"
