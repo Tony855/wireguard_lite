@@ -93,7 +93,7 @@ install_service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$scrip
 for required_cmd in 'systemctl daemon-reload' 'systemctl enable "$SVC_NAME.service"' 'systemctl enable "$SVC_NAME.timer"' 'systemctl start "$SVC_NAME.service"' 'systemctl restart "$SVC_NAME.timer"'; do
     grep -Fq "$required_cmd" <<< "$install_service_body" || fail "systemd installer command missing: $required_cmd"
 done
-if grep -Eq 'systemctl (daemon-reload|enable|start|restart).*\\|\\| true' <<< "$install_service_body"; then
+if grep -Fq '|| true' <<< "$install_service_body"; then
     fail "systemd install masks a critical service/timer failure"
 fi
 pass "nftables-only dependency, scoped cleanup and boot restore"
