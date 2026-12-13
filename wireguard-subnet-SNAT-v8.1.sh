@@ -779,6 +779,10 @@ validate_public_ip_state() {
                 return 1
             }
             assert_downstream_ip_owned "$dip" "$map_iface" "$config_root" || return 1
+            [ -z "$reserved" ] || [ "$pub" != "$reserved" ] || {
+                err "服务器保留公网 IP 不允许分配给下游设备: $pub"
+                return 1
+            }
             validate_ip "$pub" || { err "映射公网 IPv4 无效: $pub"; return 1; }
             is_private_ip "$pub" && { err "映射使用了非公网地址: $pub"; return 1; }
             [ -n "${pool[$pub]:-}" ] || {
