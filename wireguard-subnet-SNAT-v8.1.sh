@@ -1035,7 +1035,10 @@ delete_interface_impl() {
     fi
 
     [ -n "$staged_mapping" ] && rm -f "$staged_mapping"
-    systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || warn "接口服务自启动状态未能清除: $iface"
+    systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || {
+        err "无法禁用接口自启动，保留接口配置: $iface"
+        return 1
+    }
     rm -f "${CONFIG_DIR}/${iface}.conf"
     rm -rf "${CLIENT_DIR}/${iface}"
     forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
