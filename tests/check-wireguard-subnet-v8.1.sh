@@ -30,7 +30,8 @@ grep -Fq 'iptables -t nat -D PREROUTING -j WG_DNAT' "$SCRIPT"
 # Exercise the actual firewall helper functions with a stateful iptables mock.
 HARNESS="$(
     {
-        printf '%s\n' 'CHAIN_SNAT="WG_SNAT"' 'CHAIN_FORWARD="WG_FORWARD"'
+        echo 'CHAIN_SNAT="WG_SNAT"'
+        echo 'CHAIN_FORWARD="WG_FORWARD"'
         sed -n '/^_add_snat() {/,/^}/p' "$SCRIPT"
         sed -n '/^_del_snat() {/,/^}/p' "$SCRIPT"
         sed -n '/^_add_forward() {/,/^}/p' "$SCRIPT"
@@ -206,7 +207,6 @@ CHAIN_HARNESS="$(
         sed -n '/^ensure_chains/,/^}/p' "$SCRIPT"
     }
 )"
-printf "CHAIN HARNESS BEGIN\\n%s\\nCHAIN HARNESS END\\n" "$CHAIN_HARNESS" >&2
 eval "$CHAIN_HARNESS"
 MOCK_CHAINS=()
 MOCK_JUMPS=()
