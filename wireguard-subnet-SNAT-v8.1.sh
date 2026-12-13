@@ -5,20 +5,20 @@
 # 状态模型:
 #   /etc/wireguard/route_mappings_<iface>.json    ← 唯一真相源
 #   /var/lib/wireguard-subnet/reserved_ip          ← 服务器自身 IP
-#   iptables WG_* 链                               ← 从上两者派生, 随时可重建
+#   nftables 专属表                                 ← 从上两者派生, 随时可重建
 #
 # 操作原则:
 #   1. 任何写操作在锁保护下进行
 #   2. 任何状态变更先落磁盘 (原子), 再应用到运行态
 #   3. 任何失败都回滚磁盘, 保持一致性
-#   4. reconcile 从 JSON 完全重建 iptables, 是自愈核心
+#   4. reconcile 从 JSON 以单个 nftables 事务重建规则
 #
 # v8.1 修复:
 #   P0: 删除接口时清理 INPUT 端口规则
 #   P0: 重启接口前先校验配置语法
 #   P0: 添加客户端时校验接口公钥非空
 #   P0: 添加客户端时检查同名文件
-#   P1: 添加下游时检查 iptables 返回值并回滚
+#   P1: 下游映射变更后通过 nftables 事务重建规则
 #   P1: 公网 IP 检测排除 CGNAT / 保留段
 #   P1: 下游子网列表过滤 /32
 #   P1: 移除废弃的 WireGuard PPA
@@ -40,13 +40,10 @@ readonly CLIENT_DIR="${CONFIG_DIR}/clients"
 readonly STATE_DIR="/var/lib/wireguard-subnet"
 readonly LOG_FILE="/var/log/wireguard-subnet.log"
 readonly LOCK_FILE="/var/lock/wireguard-subnet.lock"
-readonly IPTABLES_RULES="/etc/iptables/rules.v4"
 
 readonly PUBLIC_IP_FILE="${CONFIG_DIR}/public_ips.txt"
 readonly RESERVED_IP_FILE="${STATE_DIR}/reserved_ip"
 
-readonly CHAIN_SNAT="WG_SNAT"
-readonly CHAIN_FORWARD="WG_FORWARD"
 
 readonly SVC_NAME="wg-subnet-reconcile"
 readonly SVC_FILE="/etc/systemd/system/${SVC_NAME}.service"
@@ -345,8 +342,9 @@ mapping_file()      { printf '%s/route_mappings_%s.json\n' "$CONFIG_DIR" "$1"; }
 
 # 读取接口的 ListenPort
 iface_listen_port() {
+    local root="${2:-$CONFIG_DIR}"
     awk -F'=' '/^ListenPort/ {gsub(/ /,"",$2); print $2}' \
-        "${CONFIG_DIR}/$1.conf" 2>/dev/null | head -1
+        "${root}/$1.conf" 2>/dev/null | head -1
 }
 
 # 读取接口的 Address CIDR (如 10.11.0.1/24)
@@ -364,7 +362,7 @@ list_wg_interfaces() {
 }
 
 check_dependencies() {
-    local deps=(wg wg-quick iptables jq qrencode curl ip flock)
+    local deps=(wg wg-quick nft jq qrencode curl ip flock)
     local miss=() d
     for d in "${deps[@]}"; do
         command -v "$d" >/dev/null 2>&1 || miss+=("$d")
@@ -681,7 +679,7 @@ validate_public_ip_state() {
 }
 
 init_resources() {
-    mkdir -p "$CONFIG_DIR" "$CLIENT_DIR" "$STATE_DIR" /etc/iptables
+    mkdir -p "$CONFIG_DIR" "$CLIENT_DIR" "$STATE_DIR"
     chmod 700 "$CONFIG_DIR" 2>/dev/null || true
     chmod 700 "$STATE_DIR" 2>/dev/null || true
 
@@ -697,7 +695,7 @@ init_resources() {
         head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE" || return 1
     validate_public_ip_state || return 1
 
-    ensure_chains
+    ensure_nftables
 }
 
 #-------------------------------------------------------------------------------
@@ -812,15 +810,6 @@ EOF
     local mf; mf=$(mapping_file "$iface")
     [ -f "$mf" ] || atomic_write_str "$mf" "{}"
 
-    _add_input_rule "$wan" "$port" || {
-        err "WireGuard INPUT 规则创建失败，清理接口"
-        systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
-        ip link delete "$iface" >/dev/null 2>&1 || true
-        rm -f "${CONFIG_DIR}/$iface.conf" "$mf"
-        rm -rf "${CLIENT_DIR}/$iface"
-        return 1
-    }
-
     reconcile_impl 1 || {
         err "防火墙规则重建失败，回收新建接口"
         _del_input_rule "$wan" "$port"
@@ -871,15 +860,8 @@ delete_interface_impl() {
     conf_exists "$iface" && port=$(iface_listen_port "$iface")
 
     if [ -f "$mf" ]; then
-        while IFS=$'\t' read -r dip pub; do
-            [ -n "$dip" ] || continue
-            _del_snat "$dip" "$pub" "$wan"
-        done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
         rm -f "$mf"
     fi
-
-    _del_forward "$iface" "$wan"
-    [ -n "$port" ] && _del_input_rule "$wan" "$port"
 
     systemctl stop    "wg-quick@${iface}" 2>/dev/null || true
     systemctl disable "wg-quick@${iface}" 2>/dev/null || true
@@ -890,7 +872,7 @@ delete_interface_impl() {
     rm -f "${CONFIG_DIR}/${iface}.conf"
     rm -rf "${CLIENT_DIR}/${iface}"
 
-    save_rules
+    reconcile_impl 1 || warn "接口已删除，但 nftables 规则重建失败；请检查残留规则"
     ok "接口 $iface 已删除"
 }
 
@@ -1119,7 +1101,7 @@ add_downstream_impl() {
             err "映射回滚失败: $mf"
             return 1
         }
-        reconcile_impl 1 || warn "原状态防火墙恢复仍失败，请检查 iptables"
+        reconcile_impl 1 || warn "原状态防火墙恢复仍失败，请检查 nftables"
         return 1
     fi
     rm -f "$backup"
@@ -1380,9 +1362,8 @@ install_dependencies() {
         debconf-set-selections 2>/dev/null || true
 
     apt-get install -y --no-install-recommends \
-        iptables iptables-persistent netfilter-persistent \
-        qrencode curl jq cron iputils-ping iftop irqbalance \
-        >/dev/null 2>&1 || true
+        nftables qrencode curl jq cron iputils-ping iftop irqbalance \
+        >/dev/null 2>&1 || { err "nftables 基础依赖安装失败"; return 1; }
 
     case "$OS" in
         debian)
@@ -1413,8 +1394,6 @@ install_dependencies() {
             ;;
     esac
 
-    systemctl enable netfilter-persistent >/dev/null 2>&1 || true
-    systemctl start  netfilter-persistent >/dev/null 2>&1 || true
     systemctl enable cron >/dev/null 2>&1 || true
     systemctl start  cron >/dev/null 2>&1 || true
 
@@ -1496,9 +1475,9 @@ install_persistence_service() {
 
     cat > "$SVC_FILE" <<EOF
 [Unit]
-Description=WireGuard Subnet reconcile (self-heal iptables rules)
+Description=WireGuard Subnet reconcile (native nftables rules)
 Documentation=file:${SELF_INSTALL_PATH}
-After=network-online.target wg-quick.target
+After=network-online.target wg-quick.target nftables.service
 Wants=network-online.target
 
 [Service]
@@ -1525,6 +1504,7 @@ WantedBy=timers.target
 EOF
 
     systemctl daemon-reload
+    systemctl enable  "$SVC_NAME.service" >/dev/null 2>&1 || true
     systemctl enable  "$SVC_NAME.timer" >/dev/null 2>&1 || true
     systemctl restart "$SVC_NAME.timer" >/dev/null 2>&1 || true
     systemctl start   "$SVC_NAME.service" >/dev/null 2>&1 || true
@@ -1668,7 +1648,7 @@ usage() {
 用法: $0 [命令]
 
 无参数        进入交互菜单
---reconcile   从 JSON 重建 iptables (供 systemd 调用)
+--reconcile   从 JSON 以 nftables 事务重建规则 (供 systemd 调用)
 --health      健康检查
 --version     版本
 -h, --help    帮助
