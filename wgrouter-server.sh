@@ -389,18 +389,24 @@ export_routeros_config() {
     cat > "$export_file" <<EOF
 # WireGuard RouterOS import for $iface_name
 # LAN: $lan_cidr
-/interface/wireguard
-add name="$iface_name" mtu=1420 private-key="$client_private"
+:if ([:len [/interface/wireguard find where name="$iface_name"]] = 0) do={
+    /interface/wireguard add name="$iface_name" mtu=1420 private-key="$client_private"
+}
 
-/ip/address
-add address="$client_ip/24" interface="$iface_name"
+:if ([:len [/ip/address find where interface="$iface_name" and address="$client_ip/24"]] = 0) do={
+    /ip/address add address="$client_ip/24" interface="$iface_name"
+}
 
-/interface/wireguard/peers
-add interface="$iface_name" public-key="$server_public" preshared-key="$psk" endpoint-address="$endpoint" endpoint-port=$listen_port allowed-address=10.222.222.1/32 persistent-keepalive=25s
+:if ([:len [/interface/wireguard/peers find where interface="$iface_name" and public-key="$server_public"]] = 0) do={
+    /interface/wireguard/peers add interface="$iface_name" public-key="$server_public" preshared-key="$psk" endpoint-address="$endpoint" endpoint-port=$listen_port allowed-address=10.222.222.1/32 persistent-keepalive=25s
+}
 
-/ip/firewall/filter
-add chain=forward action=accept in-interface="$iface_name" dst-address="$lan_cidr" src-address=10.222.222.1/32 comment="WGROUTER $iface_name WG to LAN" place-before=0
-add chain=forward action=accept out-interface="$iface_name" src-address="$lan_cidr" connection-state=established,related comment="WGROUTER $iface_name LAN return" place-before=0
+:if ([:len [/ip/firewall/filter find where comment="WGROUTER $iface_name WG to LAN"]] = 0) do={
+    /ip/firewall/filter add chain=forward action=accept in-interface="$iface_name" dst-address="$lan_cidr" src-address=10.222.222.1/32 comment="WGROUTER $iface_name WG to LAN" place-before=0
+}
+:if ([:len [/ip/firewall/filter find where comment="WGROUTER $iface_name LAN return"]] = 0) do={
+    /ip/firewall/filter add chain=forward action=accept out-interface="$iface_name" src-address="$lan_cidr" connection-state=established,related comment="WGROUTER $iface_name LAN return" place-before=0
+}
 EOF
     chmod 600 "$export_file"
     printf '%s\n' "$export_file"
