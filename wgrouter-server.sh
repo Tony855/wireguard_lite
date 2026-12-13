@@ -386,7 +386,7 @@ export_routeros_config() {
     iface_name="wg-${client_ip##*.}"
     export_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.rsc"
     cat > "$export_file" <<EOF
-# WireGuard RouterOS import for $client_name
+# WireGuard RouterOS import for $iface_name
 # LAN: $lan_cidr
 /interface/wireguard
 add name="$iface_name" mtu=1420 private-key="$client_private"
@@ -398,8 +398,8 @@ add address="$client_ip/24" interface="$iface_name"
 add interface="$iface_name" public-key="$server_public" preshared-key="$psk" endpoint-address="$endpoint" endpoint-port=$listen_port allowed-address=10.222.222.1/32 persistent-keepalive=25s
 
 /ip/firewall/filter
-add chain=forward action=accept in-interface="$iface_name" dst-address="$lan_cidr" comment="WGROUTER $client_name WG to LAN" place-before=0
-add chain=forward action=accept out-interface="$iface_name" src-address="$lan_cidr" connection-state=established,related comment="WGROUTER $client_name LAN return" place-before=0
+add chain=forward action=accept in-interface="$iface_name" dst-address="$lan_cidr" src-address=10.222.222.1/32 comment="WGROUTER $iface_name WG to LAN" place-before=0
+add chain=forward action=accept out-interface="$iface_name" src-address="$lan_cidr" connection-state=established,related comment="WGROUTER $iface_name LAN return" place-before=0
 EOF
     chmod 600 "$export_file"
     printf '%s\n' "$export_file"
@@ -455,7 +455,7 @@ delete_client() {
     mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
     
     # 删除客户端文件
-    rm -f "$client_file" "${client_file}.png"
+    rm -f "$client_file" "${client_file}.png" "${client_file%.conf}.rsc"
     
     # 重新加载配置
     wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null
