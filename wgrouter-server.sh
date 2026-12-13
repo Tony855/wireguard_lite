@@ -378,18 +378,18 @@ export_routeros_config() {
     client_private=$(awk -F= '/^[[:space:]]*PrivateKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$client_file")
     psk=$(awk -F= '/^[[:space:]]*PresharedKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$client_file")
     server_private=$(awk -F= '/^[[:space:]]*PrivateKey[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print; exit }' "$conf")
-    endpoint=$(cat "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" 2>/dev/null | tr -d '\r')
+    endpoint=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null | tr -d '\r')
     listen_port=$(awk -F= '/^[[:space:]]*ListenPort[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); print $2; exit }' "$conf")
     valid_ipv4 "$client_ip" && valid_ipv4 "$endpoint" && valid_port "$listen_port" || return 1
     [[ -n "$client_private" && -n "$psk" && -n "$server_private" ]] || return 1
     server_public=$(printf '%s\n' "$server_private" | wg pubkey) || return 1
-    iface_name="wg-\${client_ip##*.}"
+    iface_name="wg-${client_ip##*.}"
     export_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.rsc"
     cat > "$export_file" <<EOF
 # WireGuard RouterOS import for $client_name
 # LAN: $lan_cidr
 /interface/wireguard
-add name="$iface_name" listen-port=51821 mtu=1420 private-key="$client_private"
+add name="$iface_name" mtu=1420 private-key="$client_private"
 
 /ip/address
 add address="$client_ip/24" interface="$iface_name"
