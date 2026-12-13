@@ -113,22 +113,44 @@ rollback_ip_allocation() {
 # 核心功能
 # ========================
 generate_client_ip() {
-    local subnet=$(echo "$SUBNET" | cut -d',' -f1)
-    local existing_ips=($(awk -F'[ ,/]' '/^\[Peer\]/ { flag=1 } flag && /AllowedIPs/ { print $3; flag=0 }' "$CONFIG_DIR/$FIXED_IFACE.conf" 2>/dev/null | sort -u))
-    
-    local network_info=$(sipcalc "$subnet" 2>/dev/null)
-    local network=$(echo "$network_info" | grep "Network address" | awk '{print $4}')
-    local broadcast=$(echo "$network_info" | grep "Broadcast address" | awk '{print $4}')
-    
+    local subnet="${SUBNET%%,*}" network_info network broadcast candidate_ip
+    local config="$CONFIG_DIR/$FIXED_IFACE.conf"
+    network_info=$(sipcalc "$subnet" 2>/dev/null)
+    network=$(awk '/Network address/ {print $4; exit}' <<< "$network_info")
+    broadcast=$(awk '/Broadcast address/ {print $4; exit}' <<< "$network_info")
+    [[ -n "$network" && -n "$broadcast" ]] || {
+        echo "错误: 无法解析 WireGuard 子网 $subnet"
+        return 1
+    }
+
     for i in $(seq 2 254); do
         candidate_ip="${network%.*}.$i"
         [[ "$candidate_ip" == "$broadcast" ]] && continue
-        if ! [[ " ${existing_ips[@]} " =~ " $candidate_ip " ]]; then
+        if ! python3 - "$candidate_ip" "$config" <<'PY'
+import ipaddress, re, sys
+address = ipaddress.ip_address(sys.argv[1])
+try:
+    lines = open(sys.argv[2], encoding="utf-8").read().splitlines()
+except OSError:
+    sys.exit(1)
+for line in lines:
+    match = re.match(r"^\s*AllowedIPs\s*=\s*(.*)$", line, re.IGNORECASE)
+    if not match:
+        continue
+    for value in match.group(1).split(","):
+        try:
+            if address in ipaddress.ip_network(value.strip(), strict=False):
+                sys.exit(0)
+        except ValueError:
+            continue
+sys.exit(1)
+PY
+        then
             echo "$candidate_ip"
             return 0
         fi
     done
-    
+
     echo "错误: 子网IP已耗尽"
     log "子网IP耗尽"
     return 1
@@ -472,14 +494,19 @@ valid_port() {
     [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
 }
 valid_ipv4_cidr() {
-    local cidr="$1" ip prefix a b c d octet
-    [[ "$cidr" =~ ^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
-    ip="${cidr%/*}"; prefix="${cidr#*/}"
-    IFS=. read -r a b c d <<< "$ip"
-    for octet in "$a" "$b" "$c" "$d"; do (( 10#$octet <= 255 )) || return 1; done
-    [[ "$prefix" != "0" ]] || return 1
-    [[ "$ip" != "0.0.0.0" && "$ip" != "255.255.255.255" ]]
+    python3 - "$1" <<'PY'
+import ipaddress, sys
+try:
+    network = ipaddress.ip_network(sys.argv[1], strict=True)
+except ValueError:
+    sys.exit(1)
+if network.version != 4 or network.prefixlen == 0:
+    sys.exit(1)
+if network.network_address.is_unspecified or network.network_address.is_multicast:
+    sys.exit(1)
+PY
 }
+
 cidr_overlaps_existing_peers() {
     local candidate="$1" conf="$2"
     python3 - "$candidate" "$conf" <<'PY'
@@ -490,7 +517,7 @@ try:
 except OSError:
     sys.exit(1)
 for line in lines:
-    m=re.match(r"\\s*AllowedIPs\\s*=\\s*(.*)", line)
+    m=re.match(r"^\\s*AllowedIPs\\s*=\\s*(.*)$", line, re.IGNORECASE)
     if not m: continue
     for item in m.group(1).split(","):
         item=item.strip()
@@ -512,7 +539,7 @@ dnat_apply_rule() {
     fi
     local rc=0
     iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
-    iptables -t nat "$action" POSTROUTING -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m comment --comment "$mark" -j SNAT --to-source "$snat_ip" || rc=1
+    iptables -t nat "$action" POSTROUTING -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate DNAT -m comment --comment "$mark" -j SNAT --to-source "$snat_ip" || rc=1
     iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
     iptables "$forward_action" FORWARD "${forward_position[@]}" -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
     return "$rc"
@@ -523,11 +550,11 @@ dnat_hook_lines() {
     cat <<EOF
 # WGROUTER-DNAT-BEGIN|$id|$proto|$ext_if|$ext_port|$target_ip|$target_port|$snat_ip
 PostUp = iptables -t nat -A PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
-PostUp = iptables -t nat -A POSTROUTING -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m comment --comment $mark -j SNAT --to-source $snat_ip
+PostUp = iptables -t nat -A POSTROUTING -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate DNAT -m comment --comment $mark -j SNAT --to-source $snat_ip
 PostUp = iptables -I FORWARD 1 -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 PostUp = iptables -I FORWARD 1 -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 PostDown = iptables -t nat -D PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
-PostDown = iptables -t nat -D POSTROUTING -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m comment --comment $mark -j SNAT --to-source $snat_ip
+PostDown = iptables -t nat -D POSTROUTING -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate DNAT -m comment --comment $mark -j SNAT --to-source $snat_ip
 PostDown = iptables -D FORWARD -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 PostDown = iptables -D FORWARD -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 # WGROUTER-DNAT-END|$id
@@ -536,7 +563,7 @@ EOF
 add_dnat_rule() {
     local conf="$CONFIG_DIR/$FIXED_IFACE.conf" ext_if target_ip ext_port target_port proto id p snat_ip
     [[ -f "$conf" ]] || { echo "错误: 请先创建接口 $FIXED_IFACE"; return 1; }
-    snat_ip=$(sed -nE 's/^Address[[:space:]]*=[[:space:]]*([0-9.]+)\\/.*/\\1/p' "$conf" | head -n1)
+    snat_ip=$(awk -F= '/^[[:space:]]*Address[[:space:]]*=/ { gsub(/[[:space:]]/, "", $2); split($2, a, "/"); print a[1]; exit }' "$conf")
     valid_ipv4 "$snat_ip" || { echo "错误: 无法从 WireGuard 接口配置读取有效 IPv4 地址"; return 1; }
     ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
     [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]+$ ]] || { echo "错误: 无法识别默认出口网卡"; return 1; }
@@ -550,6 +577,10 @@ add_dnat_rule() {
     valid_ipv4 "$target_ip" || { echo "错误: 目标 IPv4 地址无效"; return 1; }
     read -r -p "输入内网目标端口: " target_port
     valid_port "$target_port" || { echo "错误: 目标端口无效"; return 1; }
+    if ! ip -4 route get "$target_ip" 2>/dev/null | grep -Eq "(^|[[:space:]])dev[[:space:]]+$FIXED_IFACE([[:space:]]|$)"; then
+        echo "错误: 目标地址 $target_ip 当前没有经 $FIXED_IFACE 的路由。请先在服务器端 Peer AllowedIPs 登记 RouterOS 后方 LAN 网段。"
+        return 1
+    fi
     local marker existing_id existing_proto existing_if existing_port existing_target existing_target_port conflict=0
     while IFS='|' read -r marker existing_id existing_proto existing_if existing_port existing_target existing_target_port; do
         [[ "$marker" == "# WGROUTER-DNAT-BEGIN" && "$existing_port" == "$ext_port" ]] || continue
