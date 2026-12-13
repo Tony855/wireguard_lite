@@ -9,6 +9,25 @@ pass() { printf 'PASS: %s\n' "$*"; }
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 
+# Atomic replacement failures must preserve the original file and clean temp files.
+atomic_fixture=$(mktemp -d)
+atomic_file="$atomic_fixture/state.json"
+printf '%s\n' '{"before":"preserved"}' > "$atomic_file"
+mv() { return 1; }
+if atomic_jq "$atomic_file" --arg value "after" '.state = $value'; then
+    fail "atomic_jq reported success when rename failed"
+fi
+[[ "$(cat "$atomic_file")" == '{"before":"preserved"}' ]] || fail "atomic_jq damaged original file after rename failure"
+if compgen -G "\${atomic_file}.*" >/dev/null; then fail "atomic_jq left a temporary file after rename failure"; fi
+if atomic_write_str "$atomic_file" '{"changed":"no"}'; then
+    fail "atomic_write_stdin reported success when rename failed"
+fi
+[[ "$(cat "$atomic_file")" == '{"before":"preserved"}' ]] || fail "atomic_write_stdin damaged original file after rename failure"
+if compgen -G "\${atomic_file}.*" >/dev/null; then fail "atomic_write_stdin left a temporary file after rename failure"; fi
+unset -f mv
+rm -rf "$atomic_fixture"
+pass "atomic JSON and text write failures preserve original files and clean temporary files"
+
 source "$script"
 # Keep unit tests independent of privileged system log paths.
 err() { :; }
