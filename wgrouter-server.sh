@@ -459,11 +459,12 @@ valid_port() {
 }
 dnat_apply_rule() {
     local action="$1" proto="$2" ext_if="$3" ext_port="$4" target_ip="$5" target_port="$6" id="$7"
-    local mark="wgrouter-dnat-$id"
+    local mark="wgrouter-dnat-$id" forward_action="$action"
+    [[ "$action" == "-A" ]] && forward_action="-I"
     local rc=0
     iptables -t nat "$action" PREROUTING -i "$ext_if" -p "$proto" --dport "$ext_port" -m comment --comment "$mark" -j DNAT --to-destination "$target_ip:$target_port" || rc=1
-    iptables "$action" FORWARD -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
-    iptables "$action" FORWARD -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    iptables "$forward_action" FORWARD 1 -i "$ext_if" -o "$FIXED_IFACE" -p "$proto" -d "$target_ip" --dport "$target_port" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
+    iptables "$forward_action" FORWARD 1 -i "$FIXED_IFACE" -o "$ext_if" -p "$proto" -s "$target_ip" --sport "$target_port" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$mark" -j ACCEPT || rc=1
     return "$rc"
 }
 dnat_hook_lines() {
@@ -472,7 +473,7 @@ dnat_hook_lines() {
     cat <<EOF
 # WGROUTER-DNAT-BEGIN|$id|$proto|$ext_if|$ext_port|$target_ip|$target_port
 PostUp = iptables -t nat -A PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
-PostUp = iptables -A FORWARD -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
+PostUp = iptables -I FORWARD 1 -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 PostUp = iptables -A FORWARD -i $FIXED_IFACE -o $ext_if -p $proto -s $target_ip --sport $target_port -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
 PostDown = iptables -t nat -D PREROUTING -i $ext_if -p $proto --dport $ext_port -m comment --comment $mark -j DNAT --to-destination $target_ip:$target_port
 PostDown = iptables -D FORWARD -i $ext_if -o $FIXED_IFACE -p $proto -d $target_ip --dport $target_port -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment $mark -j ACCEPT
@@ -495,10 +496,17 @@ add_dnat_rule() {
     valid_ipv4 "$target_ip" || { echo "错误: 目标 IPv4 地址无效"; return 1; }
     read -r -p "输入内网目标端口: " target_port
     valid_port "$target_port" || { echo "错误: 目标端口无效"; return 1; }
-    if grep -Eq "^# WGROUTER-DNAT-BEGIN\\|[^|]*\\|[^|]*\\|[^|]*\\|$ext_port\\|" "$conf"; then
-        echo "错误: 该公网端口已有 DNAT 规则"; return 1
+    local marker existing_id existing_proto existing_if existing_port existing_target existing_target_port conflict=0
+    while IFS='|' read -r marker existing_id existing_proto existing_if existing_port existing_target existing_target_port; do
+        [[ "$marker" == "# WGROUTER-DNAT-BEGIN" && "$existing_port" == "$ext_port" ]] || continue
+        for p in $proto; do
+            [[ "$existing_proto" == "$p" ]] && conflict=1
+        done
+    done < "$conf"
+    if (( conflict )); then
+        echo "错误: 相同协议的公网入口端口已被占用"; return 1
     fi
-    id="$(date +%s)-$-$ext_port"
+    id="$(date +%s)-$RANDOM-$ext_port"
     backup_config
     local -a added_protos=()
     for p in $proto; do
