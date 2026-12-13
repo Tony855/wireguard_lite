@@ -96,10 +96,11 @@ pass "per-device SNAT mappings remain independent"
 
 MOCK_RULES=()
 _add_forward wg0 eth0 || fail "Conntrack forwarding rule setup failed"
-[ "${#MOCK_RULES[@]}" -eq 3 ] || fail "expected INVALID drop, outbound, and return Conntrack rules"
+[ "${#MOCK_RULES[@]}" -eq 4 ] || fail "expected INVALID drop, outbound, return, and inbound deny Conntrack rules"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'WG_FORWARD -m conntrack --ctstate INVALID -j DROP' || fail "INVALID state is not dropped"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'WG_FORWARD -i wg0 -o eth0 -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT' || fail "outbound Conntrack rule incorrect"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'WG_FORWARD -i eth0 -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' || fail "return path is not restricted to established/related"
+printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'WG_FORWARD -i eth0 -o wg0 -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP' || fail "new/untracked WAN-to-WireGuard traffic is not explicitly denied"
 if printf '%s\n' "${MOCK_RULES[@]}" | grep -Eq -- '-i eth0 .*--ctstate (NEW|NEW,ESTABLISHED)'; then
     fail "WAN-initiated new inbound sessions are allowed"
 fi
@@ -117,6 +118,14 @@ unset 'MOCK_FAIL_RULE'
 [ "${#MOCK_RULES[@]}" -eq 1 ] || fail "failed setup left a partial outbound rule"
 [[ "${MOCK_RULES[0]}" == 'WG_FORWARD -m conntrack --ctstate INVALID -j DROP' ]] || fail "failure cleanup removed or altered global INVALID guard"
 pass "return-path failure removes partial per-interface forwarding state"
+
+MOCK_RULES=()
+MOCK_FAIL_RULE='WG_FORWARD -i eth0 -o wg8 -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP'
+if _add_forward wg8 eth0; then fail "inbound deny rule failure was reported as success"; fi
+unset 'MOCK_FAIL_RULE'
+[ "${#MOCK_RULES[@]}" -eq 1 ] || fail "failed inbound deny setup left partial interface rules"
+[[ "${MOCK_RULES[0]}" == 'WG_FORWARD -m conntrack --ctstate INVALID -j DROP' ]] || fail "failed inbound deny setup altered the global invalid guard"
+pass "inbound deny failure rolls back all partial interface rules"
 
 
 
