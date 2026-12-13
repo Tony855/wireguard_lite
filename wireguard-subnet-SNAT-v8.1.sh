@@ -536,7 +536,7 @@ reconcile_impl() {
     fi
     if ! apply_nft_batch "$batch"; then
         rm -f "$batch"
-        printf '%s\\n' "nftables transaction validation/application failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        printf '%s\n' "nftables transaction validation/application failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
         err "nftables 事务验证或应用失败；内核事务失败时保留事务前规则，请检查 nftables 错误"
         return 1
     fi
@@ -1276,6 +1276,32 @@ health_check_impl() {
     nft list chain ip wg_subnet postrouting >/dev/null 2>&1 || {
         warn "nftables SNAT chain 缺失"; issues=$((issues + 1))
     }
+    if nft list chain ip wg_subnet forward 2>/dev/null | grep -Fq 'type filter hook forward'; then
+        :
+    else
+        warn "nftables forward 不是预期的 filter base chain"; issues=$((issues + 1))
+    fi
+    if nft list chain ip wg_subnet input 2>/dev/null | grep -Fq 'type filter hook input'; then
+        :
+    else
+        warn "nftables input 不是预期的 filter base chain"; issues=$((issues + 1))
+    fi
+    if nft list chain ip wg_subnet postrouting 2>/dev/null | grep -Fq 'type nat hook postrouting'; then
+        :
+    else
+        warn "nftables postrouting 不是预期的 NAT base chain"; issues=$((issues + 1))
+    fi
+    if [ -n "$wan" ]; then
+        local managed_rules
+        managed_rules=$(nft -a list table ip wg_subnet 2>/dev/null | grep 'comment "wg-subnet-managed"' || true)
+        while IFS= read -r rule; do
+            [ -n "$rule" ] || continue
+            if [[ "$rule" != *"iifname \"$wan\" "* && "$rule" != *"oifname \"$wan\" "* ]]; then
+                warn "发现旧 WAN 或非当前 WAN 的脚本托管规则: $rule"
+                issues=$((issues + 1))
+            fi
+        done <<< "$managed_rules"
+    fi
     if [ -f "${STATE_DIR}/reconcile_failed" ]; then
         warn "上次 nftables reconcile 失败: $(cat "${STATE_DIR}/reconcile_failed" 2>/dev/null)"
         issues=$((issues + 1))
