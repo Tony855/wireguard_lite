@@ -1759,28 +1759,46 @@ uninstall_all_impl() {
 
     for iface in "${interfaces[@]}"; do
         [ -n "$iface" ] || continue
-        rm -f "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json"
-        rm -rf "${CLIENT_DIR}/${iface}"
+        rm -f "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json" || {
+            err "删除接口配置或映射失败，保留所有权状态以便重试: $iface"
+            return 1
+        }
+        rm -rf "${CLIENT_DIR}/${iface}" || {
+            err "删除接口客户端目录失败，保留所有权状态以便重试: $iface"
+            return 1
+        }
     done
     if [ -f "${STATE_DIR}/public_ip_pool_owned" ]; then
-        rm -f "$PUBLIC_IP_FILE"
+        rm -f "$PUBLIC_IP_FILE" || {
+            err "删除本脚本创建的公网 IP 池失败，保留状态目录以便重试"
+            return 1
+        }
     else
         warn "公网 IP 池没有本脚本创建凭据，保留用户文件: $PUBLIC_IP_FILE"
     fi
     if [ -f "$SYSCTL_FILE" ]; then
         if grep -q "^# Managed-By: wg-subnet$" "$SYSCTL_FILE"; then
-            rm -f "$SYSCTL_FILE"
+            rm -f "$SYSCTL_FILE" || {
+                err "删除本脚本 sysctl 配置失败，保留状态目录以便重试"
+                return 1
+            }
         else
             warn "sysctl 文件不属于本脚本，保留: $SYSCTL_FILE"
         fi
     fi
     if [ -f "$SELF_INSTALL_PATH" ] && grep -q "^# WireGuard Subnet SNAT" "$SELF_INSTALL_PATH"; then
-        rm -f "$SELF_INSTALL_PATH"
+        rm -f "$SELF_INSTALL_PATH" || {
+            err "删除本脚本安装文件失败，保留状态目录以便重试"
+            return 1
+        }
     else
         warn "安装路径不存在或不属于本脚本，未删除: $SELF_INSTALL_PATH"
     fi
-    rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9]
-    rm -rf "$STATE_DIR"
+    rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9] || warn "部分日志文件未能删除"
+    rm -rf "$STATE_DIR" || {
+        err "删除本脚本状态目录失败；接口配置已清理，请修复权限后重试"
+        return 1
+    }
     rmdir "$CLIENT_DIR" 2>/dev/null || true
     ok "本脚本资源卸载完成；未删除 /etc/wireguard、其他 WireGuard 配置、全局防火墙规则或共享依赖"
     warn "没有卸载 nftables、wireguard-tools、jq 等共享系统软件包；运行时 ip_forward 保持当前值，避免影响其他转发服务"
