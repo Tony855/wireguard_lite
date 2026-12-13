@@ -22,15 +22,6 @@ log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
 
-validate_ip() {
-    local ip=$1
-    if ! [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "错误: IP格式无效"
-        return 1
-    fi
-    return 0
-}
-
 backup_config() {
     cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak" 2>/dev/null && \
     chmod 600 "$CONFIG_DIR/$FIXED_IFACE.conf.bak"
@@ -274,47 +265,6 @@ PresharedKey = $client_preshared
 AllowedIPs = $client_ip/32
 EOF
 
-    read -p "是否为该客户端指定独立公网IP？(y/N) " custom_ip
-    if [[ $custom_ip =~ ^[Yy]$ ]]; then
-        read -p "输入自定义公网IP: " client_nat_ip
-        if ! validate_ip "$client_nat_ip"; then
-            return 1
-        fi
-        
-        if ! grep -q "$client_nat_ip" "$PUBLIC_IP_FILE"; then
-            echo "警告: 该IP不在公网IP池中"
-            log "使用非池中公网IP: $client_nat_ip"
-        fi
-        
-        ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
-        [ -z "$ext_if" ] && {
-            echo "错误: 无法获取物理接口"
-            log "物理接口提取失败"
-            return 1
-        }
-        
-        # 添加独立SNAT规则
-        rule_up="iptables -t nat -I POSTROUTING 1 -s $client_ip/24 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        rule_down="iptables -t nat -D POSTROUTING -s $client_ip/24 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        
-        # 检查规则是否存在
-        if ! grep -qF "PostUp = $rule_up" "$tmp_conf"; then
-            awk -v rule="$rule_up" '/PostUp =/ && !modif {print; print "PostUp = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
-        fi
-        
-        if ! grep -qF "PostDown = $rule_down" "$tmp_conf"; then
-            awk -v rule="$rule_down" '/PostDown =/ && !modif {print; print "PostDown = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
-        fi
-        
-        if ! eval "$rule_up"; then
-            echo "错误: iptables规则添加失败"
-            log "iptables规则添加失败"
-            return 1
-        fi
-    fi
-
     # 保存配置
     chmod 600 "$tmp_conf"
     mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
@@ -360,7 +310,7 @@ EOF
     fi
 
     echo "客户端 $client_name 添加成功！"
-    echo "出口公网IP: ${client_nat_ip:-$public_ip}"
+    echo "出口公网IP: $public_ip"
     echo "配置文件: $client_file"
     echo "二维码: ${client_file}.png"
     log "客户端添加成功: $client_name"
