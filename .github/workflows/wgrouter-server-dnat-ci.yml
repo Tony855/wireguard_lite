@@ -27,7 +27,10 @@ jobs:
       - name: Install test dependency
         run: sudo apt-get update && sudo apt-get install -y python3 iproute2 iptables
       - name: Bash syntax
-        run: bash -n wgrouter-server.sh
+        run: |
+          bash -n wgrouter-server.sh
+          bash -n tests/test-wgrouter-server-dnat.sh
+          bash -n tests/test-wgrouter-dnat-netns.sh
       - name: RouterOS LAN and DNAT regression checks
         run: bash tests/test-wgrouter-server-dnat.sh
       - name: Isolated DNAT/SNAT network namespace integration
