@@ -809,9 +809,6 @@ if reconcile_impl 1; then fail "reconcile succeeded without a WAN interface"; fi
 [[ "$mock_nft_invocations" -eq 0 ]] || fail "WAN-less reconcile invoked nft"
 unset -f validate_public_ip_state get_wan_iface ensure_nftables nft
 pass "WAN-unavailable reconcile exits before nftables mutation"
- -N WG_FORWARD\\n-A WG_FORWARD -i wg0 -o eth0 -j ACCEPT'
-legacy_nat_rules=
-
 # Ambiguous same-name chains are not proof of ownership: leave the
 # persisted firewall file byte-for-byte intact and fail closed.
 ambiguous_rules_file=$(mktemp)
