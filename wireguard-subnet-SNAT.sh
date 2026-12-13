@@ -16,6 +16,7 @@ USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
 LOG_FILE="/var/log/wireguard-lite.log"
 LOCK_FILE="/run/lock/wireguard-lite.lock"
 SYSCTL_OWNED_FILE="/var/lib/wireguard-lite/sysctl-owned"
+BACKPORTS_OWNED_FILE="/var/lib/wireguard-lite/backports-created"
 
 # All operations that mutate interfaces, peer subnets, mappings, or IP reservations
 # share one exclusive lock. The worker runs in a subshell so the FD closes on return.
@@ -193,39 +194,45 @@ get_route_mapping() {
 install_persistence() {
     # 创建规则恢复脚本
     cat > /usr/local/bin/restore-wg-snat.sh <<'EOF'
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
+
 CONFIG_DIR="/etc/wireguard"
 LOG_FILE="/var/log/wireguard-lite.log"
 LOCK_FILE="/run/lock/wireguard-lite.lock"
-
 mkdir -p "$(dirname "$LOCK_FILE")"
 exec 9>"$LOCK_FILE"
-flock -x 9 || exit 1
+flock -x 9
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"; }
 
-log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
-}
-
-# 恢复映射对应的转发与SNAT规则；不启动管理员主动停止的接口
 WAN_IFACE=$(ip -4 route show default 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')
-if [ -z "$WAN_IFACE" ]; then
-    log "错误: 未检测到IPv4默认出口，跳过网络规则恢复"
-    exit 1
-fi
+[ -n "$WAN_IFACE" ] || { log "错误: 未检测到IPv4默认出口，跳过规则恢复"; exit 1; }
 sysctl -w net.ipv4.ip_forward=1 >/dev/null
 
 for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
-    [ ! -f "$route_mapping" ] && continue
-    iface=$(basename "$route_mapping" | sed 's/route_mappings_//; s/\.json//')
+    [ -f "$route_mapping" ] || continue
+    jq -e 'type == "object" and all(to_entries[]; (.key | type == "string") and (.value | type == "string"))' "$route_mapping" >/dev/null || {
+        log "错误: 映射文件无效: $route_mapping"
+        exit 1
+    }
+done
+
+for route_mapping in "$CONFIG_DIR"/route_mappings_*.json; do
+    [ -f "$route_mapping" ] || continue
+    iface=$(basename "$route_mapping" | sed 's/^route_mappings_//; s/\.json$//')
+    [[ "$iface" =~ ^[a-zA-Z0-9_=+.-]{1,15}$ ]] || { log "错误: 接口名无效: $iface"; exit 1; }
+    iptables -C FORWARD -i "$WAN_IFACE" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$WAN_IFACE" -o "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
+    iptables -C FORWARD -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    iptables -C FORWARD -i "$iface" -o "$WAN_IFACE" -j ACCEPT 2>/dev/null ||
+        iptables -I FORWARD 1 -i "$iface" -o "$WAN_IFACE" -j ACCEPT
     while read -r dip pub; do
         [ -n "$dip" ] && [ -n "$pub" ] || continue
-        iptables -C FORWARD -i "$iface" -o "$WAN_IFACE" -j ACCEPT 2>/dev/null ||
-            iptables -I FORWARD 1 -i "$iface" -o "$WAN_IFACE" -j ACCEPT
-        iptables -C FORWARD -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null ||
-            iptables -I FORWARD 1 -i "$WAN_IFACE" -o "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
         iptables -t nat -C POSTROUTING -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub" 2>/dev/null ||
             iptables -t nat -I POSTROUTING 1 -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub"
-    done < <(jq -r 'to_entries[] | "\(.key) \(.value)"' "$route_mapping")
+        iptables -t nat -C POSTROUTING -s "$dip" -o "$WAN_IFACE" -j SNAT --to-source "$pub" 2>/dev/null
+    done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' "$route_mapping")
 done
 EOF
 
@@ -293,8 +300,12 @@ install_dependencies() {
         
         # 对于Debian 10 (Buster) 和 11 (Bullseye)
         if [[ "$VERSION" == "10" || "$VERSION" == "11" ]]; then
-            # 添加backports源
-            echo "deb http://deb.debian.org/debian ${VERSION_CODENAME}-backports main" > /etc/apt/sources.list.d/backports.list
+            # Create backports only if the host does not already own a source file.
+            if [[ ! -e /etc/apt/sources.list.d/backports.list ]]; then
+                echo "deb http://deb.debian.org/debian ${VERSION_CODENAME}-backports main" > /etc/apt/sources.list.d/backports.list || return 1
+                mkdir -p "$(dirname "$BACKPORTS_OWNED_FILE")" || return 1
+                touch "$BACKPORTS_OWNED_FILE" || return 1
+            fi
             apt-get update >/dev/null 2>&1
             apt-get install -y -t ${VERSION_CODENAME}-backports wireguard-tools >/dev/null 2>&1
         else
@@ -303,12 +314,10 @@ install_dependencies() {
         fi
     elif [[ "$OS" == "ubuntu" ]]; then
         echo "检测到Ubuntu系统 $VERSION"
-        
-        # 安装PPA支持
-        apt-get install -y software-properties-common >/dev/null 2>&1
-        add-apt-repository -y ppa:wireguard/wireguard >/dev/null 2>&1
-        apt-get update >/dev/null 2>&1
-        apt-get install -y wireguard-tools >/dev/null 2>&1
+        apt-get install -y wireguard-tools >/dev/null 2>&1 || {
+            echo "错误: 当前 Ubuntu 软件源无法安装 wireguard-tools。" >&2
+            return 1
+        }
     else
         echo "错误: 不支持的操作系统: $OS"
         log "不支持的操作系统: $OS"
@@ -1001,22 +1010,23 @@ WARNING
     rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6 /etc/iptables/ip6tables.rules
     systemctl daemon-reload || return 1
 
-    # Remove the exact kernel tuning entries this installer appends.
-    if [[ -f /etc/sysctl.conf ]]; then
+    # Remove only sysctl entries recorded as newly added by this installer.
+    if [[ -f "$SYSCTL_OWNED_FILE" && -f /etc/sysctl.conf ]]; then
         sysctl_tmp=$(mktemp) || return 1
-        awk '!/^[[:space:]]*net\.ipv4\.ip_forward=1[[:space:]]*$/ &&
-             !/^[[:space:]]*net\.core\.default_qdisc=fq[[:space:]]*$/ &&
-             !/^[[:space:]]*net\.ipv4\.tcp_congestion_control=bbr[[:space:]]*$/' \
-             /etc/sysctl.conf > "$sysctl_tmp" || { rm -f "$sysctl_tmp"; return 1; }
+        awk 'NR==FNR { owned[$0]=1; next } !($0 in owned)' "$SYSCTL_OWNED_FILE" /etc/sysctl.conf > "$sysctl_tmp" || {
+            rm -f "$sysctl_tmp"
+            return 1
+        }
         cat "$sysctl_tmp" > /etc/sysctl.conf || { rm -f "$sysctl_tmp"; return 1; }
-        rm -f "$sysctl_tmp"
+        rm -f "$sysctl_tmp" "$SYSCTL_OWNED_FILE"
+        sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
     fi
-
+    if [[ -f "$BACKPORTS_OWNED_FILE" ]]; then
+        rm -f /etc/apt/sources.list.d/backports.list "$BACKPORTS_OWNED_FILE"
+    fi
+    rm -rf "$(dirname "$SYSCTL_OWNED_FILE")"
     rm -rf "$CONFIG_DIR" || return 1
     rm -f /var/log/wireguard-lite.log /run/lock/wireguard-lite.lock
-    rm -f /etc/apt/sources.list.d/backports.list
-    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.list
-    rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.sources
 
     if command -v apt-get >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
@@ -1031,10 +1041,6 @@ WARNING
             return 1
         }
         fi
-        apt-get autoremove -y --purge || {
-            echo "错误: 孤立依赖清理失败。" >&2
-            return 1
-        }
     fi
 
     echo "WireGuard 完全卸载完成：接口、配置、客户端数据、IP池、映射、恢复任务和持久化防火墙文件已清理。"
