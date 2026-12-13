@@ -73,9 +73,10 @@ iptables() {
 }
 wan=$(ensure_forwarding_rules wg0) || fail "standard forward/return rules failed"
 [[ "$wan" == eth0 ]] || fail "default WAN interface detection failed"
-[[ "${#MOCK_RULES[@]}" -eq 2 ]] || fail "expected outbound and conntrack return rules"
+[[ "${#MOCK_RULES[@]}" -eq 3 ]] || fail "expected outbound, conntrack return, and inbound deny rules"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'FORWARD -i wg0 -o eth0 -j ACCEPT' || fail "WireGuard outbound rule missing"
 printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'FORWARD -i eth0 -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' || fail "Conntrack return rule missing"
+printf '%s\n' "${MOCK_RULES[@]}" | grep -Fq 'FORWARD -i eth0 -o wg0 -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP' || fail "new/untracked WAN-to-WireGuard traffic is not explicitly denied"
 if printf '%s\\n' "${MOCK_RULES[@]}" | grep -Eq 'FORWARD -i eth0 -o wg0( |$).* -j ACCEPT'; then fail "unsolicited WAN-to-WireGuard traffic allowed"; fi
 pass "main entry point standard routing and Conntrack return path"
 
