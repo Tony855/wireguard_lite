@@ -84,7 +84,8 @@ printf '%s\n' '198.51.100.40' > "$USED_IP_FILE"
 printf '%s\n' '198.51.100.40' > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
 printf '%s\n' '[Interface]' > "$CONFIG_DIR/$FIXED_IFACE.conf"
 systemctl() { return 0; }
-iptables-save() { :; }
+iptables-save() { printf '%s\\n' '-A POSTROUTING -s 10.222.222.0/24 -o eth0 -j SNAT --to-source 198.51.100.40'; }
+iptables() { :; }
 delete_interface <<< 'y' >/dev/null
 [[ ! -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]]
 [[ ! -e "$CONFIG_DIR/${FIXED_IFACE}_public_ip" ]]
