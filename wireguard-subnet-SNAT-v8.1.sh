@@ -1297,10 +1297,10 @@ health_check_impl() {
         warn "发现旧版 WG_DNAT 仍挂载 PREROUTING"
         issues=$((issues + 1))
     fi
-    local f
+
+    local f iface port dip pub
     for f in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$f" ] || continue
-        local iface
         iface=$(basename "$f" | sed 's/^route_mappings_//; s/\.json$//')
         conf_exists "$iface" || {
             warn "接口 $iface 有映射但配置缺失"
@@ -1308,8 +1308,6 @@ health_check_impl() {
             continue
         }
 
-        # INPUT 端口检查
-        local port
         port=$(iface_listen_port "$iface")
         if [ -n "$port" ] && [ -n "$wan" ]; then
             iptables -C INPUT -i "$wan" -p udp --dport "$port" -j ACCEPT 2>/dev/null || {
@@ -1336,10 +1334,17 @@ health_check_impl() {
                 warn "发现不安全的 WAN -> $iface 无状态 ACCEPT 规则"
                 issues=$((issues + 1))
             }
-        fi
 
-        if [ -n "$wan" ]; then
-            while IFS=    done
+            while IFS=$'\t' read -r dip pub; do
+                [ -n "$dip" ] && [ -n "$pub" ] || continue
+                iptables -t nat -C "$CHAIN_SNAT" -s "$dip" -o "$wan" \
+                    -j SNAT --to-source "$pub" 2>/dev/null || {
+                    warn "缺少 SNAT: $dip => $pub"
+                    issues=$((issues + 1))
+                }
+            done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
+        fi
+    done
 
     [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = "1" ] || {
         warn "ip_forward 未开启"; issues=$((issues + 1))
@@ -1352,7 +1357,6 @@ health_check_impl() {
     warn "发现 $issues 个问题, 建议执行菜单 10 (reconcile)"
     return 1
 }
-
 diagnose_impl() {
     local iface; iface=$(select_interface) || return $?
 
