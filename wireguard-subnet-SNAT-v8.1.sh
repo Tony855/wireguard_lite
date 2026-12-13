@@ -487,7 +487,7 @@ validate_nft_ifname() {
 nft_chain_rules_are_owned() {
     local chain="$1" dump
     dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || return 1
-    printf '%s\\n' "$dump" | awk '
+    printf '%s\n' "$dump" | awk '
         /^[[:space:]]*(table|chain|type|policy)[[:space:]]/ { next }
         /^[[:space:]]*[{}][[:space:]]*$/ { next }
         NF && $0 !~ /comment "wg-subnet-managed"/ { bad = 1 }
@@ -498,7 +498,7 @@ nft_chain_rules_are_owned() {
 nft_table_ownership_valid() {
     local dump chain
     dump=$(nft list table ip wg_subnet 2>/dev/null) || return 1
-    printf '%s\\n' "$dump" | awk '
+    printf '%s\n' "$dump" | awk '
         /^[[:space:]]*(chain|set|map|flowtable|counter|quota|ct[[:space:]]+helper|limit|meter|synproxy)[[:space:]]/ {
             if ($1 != "chain" || ($2 != "forward" && $2 != "input" && $2 != "postrouting")) bad = 1
         }
