@@ -118,10 +118,10 @@ pass "public IPv4 pool validation rejects private, CGNAT, documentation, invalid
 # Static regression guards: full system-level WireGuard uninstall is intentional.
 uninstall_body="$(sed -n '/^uninstall_wireguard_locked() {/,/^}/p' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh")"
 [[ -n "$uninstall_body" ]] || fail "uninstall function not found"
-for required in '[[ "$confirm" == "YES" ]]' 'systemctl disable --now "wg-quick@$iface"' 'rm -rf "$CONFIG_DIR"' 'rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6' 'apt-get purge -y' 'apt-get autoremove -y --purge' 'remove_device_snat "$dip" "$pub"'; do
+for required in '[[ "$confirm" == "YES" ]]' 'systemctl disable --now "wg-quick@$iface"' 'rm -rf "$CONFIG_DIR"' 'rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6' 'apt-get purge -y' 'SYSCTL_OWNED_FILE' 'remove_device_snat "$dip" "$pub"'; do
     grep -Fq "$required" <<< "$uninstall_body" || fail "full uninstall operation missing: $required"
 done
-for forbidden in 'iptables -F' 'iptables -t nat -F' 'ip6tables -F'; do
+for forbidden in 'iptables -F' 'iptables -t nat -F' 'ip6tables -F' 'apt-get autoremove'; do
     if grep -Fq "$forbidden" <<< "$uninstall_body"; then fail "uninstall flushes unrelated firewall rules: $forbidden"; fi
 done
 pass "full uninstall is explicit, destructive, and avoids flushing unrelated live firewall chains"
@@ -135,6 +135,8 @@ mkdir -p "$CONFIG_DIR"
 printf '[Interface]\n' > "$CONFIG_DIR/wg0.conf"
 MOCK_SYSTEMCTL_CALLS=0
 systemctl() { MOCK_SYSTEMCTL_CALLS=$((MOCK_SYSTEMCTL_CALLS + 1)); return 1; }
+iptables() { return 1; }
+iptables-save() { return 0; }
 wg() { [[ "$1" == "show" && "$2" == "interfaces" ]] && printf 'wg0\n'; }
 wg-quick() { return 1; }
 ip() { return 1; }
@@ -150,9 +152,9 @@ if grep -Fq '\\n    rm -f /etc/apt/sources.list.d/wireguard-ubuntu' "$SCRIPT_DIR
     fail "apt source cleanup contains literal \\n separators"
 fi
 grep -Fq 'rm -f /etc/apt/sources.list.d/backports.list' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "backports source cleanup missing"
-grep -Fq 'rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.list' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "Ubuntu WireGuard list cleanup missing"
-grep -Fq 'rm -f /etc/apt/sources.list.d/wireguard-ubuntu-wireguard-*.sources' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "Ubuntu WireGuard sources cleanup missing"
-pass "apt source cleanup commands are separate and regression-guarded"
+grep -Fq 'if [[ -f "$BACKPORTS_OWNED_FILE" ]]' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh" || fail "backports cleanup is not ownership-guarded"
+if grep -Fq 'ppa:wireguard/wireguard' "$SCRIPT_DIR/wireguard-subnet-SNAT.sh"; then fail "main installer still adds the third-party WireGuard PPA"; fi
+pass "apt source cleanup is ownership-guarded and no third-party PPA is added"
 
 # Historical WAN cleanup: forwarding rules must be removed independent of current default route.
 forward_harness="$TMP_DIR/forward-harness.sh"
