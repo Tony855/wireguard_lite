@@ -113,14 +113,14 @@ owned_config=$(mktemp -d)
 owned_state=$(mktemp -d)
 record_managed_interface wg0 "$owned_state" || fail "cannot record owned interface"
 printf '{}' > "$owned_config/route_mappings_wg1.json"
-printf '%s\\n' '# Managed-By: wg-subnet' '[Interface]' > "$owned_config/wg2.conf"
-printf '%s\\n' '[Interface]' > "$owned_config/wg3.conf"
+printf '%s\n' '# Managed-By: wg-subnet' '[Interface]' > "$owned_config/wg2.conf"
+printf '%s\n' '[Interface]' > "$owned_config/wg3.conf"
 mapfile -t owned_ifaces < <(list_managed_interfaces "$owned_config" "$owned_state")
 [[ "${#owned_ifaces[@]}" -eq 3 ]] || fail "owned interface discovery missed or overclaimed interfaces"
-printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg0 || fail "manifest interface missing"
-printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg1 || fail "legacy mapping interface missing"
-printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg2 || fail "marked config interface missing"
-if printf '%s\\n' "${owned_ifaces[@]}" | grep -Fxq wg3; then fail "unowned WireGuard config was claimed"; fi
+printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg0 || fail "manifest interface missing"
+printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg1 || fail "legacy mapping interface missing"
+printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg2 || fail "marked config interface missing"
+if printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg3; then fail "unowned WireGuard config was claimed"; fi
 forget_managed_interface wg0 "$owned_state" || fail "cannot forget removed interface"
 if grep -Fxq wg0 "$owned_state/managed_interfaces" 2>/dev/null; then fail "removed interface remains in ownership manifest"; fi
 rm -rf "$owned_config" "$owned_state"
@@ -146,7 +146,7 @@ grep -Fq "type filter hook input" <<< "$health_body" || fail "health check does 
 grep -Fq "type nat hook postrouting" <<< "$health_body" || fail "health check does not validate NAT base-chain type"
 grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
 grep -Fq "printf '%s\\\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
-grep -Fq "printf '%s\\n' \"nftables transaction validation/application failed\"" "$script" || fail "reconcile failure marker write missing"
+grep -Fq "printf '%s\n' \"nftables transaction validation/application failed\"" "$script" || fail "reconcile failure marker write missing"
 pass "nftables base-chain, stale-WAN and failure-marker health checks"
 
 # WAN and every mapped interface must be validated before creating or mutating
@@ -286,7 +286,7 @@ pass "cross-interface tunnel IP uniqueness checks"
 
 # Used public IP enumeration must work under set -u and accept an isolated
 # config root, otherwise allocated addresses can be offered again.
-printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 mapfile -t used_public < <(_list_used_public_ips "$tmp_config")
 [[ "${#used_public[@]}" -eq 1 && "${used_public[0]}" == "1.1.1.1" ]] || \
     fail "used public IP lookup failed under strict unset-variable handling"
@@ -382,7 +382,7 @@ pass "cross-interface tunnel IP uniqueness checks"
 
 # Used public IP enumeration must work under set -u and accept an isolated
 # config root, otherwise allocated addresses can be offered again.
-printf '%s\\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"1.1.1.1"}' > "$tmp_config/route_mappings_wg0.json"
 mapfile -t used_public < <(_list_used_public_ips "$tmp_config")
 [[ "${#used_public[@]}" -eq 1 && "${used_public[0]}" == "1.1.1.1" ]] || \
     fail "used public IP lookup failed under strict unset-variable handling"
