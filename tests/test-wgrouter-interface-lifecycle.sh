@@ -73,6 +73,26 @@ fi
 [[ ! -e "$CONFIG_DIR/${FIXED_IFACE}_public_ip" ]]
 [[ ! -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]]
 
+# Failed service startup: release the reservation and remove both generated
+# files, including the persisted public-IP marker.
+CONFIG_DIR="$tmp_root/start-failure"
+PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
+USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
+LOG_FILE="$tmp_root/start-failure.log"
+mkdir -p "$CONFIG_DIR"
+printf '%s\\n' '198.51.100.35' > "$PUBLIC_IP_FILE"
+: > "$USED_IP_FILE"
+ip() { printf '%s\\n' 'default via 198.51.100.1 dev eth0'; }
+systemctl() { return 1; }
+if create_interface >/dev/null 2>&1; then
+    echo "create_interface succeeded when wg-quick service startup failed" >&2
+    exit 1
+fi
+[[ ! -s "$USED_IP_FILE" ]]
+[[ ! -e "$CONFIG_DIR/${FIXED_IFACE}_public_ip" ]]
+[[ ! -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]]
+systemctl() { return 0; }
+
 # Interface deletion must release the exact stored address before removing
 # the marker file, and must not flush unrelated firewall state.
 CONFIG_DIR="$tmp_root/delete"
