@@ -17,6 +17,10 @@ if grep -Fq '17) 退出' "$script" || grep -Fq '17) info "再见"' "$script"; th
     fail "legacy menu exit option 17 remains"
 fi
 pass "interactive menu exits with option 0 and preserves feature numbering"
+# Client QR generation is retained as a PNG artifact, but never rendered in the terminal.
+grep -Fq 'qrencode -o "${cfile%.conf}.png" < "$cfile"' "$script" || fail "client QR PNG generation is missing"
+if grep -Fq 'qrencode -t ansiutf8' "$script"; then fail "client QR is still rendered in the terminal"; fi
+pass "client QR is generated to PNG without terminal display"
 # Ensure helper functions are loaded before exercising their failure paths.
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
 type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
