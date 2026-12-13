@@ -528,10 +528,22 @@ reconcile_impl() {
     for mf in "$CONFIG_DIR"/route_mappings_*.json; do
         [ -f "$mf" ] || continue
         iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
+        validate_iface "$iface" || {
+            err "映射文件 $mf 的接口名无效，保留当前防火墙规则"
+            return 1
+        }
         conf_exists "$iface" || {
             err "映射文件 $mf 对应接口 $iface 配置缺失，保留当前防火墙规则"
             return 1
         }
+        local preflight_port
+        preflight_port=$(iface_listen_port "$iface")
+        if [ -n "$preflight_port" ]; then
+            validate_port "$preflight_port" || {
+                err "接口 $iface 的监听端口无效，保留当前防火墙规则"
+                return 1
+            }
+        fi
     done
 
     ensure_chains || { err "初始化 WireGuard 防火墙链失败"; return 1; }
