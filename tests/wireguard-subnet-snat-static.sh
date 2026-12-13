@@ -279,7 +279,9 @@ reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut
 remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | tail -n1 | cut -d: -f1)
 [[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
 (( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile or autostart disable"
-grep -Fq '无法禁用接口自启动，保留接口配置' <<< "$delete_order" || fail "autostart disable failure is not fail-closed"
+grep -Fq '无法禁用接口自启动，保留接口配置并尝试恢复接口' <<< "$delete_order" || fail "autostart disable failure is not fail-closed"
+disable_failure_block=$(sed -n '/systemctl disable "wg-quick@\${iface}" .*|| {/,/^    }/p' <<< "$delete_order")
+grep -Fq 'start_interface_impl "$iface"' <<< "$disable_failure_block" || fail "interface is not restarted when autostart disable fails"
 grep -Fq '恢复接口配置失败' <<< "$delete_order" || fail "failed nftables reconcile does not restore staged interface config"
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 grep -Fq 'list_managed_interfaces' <<< "$uninstall_body" || fail "uninstall does not use ownership inventory"
