@@ -483,8 +483,9 @@ uninstall_stop_line=$(grep -n 'stop_managed_interface "$iface"' <<< "$uninstall_
 uninstall_nft_preflight_line=$(grep -n 'nft_table_ownership_valid' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
 uninstall_iptables_preflight_line=$(grep -n 'legacy_iptables_cleanup_preflight ||' <<< "$uninstall_body" | cut -d: -f1)
 uninstall_persistence_preflight_line=$(grep -n 'cleanup_legacy_iptables_persistence "" preflight ||' <<< "$uninstall_body" | cut -d: -f1)
-[[ -n "$uninstall_stop_line" && -n "$uninstall_nft_preflight_line" && -n "$uninstall_iptables_preflight_line" && -n "$uninstall_persistence_preflight_line" ]] || fail "full uninstall preflight stages are incomplete"
-(( uninstall_nft_preflight_line < uninstall_stop_line && uninstall_iptables_preflight_line < uninstall_stop_line && uninstall_persistence_preflight_line < uninstall_stop_line )) || fail "uninstall stops interfaces before all firewall ownership preflights"
+uninstall_systemd_preflight_line=$(grep -n 'persistence_unit_owned "$SVC_FILE" service' <<< "$uninstall_body" | cut -d: -f1)
+[[ -n "$uninstall_stop_line" && -n "$uninstall_nft_preflight_line" && -n "$uninstall_iptables_preflight_line" && -n "$uninstall_persistence_preflight_line" && -n "$uninstall_systemd_preflight_line" ]] || fail "full uninstall preflight stages are incomplete"
+(( uninstall_nft_preflight_line < uninstall_stop_line && uninstall_iptables_preflight_line < uninstall_stop_line && uninstall_persistence_preflight_line < uninstall_stop_line && uninstall_systemd_preflight_line < uninstall_stop_line )) || fail "uninstall stops interfaces before all resource ownership preflights"
 if grep -Eq 'rm -rf "\$CONFIG_DIR"|apt-get remove|apt-get purge' <<< "$uninstall_body"; then
     fail "uninstall deletes shared WireGuard directory or shared packages"
 fi
