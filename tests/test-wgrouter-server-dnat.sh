@@ -169,4 +169,30 @@ fi
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf" ]]
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.conf.png" ]]
 [[ ! -e "$CLIENT_DIR/$FIXED_IFACE/router-a.rsc" ]]
+
+# Exercise exact iptables arguments for add/delete and persistent hooks.
+eval "$(sed -n '/^dnat_apply_rule() {/,/^}/p; /^dnat_hook_lines() {/,/^}/p' "$SCRIPT")"
+FIXED_IFACE="wg1"
+IPTABLES_LOG="$tmp_root/iptables.log"
+iptables() { printf '%s\\n' "$*" >> "$IPTABLES_LOG"; }
+: > "$IPTABLES_LOG"
+dnat_apply_rule -A tcp eth0 8080 192.168.10.100 80 test-8080 10.222.222.1
+[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+grep -Fq -- '-t nat -A POSTROUTING -o wg1 -p tcp -d 192.168.10.100 --dport 80 -m conntrack --ctstate DNAT' "$IPTABLES_LOG"
+grep -Fq -- '-j SNAT --to-source 10.222.222.1' "$IPTABLES_LOG"
+grep -Fq -- '-I FORWARD 1 -i eth0 -o wg1' "$IPTABLES_LOG"
+grep -Fq -- '-I FORWARD 1 -i wg1 -o eth0' "$IPTABLES_LOG"
+
+: > "$IPTABLES_LOG"
+dnat_apply_rule -D tcp eth0 8080 192.168.10.100 80 test-8080 10.222.222.1
+[[ "$(wc -l < "$IPTABLES_LOG")" == "4" ]]
+grep -Fq -- '-t nat -D POSTROUTING -o wg1' "$IPTABLES_LOG"
+grep -Fq -- '-D FORWARD -i eth0 -o wg1' "$IPTABLES_LOG"
+grep -Fq -- '-D FORWARD -i wg1 -o eth0' "$IPTABLES_LOG"
+
+hook_output="$(dnat_hook_lines test-8080 tcp eth0 8080 192.168.10.100 80 10.222.222.1)"
+[[ "$(grep -c '^PostUp =' <<< "$hook_output")" == "4" ]]
+[[ "$(grep -c '^PostDown =' <<< "$hook_output")" == "4" ]]
+grep -Fq 'WGROUTER-DNAT-BEGIN|test-8080|tcp|eth0|8080|192.168.10.100|80|10.222.222.1' <<< "$hook_output"
+grep -Fq 'WGROUTER-DNAT-END|test-8080' <<< "$hook_output"
 echo "wgrouter-server DNAT/CIDR regression checks passed"
