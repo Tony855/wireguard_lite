@@ -619,6 +619,35 @@ detect_public_ips() {
 #-------------------------------------------------------------------------------
 # 初始化
 #-------------------------------------------------------------------------------
+# A persisted SNAT key must be a usable host address inside exactly one
+# downstream Peer LAN on the interface named by its mapping file.
+assert_downstream_ip_owned() {
+    local dip="$1" map_iface="$2" root="${3:-$CONFIG_DIR}"
+    local ipnum row kind iface route first last matches=0 a b c d
+    validate_ip "$dip" || return 1
+    IFS=. read -r a b c d <<< "$dip"
+    ((10#$d >= 2 && 10#$d <= 254)) || {
+        err "下游映射地址不能是 /24 网络、网关保留或广播地址: $dip"
+        return 1
+    }
+    ipnum=$(ipv4_to_uint "$dip") || return 1
+    while IFS='|' read -r kind iface route; do
+        [ "$kind" = "P" ] || continue
+        read -r first last <<< "$(cidr_to_range "$route")" || return 1
+        if (( ipnum >= first && ipnum <= last )); then
+            [ "$iface" = "$map_iface" ] || {
+                err "下游 IP $dip 属于其他接口 $iface 的 Peer 路由"
+                return 1
+            }
+            matches=$((matches + 1))
+        fi
+    done < <(list_config_cidrs "$root")
+    [ "$matches" -eq 1 ] || {
+        err "下游 IP $dip 必须且只能属于接口 $map_iface 的一个 Peer LAN (实际: $matches)"
+        return 1
+    }
+}
+
 # Validate the operator-approved SNAT pool and all persisted mappings before
 # touching live firewall rules. Pool entries are canonical, unique IPv4s;
 # the reserved server address must be a member; each public IP may map once.
@@ -626,7 +655,7 @@ validate_public_ip_state() {
     local config_root="${1:-$CONFIG_DIR}" pool_file="${2:-$PUBLIC_IP_FILE}" reserved_file="${3:-$RESERVED_IP_FILE}"
     [ -s "$pool_file" ] || { err "公网 SNAT 地址池为空"; return 1; }
     local -A pool=() used_public=()
-    local ip reserved="" f dip pub
+    local ip reserved="" f dip pub map_iface
     while IFS= read -r ip || [ -n "$ip" ]; do
         [ -n "$ip" ] || continue
         validate_ip "$ip" || { err "公网地址池包含无效 IPv4: $ip"; return 1; }
@@ -646,6 +675,7 @@ validate_public_ip_state() {
 
     for f in "$config_root"/route_mappings_*.json; do
         [ -f "$f" ] || continue
+        map_iface=$(basename "$f" | sed 's/^route_mappings_//; s/\\.json$//')
         jq -e 'type == "object"' "$f" >/dev/null 2>&1 || {
             err "映射文件不是有效 JSON 对象: $f"
             return 1
@@ -655,7 +685,7 @@ validate_public_ip_state() {
                 err "映射文件存在空地址项: $f"
                 return 1
             }
-            validate_ip "$dip" || { err "映射内网 IPv4 无效: $dip"; return 1; }
+            assert_downstream_ip_owned "$dip" "$map_iface" "$config_root" || return 1
             validate_ip "$pub" || { err "映射公网 IPv4 无效: $pub"; return 1; }
             is_private_ip "$pub" && { err "映射使用了非公网地址: $pub"; return 1; }
             [ -n "${pool[$pub]:-}" ] || {
