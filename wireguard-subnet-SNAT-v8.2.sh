@@ -1006,11 +1006,12 @@ _public_ip_candidates() {
 }
 
 detect_public_ips() {
+    local pool_file="${1:-$PUBLIC_IP_FILE}" reserved_file="${2:-$RESERVED_IP_FILE}"
     info "检测服务器本机持有及内核 local 路由登记的全局 IPv4 地址..."
     # Never replace an existing operator-managed pool, especially when mapping
     # JSON already references addresses from it.
-    if [ -e "$PUBLIC_IP_FILE" ]; then
-        err "公网 IP 池文件已存在，自动检测不会覆盖: $PUBLIC_IP_FILE"
+    if [ -e "$pool_file" ]; then
+        err "公网 IP 池文件已存在，自动检测不会覆盖: $pool_file"
         return 1
     fi
 
@@ -1021,16 +1022,16 @@ detect_public_ips() {
         return 1
     fi
 
-    printf '%s\\n' "$candidates" | atomic_write_stdin "$PUBLIC_IP_FILE" || return 1
-    if [ ! -e "$RESERVED_IP_FILE" ]; then
-        head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE" || {
-            rm -f "$PUBLIC_IP_FILE"
+    printf '%s\\n' "$candidates" | atomic_write_stdin "$pool_file" || return 1
+    if [ ! -e "$reserved_file" ]; then
+        head -n 1 "$pool_file" | atomic_write_stdin "$reserved_file" || {
+            rm -f "$pool_file"
             return 1
         }
     fi
 
     ok "已记录服务器本机公网 IPv4（接口地址及 local 路由）:"
-    sed 's/^/  - /' "$PUBLIC_IP_FILE"
+    sed 's/^/  - /' "$pool_file"
 }
 
 #-------------------------------------------------------------------------------
