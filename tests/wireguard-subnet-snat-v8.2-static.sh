@@ -890,6 +890,58 @@ printf '%s\n' '{"192.168.88.2":"9.9.9.9"}' > "$tmp_config/route_mappings_wg0.jso
 if validate_public_ip_state "$tmp_config" "$pool_file" "$reserved_file"; then fail "mapping to unapproved public IP accepted"; fi
 pass "SNAT pool and persisted mapping integrity checks"
 
+# Downstream host validation must derive reserved addresses from the actual
+# Peer CIDR rather than assuming every subnet is /24.
+cidr_host_fixture=$(mktemp -d)
+cat > "$cidr_host_fixture/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.41.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.128/25
+EOF
+assert_downstream_ip_owned 192.168.88.254 wg0 "$cidr_host_fixture" || fail "valid /25 host near the upper boundary was rejected"
+for reserved_ip in 192.168.88.128 192.168.88.129 192.168.88.255; do
+    if assert_downstream_ip_owned "$reserved_ip" wg0 "$cidr_host_fixture"; then
+        fail "reserved /25 network, gateway or broadcast address accepted: $reserved_ip"
+    fi
+done
+cat > "$cidr_host_fixture/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.41.0.1/24
+
+[Peer]
+AllowedIPs = 192.168.88.0/23
+EOF
+assert_downstream_ip_owned 192.168.88.255 wg0 "$cidr_host_fixture" || fail "valid /23 host ending in .255 was rejected"
+if assert_downstream_ip_owned 192.168.89.255 wg0 "$cidr_host_fixture"; then
+    fail "/23 broadcast address was accepted"
+fi
+if assert_downstream_ip_owned 192.168.88.0 wg0 "$cidr_host_fixture"; then
+    fail "/23 network address was accepted"
+fi
+if assert_downstream_ip_owned 192.168.88.1 wg0 "$cidr_host_fixture"; then
+    fail "/23 reserved gateway address was accepted"
+fi
+cat > "$cidr_host_fixture/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.41.0.1/24
+
+[Peer]
+AllowedIPs = 192.0.2.0/31
+EOF
+assert_downstream_ip_owned 192.0.2.0 wg0 "$cidr_host_fixture" || fail "valid /31 point-to-point endpoint was rejected"
+cat > "$cidr_host_fixture/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.41.0.1/24
+
+[Peer]
+AllowedIPs = 192.0.2.42/32
+EOF
+assert_downstream_ip_owned 192.0.2.42 wg0 "$cidr_host_fixture" || fail "valid /32 host route was rejected"
+rm -rf "$cidr_host_fixture"
+pass "CIDR-aware downstream host validation covers /25, /23, /31 and /32"
+
 # Integrated multi-interface/multi-peer regression: every downstream device
 # receives a unique SNAT address and DNS remains ordinary full-tunnel traffic.
 integration_config=$(mktemp -d)
