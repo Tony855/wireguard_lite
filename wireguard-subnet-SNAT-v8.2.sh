@@ -401,7 +401,7 @@ record_managed_interface() {
         if [ -f "$manifest" ]; then
             awk -v iface="$iface" '$0 != iface' "$manifest" || return 1
         fi
-        printf '%s\\n' "$iface"
+        printf '%s\n' "$iface"
     } | sort -u | atomic_write_stdin "$manifest"
 }
 
