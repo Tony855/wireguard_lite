@@ -2422,6 +2422,11 @@ uninstall_all_impl() {
         stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
         stage_index=$((stage_index + 1))
     done
+    for stage_path in "${STATE_DIR}/reserved_ip" "${STATE_DIR}/public_ip_pool_owned" "${STATE_DIR}/last_reconcile" "${STATE_DIR}/reconcile_failed"; do
+        [ "$stage_failed" -eq 0 ] || break
+        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_index=$((stage_index + 1))
+    done
     if [ "$stage_failed" -ne 0 ]; then
         restore_staged_uninstall_paths staged_paths staged_slots || err "严重：卸载文件回滚不完整，暂存目录: $uninstall_stage"
         restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || err "自愈服务状态恢复失败"
@@ -2445,7 +2450,6 @@ uninstall_all_impl() {
     rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9] || warn "部分日志文件未能删除"
     # Keep STATE_DIR itself; it may contain the active lock inode or unrelated
     # operator data. Remove only known script-owned transient state files.
-    rm -f "${STATE_DIR}/reserved_ip" "${STATE_DIR}/public_ip_pool_owned" "${STATE_DIR}/last_reconcile" "${STATE_DIR}/reconcile_failed"
     ok "本脚本资源卸载完成；未删除 /etc/wireguard、其他 WireGuard 配置、全局防火墙规则或共享依赖"
     warn "没有卸载 nftables、wireguard-tools、jq 等共享系统软件包；运行时 ip_forward 保持当前值，避免影响其他转发服务"
 }
