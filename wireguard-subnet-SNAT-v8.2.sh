@@ -971,7 +971,7 @@ _list_available_public_ips() {
         [ -n "$ip" ] || continue
         [ "$ip" = "$reserved" ] && continue
         [ -n "${used[$ip]:-}" ] && continue
-        printf '%s\\n' "$ip"
+        printf '%s\n' "$ip"
     done < <(sort -u "$pool_file" 2>/dev/null)
 }
 
