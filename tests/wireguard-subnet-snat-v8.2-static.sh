@@ -715,9 +715,9 @@ pass "interface deletion ordering and scoped full uninstall"
 
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$uninstall_body" || fail "uninstall may delete a user-supplied public IP pool"
-grep -Fq 'stage_uninstall_path "$stage_path" "$uninstall_stage"' <<< "$uninstall_body" || fail "uninstall does not stage persistent file deletions"
-grep -Fq 'restore_staged_uninstall_paths staged_paths staged_slots' <<< "$uninstall_body" || fail "uninstall does not restore staged files on failure"
-grep -Fq 'stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots' <<< "$uninstall_body" || fail "uninstall staging helper is not used for owned resources"
+grep -Fq 'stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest"' <<< "$uninstall_body" || fail "uninstall does not stage persistent file deletions"
+grep -Fq 'restore_staged_uninstall_paths "$uninstall_manifest"' <<< "$uninstall_body" || fail "uninstall does not restore staged files on failure"
+grep -Fq 'local uninstall_manifest stage_path' <<< "$uninstall_body" || fail "uninstall transaction manifest is missing"
 grep -Fq 'Keep STATE_DIR itself' <<< "$uninstall_body" || fail "uninstall recursively removes the state directory and may remove the active lock inode"
 init_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$init_body" || fail "newly generated public IP pool ownership is not recorded"
