@@ -148,6 +148,10 @@
       "type": "direct",
       "tag": "direct",
       "routing_mark": 5898240,
+      "domain_resolver": {
+        "server": "wg-bootstrap",
+        "strategy": "prefer_ipv4"
+      },
       "inet4_bind_address": "127.0.0.1",
       "inet6_bind_address": "::1"
     },
@@ -247,6 +251,16 @@
       "tag": "wg-peer-egress"
     }
   ],
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "wg-bootstrap",
+        "prefer_go": false
+      }
+    ],
+    "final": "wg-bootstrap"
+  },
   "route": {
     "rules": [
       {
@@ -297,7 +311,7 @@
       "inet6_bind_address": "::1",
       "peers": [
         {
-          "address": "198.51.100.1",
+          "address": "peer.example.com",
           "port": 51820,
           "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
           "allowed_ips": [
