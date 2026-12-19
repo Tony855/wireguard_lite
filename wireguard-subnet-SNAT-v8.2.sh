@@ -1399,8 +1399,10 @@ add_client_impl() {
     [ -n "$spub" ] || { err "无法获取接口公钥"; return 1; }
 
     local cpriv cpub
-    cpriv=$(wg genkey)
-    cpub=$(printf '%s' "$cpriv" | wg pubkey)
+    cpriv=$(wg genkey) || { err "生成客户端私钥失败"; return 1; }
+    [ -n "$cpriv" ] || { err "客户端私钥为空"; return 1; }
+    cpub=$(printf '%s' "$cpriv" | wg pubkey) || { err "生成客户端公钥失败"; return 1; }
+    [ -n "$cpub" ] || { err "客户端公钥为空"; return 1; }
 
     # 收集已用隧道 IP
     local used_ips=()
@@ -1445,25 +1447,27 @@ PublicKey = ${cpub}
 AllowedIPs = ${subnet}, ${client_ip}/32
 EOF
 
-    local bak_conf="${CONFIG_DIR}/${iface}.conf.bak"
-    cp -a "${CONFIG_DIR}/${iface}.conf" "$bak_conf"
-    mv -f "$tmp_conf" "${CONFIG_DIR}/${iface}.conf"
-
-    if ! wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null; then
-        warn "syncconf 失败, 回滚磁盘配置"
-        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf"
-        wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null || \
-            warn "回滚后 syncconf 仍失败, 建议重启接口"
-        err "客户端添加失败"
+    local bak_conf
+    bak_conf=$(mktemp "${CONFIG_DIR}/${iface}.conf.bak.XXXXXX") || {
+        rm -f "$tmp_conf"
+        err "无法创建客户端事务备份"
+        return 1
+    }
+    if ! cp -a "${CONFIG_DIR}/${iface}.conf" "$bak_conf"; then
+        rm -f "$tmp_conf" "$bak_conf"
+        err "无法备份接口配置，未添加客户端"
         return 1
     fi
-    rm -f "$bak_conf"
+    if ! mv -f "$tmp_conf" "${CONFIG_DIR}/${iface}.conf"; then
+        rm -f "$tmp_conf" "$bak_conf"
+        err "无法提交接口配置，未添加客户端"
+        return 1
+    fi
 
-    # 生成客户端配置
+    # Prepare the downloadable profile before applying the Peer to the kernel.
+    # This avoids leaving an active orphan Peer when file creation fails.
     local port spip wan_ip
     port=$(iface_listen_port "$iface")
-
-    # 端点选择: 优先取 WAN 接口的 IP (若在公网池中), 否则取池中第一个
     local wan; wan=$(get_wan_iface)
     wan_ip=""
     if [ -n "$wan" ]; then
@@ -1476,8 +1480,7 @@ EOF
         spip=$(head -n 1 "$PUBLIC_IP_FILE")
     fi
 
-    mkdir -p "${CLIENT_DIR}/${iface}"
-    cat > "$cfile" <<EOF
+    if ! mkdir -p "${CLIENT_DIR}/${iface}" || ! cat > "$cfile" <<EOF
 [Interface]
 PrivateKey = ${cpriv}
 Address = ${client_ip}/${server_mask}
@@ -1489,7 +1492,35 @@ Endpoint = ${spip}:${port}
 AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 EOF
-    chmod 600 "$cfile"
+    then
+        rm -f "$cfile" "$tmp_conf" "$bak_conf"
+        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" 2>/dev/null || true
+        err "客户端配置文件创建失败，未应用 Peer"
+        return 1
+    fi
+    chmod 600 "$cfile" || {
+        rm -f "$cfile"
+        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" || {
+            err "权限设置失败且接口配置回滚失败，备份保留: $bak_conf"
+            return 1
+        }
+        err "无法设置客户端配置权限，未应用 Peer"
+        return 1
+    }
+
+    if ! wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null; then
+        warn "syncconf 失败, 回滚磁盘配置"
+        rm -f "$cfile"
+        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" || {
+            err "接口配置回滚失败，备份保留在: $bak_conf"
+            return 1
+        }
+        wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null || \
+            warn "回滚后 syncconf 仍失败, 建议重启接口"
+        err "客户端添加失败"
+        return 1
+    fi
+    rm -f "$bak_conf"
 
     qrencode -o "${cfile%.conf}.png" < "$cfile" || { warn "客户端配置已生成，但二维码图片生成失败"; }
     ok "客户端 $name 已添加"
