@@ -247,8 +247,8 @@ apply(){
  done <"$tmp"
  : >"$obsolete"
  if [[ -f "$old_file" ]]; then
-   while IFS= read -r entry; do
-     grep -Fxq -- "$entry" "$tmp" || printf '%s\n' "$entry" >>"$obsolete"
+   while IFS='|' read -r family mark table prio gw dev addr; do
+     is_owned_resource "$tmp" "$family" "$mark" "$table" "$prio" || printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr" >>"$obsolete"
    done <"$old_file"
  fi
  cleanup_file "$obsolete"
