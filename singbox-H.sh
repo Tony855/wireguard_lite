@@ -108,7 +108,7 @@ install_singbox(){
  url="https://github.com/$SINGBOX_REPO/releases/download/v$version/$asset"
  tmp=$(mktemp -d)
   curl -fL --retry 3 "$url" -o "$tmp/sing-box.tar.gz"
- printf "%s  %s\\n" "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null || die "sing-box archive checksum mismatch."
+ printf "%s  %s\n" "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null || die "sing-box archive checksum mismatch."
  tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"
  local extracted
  extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
@@ -155,10 +155,10 @@ prepare_egress(){
      # Keep WireGuard peer UDP sockets outside the tunnel and separate from client marks.
      mark=$((MARK_BASE+PORT_COUNT)); table=$((TABLE_BASE+PORT_COUNT)); prio=$((PRIORITY_BASE+PORT_COUNT))
      if [[ "$want4" == true ]]; then
-       printf 'OWNED+=(%q)\\n' "4|$mark|$table|$prio|$gw4|$dev4|${a4[0]}"
+       printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|$gw4|$dev4|${a4[0]}"
      fi
      if [[ "$want6" == true ]]; then
-       printf 'OWNED+=(%q)\\n' "6|$mark|$table|$prio|$gw6|$dev6|${a6[0]}"
+       printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|$gw6|$dev6|${a6[0]}"
      fi
    fi
    cat <<'EGRESS_RUNTIME'
