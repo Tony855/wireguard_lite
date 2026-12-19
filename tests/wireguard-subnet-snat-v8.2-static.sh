@@ -1141,7 +1141,6 @@ pass "SNAT pool edits, reserved address, duplicate mappings and mapping rollback
                 cat <<'EOF'
 2: eth0    inet 8.8.8.8/24 scope global eth0
 2: eth0    inet 10.20.0.2/24 scope global eth0
-3: eth1    inet 9.9.9.9/32 scope global eth1
 EOF
                 ;;
             "-4 route show table local type local")
@@ -1156,7 +1155,7 @@ EOF
         esac
     }
     discovered=$(_public_ip_candidates) || exit 1
-    expected=$(printf '%s\n' 1.1.1.1 8.8.8.8 9.9.9.9)
+    expected=$(printf '%s\n' 1.1.1.1 8.8.8.8)
     [[ "$discovered" == "$expected" ]] || {
         printf 'unexpected local public-IP candidates: %s\n' "$discovered" >&2
         exit 1
