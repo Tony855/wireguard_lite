@@ -955,20 +955,23 @@ _list_used_public_ips() {
 }
 
 _list_available_public_ips() {
+    local config_root="${1:-$CONFIG_DIR}" pool_file="${2:-$PUBLIC_IP_FILE}" reserved_file="${3:-$RESERVED_IP_FILE}"
+    validate_public_ip_state "$config_root" "$pool_file" "$reserved_file" || return 1
+
     local reserved=""
-    [ -f "$RESERVED_IP_FILE" ] && reserved=$(cat "$RESERVED_IP_FILE" 2>/dev/null || echo "")
+    [ -f "$reserved_file" ] && reserved=$(cat "$reserved_file" 2>/dev/null || echo "")
 
     local -A used=() ip
     while IFS= read -r ip; do
         [ -n "$ip" ] && used["$ip"]=1
-    done < <(_list_used_public_ips)
+    done < <(_list_used_public_ips "$config_root")
 
     while IFS= read -r ip; do
         [ -n "$ip" ] || continue
         [ "$ip" = "$reserved" ] && continue
         [ -n "${used[$ip]:-}" ] && continue
-        printf '%s\n' "$ip"
-    done < <(sort -u "$PUBLIC_IP_FILE" 2>/dev/null)
+        printf '%s\\n' "$ip"
+    done < <(sort -u "$pool_file" 2>/dev/null)
 }
 
 show_remaining_public_ips() {
