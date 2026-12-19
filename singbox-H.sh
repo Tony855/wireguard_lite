@@ -61,8 +61,12 @@ collect_addresses(){
    IFS=',' read -r -a raw <<<"$manual"
    for addr in "${raw[@]}"; do
      addr="${addr//[[:space:]]/}"
-     if [[ "$family" == 4 ]] && valid_ipv4 "$addr"; then output+=("$addr")
-     elif [[ "$family" == 6 ]] && valid_ipv6 "$addr"; then output+=("$addr")
+     if [[ "$family" == 4 ]] && valid_ipv4 "$addr"; then
+       ip -o -4 addr show dev "$dev" | awk -v a="$addr" '{split($4,x,"/"); if(x[1]==a) found=1} END{exit !found}' || die "IPv4 address $addr is not assigned to $dev."
+       output+=("$addr")
+     elif [[ "$family" == 6 ]] && valid_ipv6 "$addr"; then
+       ip -o -6 addr show dev "$dev" | awk -v a="$addr" '{split($4,x,"/"); if(x[1]==a) found=1} END{exit !found}' || die "IPv6 address $addr is not assigned to $dev."
+       output+=("$addr")
      else die "Invalid/non-global IPv$family egress address: $addr"; fi
    done
  else
@@ -143,7 +147,7 @@ prepare_egress(){
      printf 'ip -6 route flush table %s proto 99 2>/dev/null || true\n' "$table"
    done
    printf '}\n'
-   printf 'apply(){\n'
+   printf 'apply(){\n cleanup\n'
    for ((i=0;i<PORT_COUNT;i++)); do
      mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
      if [[ "$want4" == true ]]; then
