@@ -392,37 +392,26 @@ conf_exists()       { [ -f "${CONFIG_DIR}/$1.conf" ]; }
 mapping_file()      { printf '%s/route_mappings_%s.json\n' "$CONFIG_DIR" "$1"; }
 
 record_managed_interface() {
-    local iface="$1" state_root="${2:-$STATE_DIR}" manifest tmp
+    local iface="$1" state_root="${2:-$STATE_DIR}" manifest
     validate_iface "$iface" || return 1
     mkdir -p "$state_root" || return 1
     manifest="$state_root/managed_interfaces"
-    tmp=$(mktemp "${manifest}.XXXXXX") || return 1
-    if [ -f "$manifest" ]; then
-        grep -Fxv "$iface" "$manifest" > "$tmp" || {
-            [ "$?" -eq 1 ] || { rm -f "$tmp"; return 1; }
-        }
-    fi
-    printf "%s\n" "$iface" >> "$tmp"
-    sort -u "$tmp" -o "$tmp" || { rm -f "$tmp"; return 1; }
-    chmod 600 "$tmp" 2>/dev/null || true
-    mv -f "$tmp" "$manifest"
+    # Ownership metadata must survive interruption without a partial rewrite.
+    {
+        if [ -f "$manifest" ]; then
+            awk -v iface="$iface" '$0 != iface' "$manifest" || return 1
+        fi
+        printf '%s\\n' "$iface"
+    } | sort -u | atomic_write_stdin "$manifest"
 }
 
 forget_managed_interface() {
-    local iface="$1" state_root="${2:-$STATE_DIR}" manifest tmp
+    local iface="$1" state_root="${2:-$STATE_DIR}" manifest
     validate_iface "$iface" || return 1
     manifest="$state_root/managed_interfaces"
     [ -f "$manifest" ] || return 0
-    tmp=$(mktemp "${manifest}.XXXXXX") || return 1
-    grep -Fxv "$iface" "$manifest" > "$tmp" || {
-        [ "$?" -eq 1 ] || { rm -f "$tmp"; return 1; }
-    }
-    if [ ! -s "$tmp" ]; then
-        rm -f "$manifest" "$tmp"
-        return 0
-    fi
-    chmod 600 "$tmp" 2>/dev/null || true
-    mv -f "$tmp" "$manifest"
+    # Keep an empty manifest; atomic_write_stdin syncs data and directory metadata.
+    awk -v iface="$iface" '$0 != iface' "$manifest" | atomic_write_stdin "$manifest"
 }
 
 list_managed_interfaces() {
