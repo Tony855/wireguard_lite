@@ -834,8 +834,12 @@ snapshot_nft_table() {
 restore_nft_table_snapshot() {
     local snapshot="$1" existed="$2" rollback_batch
     if [ "$existed" = absent ]; then
-        nft delete table ip wg_subnet
-        return $?
+        # Idempotent when setup failed before the table was actually created.
+        if nft list table ip wg_subnet >/dev/null 2>&1; then
+            nft delete table ip wg_subnet
+            return $?
+        fi
+        return 0
     fi
     [ -s "$snapshot" ] || {
         err "nftables 回滚快照为空，拒绝执行恢复"
@@ -854,6 +858,17 @@ restore_nft_table_snapshot() {
         return 1
     fi
     rm -f "$rollback_batch"
+}
+
+rollback_reconcile_nft_state() {
+    local snapshot="$1" existed="$2" reason="$3"
+    if restore_nft_table_snapshot "$snapshot" "$existed"; then
+        rm -f "$snapshot"
+        err "$reason；已恢复 reconcile 操作前的 nftables 状态"
+        return 0
+    fi
+    err "严重：$reason，且 nftables 状态回滚失败；快照保留在 $snapshot，请立即检查并恢复防火墙"
+    return 1
 }
 
 reconcile_impl() {
@@ -901,8 +916,7 @@ reconcile_impl() {
     }
 
     ensure_nftables || {
-        rm -f "$nft_snapshot"
-        err "初始化 nftables 专属表/链失败"
+        rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "初始化 nftables 专属表/链失败" || true
         return 1
     }
     local batch
@@ -911,14 +925,14 @@ reconcile_impl() {
         return 1
     }
     if ! build_nft_batch "$batch" "$wan"; then
-        rm -f "$batch" "$nft_snapshot"
-        err "生成 nftables 规则事务失败，保留当前活动规则"
+        rm -f "$batch"
+        rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "生成 nftables 规则事务失败" || true
         return 1
     fi
     if ! apply_nft_batch "$batch"; then
-        rm -f "$batch" "$nft_snapshot"
+        rm -f "$batch"
         printf '%s\n' "nftables transaction validation/application failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
-        err "nftables 事务验证或应用失败；内核事务失败时保留事务前规则，请检查 nftables 错误"
+        rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "nftables 事务验证或应用失败" || true
         return 1
     fi
     rm -f "$batch"

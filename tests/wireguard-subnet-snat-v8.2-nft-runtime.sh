@@ -91,6 +91,7 @@ nft delete table ip wg_subnet || fail "unable to prepare absent-table rollback t
 ensure_nftables || fail "unable to create temporary owned nftables table"
 empty_snapshot=$(mktemp)
 restore_nft_table_snapshot "$empty_snapshot" absent || fail "rollback did not remove newly created nftables table"
+restore_nft_table_snapshot "$empty_snapshot" absent || fail "absent-state rollback is not idempotent"
 rm -f "$empty_snapshot"
 if nft list table ip wg_subnet >/dev/null 2>&1; then
     fail "newly created nftables table survived absent-state rollback"
