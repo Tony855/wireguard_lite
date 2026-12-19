@@ -704,7 +704,9 @@ reconcile_cli_body=$(sed -n '/^reconcile_cli() {/,/^}/p' "$script")
 grep -Fq 'record_reconcile_failure "$STATE_DIR"' <<< "$reconcile_cli_body" || fail "reconcile CLI does not record preflight/lock failures"
 pass "systemd boot ordering and reconcile failure marker wiring"
 
-grep -Fq 'uninstall_persistence_service ||' <<< "$uninstall_body" || fail "full uninstall ignores systemd cleanup failure"
+grep -Fq 'systemctl is-active --quiet "$SVC_NAME.timer"' <<< "$uninstall_body" || fail "full uninstall does not stop/track the persistence timer"
+grep -Fq 'systemctl is-enabled --quiet "$SVC_NAME.service"' <<< "$uninstall_body" || fail "full uninstall does not preserve persistence service enablement state"
+grep -Fq 'restore_uninstall_services' <<< "$uninstall_body" || fail "full uninstall does not roll back persistence service state"
 legacy_cleanup_line=$(grep -n 'remove_legacy_iptables_rules' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
 nft_delete_line=$(grep -n 'nft delete table ip wg_subnet' <<< "$uninstall_body" | cut -d: -f1)
 [[ -n "$legacy_cleanup_line" && -n "$nft_delete_line" ]] || fail "full uninstall cleanup order is incomplete"
@@ -713,12 +715,10 @@ pass "interface deletion ordering and scoped full uninstall"
 
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$uninstall_body" || fail "uninstall may delete a user-supplied public IP pool"
-grep -Fq '删除接口配置或映射失败，保留所有权状态以便重试' <<< "$uninstall_body" || fail "uninstall ignores interface config/mapping deletion failures"
-grep -Fq '删除接口客户端目录失败，保留所有权状态以便重试' <<< "$uninstall_body" || fail "uninstall ignores client directory deletion failures"
-grep -Fq '删除本脚本创建的公网 IP 池失败' <<< "$uninstall_body" || fail "uninstall ignores owned public IP pool deletion failures"
-grep -Fq '删除本脚本 sysctl 配置失败' <<< "$uninstall_body" || fail "uninstall ignores owned sysctl deletion failures"
-grep -Fq '删除本脚本安装文件失败' <<< "$uninstall_body" || fail "uninstall ignores installed script deletion failures"
-grep -Fq '删除本脚本状态目录失败' <<< "$uninstall_body" || fail "uninstall ignores state directory deletion failures"
+grep -Fq 'stage_uninstall_path "$stage_path" "$uninstall_stage"' <<< "$uninstall_body" || fail "uninstall does not stage persistent file deletions"
+grep -Fq 'restore_staged_uninstall_paths staged_paths staged_slots' <<< "$uninstall_body" || fail "uninstall does not restore staged files on failure"
+grep -Fq 'stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots' <<< "$uninstall_body" || fail "uninstall staging helper is not used for owned resources"
+grep -Fq 'Keep STATE_DIR itself' <<< "$uninstall_body" || fail "uninstall recursively removes the state directory and may remove the active lock inode"
 init_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$init_body" || fail "newly generated public IP pool ownership is not recorded"
 grep -Fq '# Managed-By: wg-subnet' "$script" || fail "new WireGuard configs lack ownership marker"
