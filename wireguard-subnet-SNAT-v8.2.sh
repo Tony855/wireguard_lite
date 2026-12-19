@@ -1001,7 +1001,7 @@ _public_ip_candidates() {
         [ -n "$candidate" ] || continue
         validate_ip "$candidate" >/dev/null 2>&1 || continue
         is_private_ip "$candidate" && continue
-        printf '%s\\n' "$candidate"
+        printf '%s\n' "$candidate"
     done | sort -u
 }
 
@@ -1022,7 +1022,7 @@ detect_public_ips() {
         return 1
     fi
 
-    printf '%s\\n' "$candidates" | atomic_write_stdin "$pool_file" || return 1
+    printf '%s\n' "$candidates" | atomic_write_stdin "$pool_file" || return 1
     if [ ! -e "$reserved_file" ]; then
         head -n 1 "$pool_file" | atomic_write_stdin "$reserved_file" || {
             rm -f "$pool_file"
