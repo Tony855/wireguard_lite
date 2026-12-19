@@ -145,7 +145,7 @@ atomic_write_stdin() {
     local tmp dir
     dir=$(dirname "$target")
     mkdir -p "$dir" 2>/dev/null || return 1
-    tmp=$(mktemp "\${target}.XXXXXX") || return 1
+    tmp=$(mktemp "${target}.XXXXXX") || return 1
     if ! cat > "$tmp"; then rm -f "$tmp"; return 1; fi
     chmod --reference="$target" "$tmp" 2>/dev/null || true
     # Flush file data before rename; syncfs after rename flushes directory metadata.
@@ -165,7 +165,7 @@ atomic_write_str() {
 atomic_jq() {
     local file="$1"; shift
     local tmp
-    tmp=$(mktemp "\${file}.XXXXXX") || return 1
+    tmp=$(mktemp "${file}.XXXXXX") || return 1
     if ! jq "$@" "$file" > "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
     chmod --reference="$file" "$tmp" 2>/dev/null || true
     if ! sync -d "$tmp"; then
@@ -181,7 +181,7 @@ atomic_jq() {
 # 校验
 #-------------------------------------------------------------------------------
 validate_client_name() {
-    [[ "\${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || {
+    [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || {
         err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"
         return 1
     }
@@ -674,6 +674,10 @@ cleanup_legacy_iptables_persistence() {
         /^-A FORWARD -j WG_FORWARD([[:space:]]|$)/ { if ($0 !~ /^-A FORWARD -j WG_FORWARD$/) bad=1 }
         /^-A PREROUTING -j WG_DNAT$/ { hooks["WG_DNAT"]++ }
         /^-A PREROUTING -j WG_DNAT([[:space:]]|$)/ { if ($0 !~ /^-A PREROUTING -j WG_DNAT$/) bad=1 }
+        # Any additional jump into an owned chain is a foreign dependency.
+        /^-A / && /-j WG_(FORWARD|SNAT|DNAT)([[:space:]]|$)/ {
+            if ($0 !~ /^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)$/) bad=1
+        }
         END {
             for (chain in declared) if (!rules[chain]) bad=1
             for (chain in rules) if (!declared[chain]) bad=1
