@@ -602,15 +602,17 @@ build_nft_batch() {
                 validate_port "$port" || return 1
                 printf 'add rule ip wg_subnet input iifname "%s" udp dport %s accept comment "wg-subnet-managed"\n' "$wan" "$port"
             fi
-            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" accept comment "wg-subnet-managed"\n' "$iface" "$wan"
             printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface"
-            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
             while IFS=$'\t' read -r dip pub; do
                 [ -n "$dip" ] && [ -n "$pub" ] || continue
                 validate_ip "$dip" || return 1
                 validate_ip "$pub" || return 1
+                # Only mapped downstream sources may be forwarded from WG.
+                printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip saddr %s accept comment "wg-subnet-managed"\n' "$iface" "$wan" "$dip"
                 printf 'add rule ip wg_subnet postrouting iifname "%s" ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$iface" "$dip" "$wan" "$pub"
             done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+            printf 'add rule ip wg_subnet forward iifname "%s" drop comment "wg-subnet-managed"\n' "$iface"
+            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
         done
     } > "$output"
 }
@@ -1089,7 +1091,10 @@ select_interface() {
 start_interface_impl() {
     local iface="$1" started=$SECONDS i
     info "启动阶段: systemd enable ($iface)"
-    systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
+    if ! systemctl enable "wg-quick@${iface}" >/dev/null 2>&1; then
+        err "阶段失败: 无法启用接口开机自启动 ($iface)"
+        return 1
+    fi
     info "阶段完成: systemd enable，耗时 $((SECONDS - started)) 秒"
 
     started=$SECONDS
