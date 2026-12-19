@@ -346,7 +346,7 @@ backup_config(){
 }
 install_service(){
  install_dependencies
- need curl; need jq; need ip; need python3
+ need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl
  mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
  chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
  [[ -x "$BIN" ]] || install_singbox
@@ -420,6 +420,7 @@ main(){
  systemctl is-active --quiet singbox-H.service || die "sing-box failed to start; inspect journalctl -u singbox-H."
  log INFO "sing-box is active. Config: $CONFIG_FILE"
  log INFO "Inbound type: $INBOUND_TYPE; outbound type: $OUTBOUND_TYPE."
+ log INFO "Client IPv4 endpoint: ${PUBLIC_IPV4:-not detected}; ports: $START_PORT-$((START_PORT+PORT_COUNT-1))."
  log INFO "Egress mode: $EGRESS_MODE; each listener has a dedicated mark/table."
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
