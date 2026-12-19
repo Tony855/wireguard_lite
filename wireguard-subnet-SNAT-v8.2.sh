@@ -2434,7 +2434,7 @@ uninstall_all_impl() {
     done
     for stage_path in "${STATE_DIR}/reserved_ip" "${STATE_DIR}/public_ip_pool_owned" "${STATE_DIR}/last_reconcile" "${STATE_DIR}/reconcile_failed"; do
         [ "$stage_failed" -eq 0 ] || break
-        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
         stage_index=$((stage_index + 1))
     done
     if [ "$stage_failed" -ne 0 ]; then
