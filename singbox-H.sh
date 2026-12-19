@@ -547,6 +547,7 @@ PY
    --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
    --argjson mtu "$mtu" --argjson keepalive "$keepalive" --argjson mark "$mark" \
    --arg addr4 "$addr4" --arg addr6 "$addr6" --arg listen "$listen_port" \
+   --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" \
    '{
       type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,
       peers:[({public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive} + (if $server=="" then {} else {address:$server,port:($port|tonumber)} end))]
@@ -554,7 +555,7 @@ PY
     (if $psk=="" then {} else .peers[0].pre_shared_key=$psk end) +
     (if $listen=="" then {} else . + {listen_port:($listen|tonumber)} end) +
     {routing_mark:$mark} +
-   (if $server=="" or ($server|test("^[0-9.]+$")) or ($server|contains(":")) then {} else {domain_resolver:"wg-bootstrap"} end) +
+   (if $needsBootstrap then {domain_resolver:"wg-bootstrap"} else {} end) +
     (if $addr4=="" then {} else {inet4_bind_address:$addr4} end) +
     (if $addr6=="" then {} else {inet6_bind_address:$addr6} end)'
 }
@@ -622,7 +623,8 @@ create_config(){
    --argjson outbounds "$(printf '%s\n' "${outbounds[@]}" | jq -s .)" \
    --argjson endpoints "$(printf '%s\n' "${endpoints[@]}" | jq -s .)" \
    --argjson rules "$(printf '%s\n' "${rules[@]}" | jq -s .)" \
-   '{log:{level:"info",timestamp:true},inbounds:$inbounds,endpoints:$endpoints,outbounds:($outbounds + [{type:"block",tag:"block"}]),route:{rules:$rules,final:"block",auto_detect_interface:false}} + (if $needsBootstrap then {dns:{servers:[{type:"local",tag:"wg-bootstrap",prefer_go:false}],final:"wg-bootstrap"}} else {} end)' --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" >"$CONFIG_FILE"
+   --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" \
+   '{log:{level:"info",timestamp:true},inbounds:$inbounds,endpoints:$endpoints,outbounds:($outbounds + [{type:"block",tag:"block"}]),route:{rules:$rules,final:"block",auto_detect_interface:false}} + (if $needsBootstrap then {dns:{servers:[{type:"local",tag:"wg-bootstrap",prefer_go:false}],final:"wg-bootstrap"}} else {} end)' >"$CONFIG_FILE"
  chmod 0600 "$CONFIG_FILE"
  "$BIN" check -c "$CONFIG_FILE" || die "sing-box config validation failed; previous config remains backed up."
 }
