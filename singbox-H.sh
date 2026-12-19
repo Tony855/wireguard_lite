@@ -518,7 +518,8 @@ rollback_transaction(){
  trap - EXIT
  set +e
  systemctl stop singbox-H.service >/dev/null 2>&1
- restore_managed_file config "$CONFIG_FILE"
+ restore_managed_file config "\${CONFIG_DIR}/config.json"
+ rm -f "\${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
  restore_managed_file egress-script "$EGRESS_SCRIPT"
  restore_managed_file egress-service "$EGRESS_SERVICE"
  restore_managed_file service "$SERVICE"
