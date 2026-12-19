@@ -720,7 +720,7 @@ grep -Fq 'systemctl disable "$service_unit"' <<< "$persistence_uninstall" || fai
 grep -Fq 'systemctl is-active --quiet "$timer_unit"' <<< "$persistence_uninstall" || fail "uninstall does not verify timer is stopped"
 grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninstall" || fail "uninstall does not verify service is disabled"
 grep -Fq 'restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled"' <<< "$persistence_uninstall" || fail "standalone unit uninstall does not restore exact pre-operation service state on failure"
-grep -Fq 'persistence-uninstall.XXXXXX' <<< "$persistence_uninstall" || fail "standalone unit uninstall does not stage unit files transactionally"
+grep -Fq '.wg-subnet-uninstall.XXXXXX' <<< "$persistence_uninstall" || fail "standalone unit uninstall does not stage unit files transactionally"
 grep -Fq 'systemctl daemon-reload' <<< "$persistence_uninstall" || fail "standalone unit uninstall does not reload systemd after staging"
 grep -Fq '已尝试恢复 unit 文件及原 active/enabled 状态' <<< "$persistence_uninstall" || fail "daemon-reload failure is not reported as a rollback attempt"
 
@@ -730,6 +730,11 @@ grep -Fq '已尝试恢复 unit 文件及原 active/enabled 状态' <<< "$persist
     mock_mode=missing
     mock_rm_called=0
     mock_calls=()
+    mock_stage_root=$(command mktemp -d)
+    mktemp() {
+        mkdir -p "$mock_stage_root/stage"
+        printf '%s\\n' "$mock_stage_root/stage"
+    }
     systemctl() {
         mock_calls+=("$*")
         case "$1" in
