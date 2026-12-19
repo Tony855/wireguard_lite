@@ -2243,28 +2243,32 @@ restore_uninstall_interfaces() {
 
 # Stage owned files/directories by rename so a later failure can restore them.
 stage_uninstall_path() {
-    local path="$1" backup_dir="$2" index="$3"
-    local paths_name="$4" slots_name="$5"
-    local -n staged_paths_ref="$paths_name"
-    local -n staged_slots_ref="$slots_name"
+    local path="$1" backup_dir="$2" index="$3" manifest="$4"
+    local slot="${backup_dir}/item.${index}"
     [ -e "$path" ] || [ -L "$path" ] || return 0
-    if ! mv -- "$path" "${backup_dir}/item.${index}"; then
+    if ! mv -- "$path" "$slot"; then
         err "无法暂存卸载资源，未继续删除: $path"
         return 1
     fi
-    staged_paths_ref+=("$path")
-    staged_slots_ref+=("${backup_dir}/item.${index}")
+    if ! printf '%s\t%s\n' "$path" "$slot" >> "$manifest"; then
+        mv -- "$slot" "$path" || err "严重：暂存清单写入失败且原文件恢复失败: $path"
+        return 1
+    fi
 }
 
 restore_staged_uninstall_paths() {
-    local paths_name="$1" slots_name="$2"
-    local -n paths_ref="$paths_name"
-    local -n slots_ref="$slots_name"
-    local i failed=0
-    for ((i=${#paths_ref[@]}-1; i>=0; i--)); do
-        if [ -e "${slots_ref[i]}" ] || [ -L "${slots_ref[i]}" ]; then
-            mkdir -p "$(dirname "${paths_ref[i]}")" || { failed=1; continue; }
-            mv -- "${slots_ref[i]}" "${paths_ref[i]}" || failed=1
+    local manifest="$1" i entry path slot failed=0
+    local entries=()
+    [ -f "$manifest" ] || return 0
+    mapfile -t entries < "$manifest" || return 1
+    for ((i=${#entries[@]}-1; i>=0; i--)); do
+        entry="${entries[i]}"
+        path="${entry%%$'\t'*}"
+        slot="${entry#*$'\t'}"
+        [ -n "$path" ] && [ -n "$slot" ] || { failed=1; continue; }
+        if [ -e "$slot" ] || [ -L "$slot" ]; then
+            mkdir -p "$(dirname "$path")" || { failed=1; continue; }
+            mv -- "$slot" "$path" || failed=1
         fi
     done
     [ "$failed" -eq 0 ]
@@ -2388,35 +2392,37 @@ uninstall_all_impl() {
     # Stage every owned persistent resource before committing any deletion.
     # The staging directory lives inside STATE_DIR and survives until commit.
     local uninstall_stage stage_index=0 stage_failed=0
-    local staged_paths=() staged_slots=() stage_path
+    local uninstall_manifest stage_path
     uninstall_stage=$(mktemp -d "${STATE_DIR}/uninstall-transaction.XXXXXX") || {
         err "无法创建卸载事务暂存目录，保留所有配置"
         restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
     }
+    uninstall_manifest="${uninstall_stage}/manifest"
+    : > "$uninstall_manifest" || { rm -rf "$uninstall_stage"; return 1; }
     for iface in "${interfaces[@]}"; do
         [ -n "$iface" ] || continue
         for stage_path in "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json" "${CLIENT_DIR}/${iface}"; do
-            stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots || { stage_failed=1; break; }
+            stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || { stage_failed=1; break; }
             stage_index=$((stage_index + 1))
         done
         [ "$stage_failed" -eq 0 ] || break
     done
     if [ "$stage_failed" -eq 0 ] && [ -f "${STATE_DIR}/public_ip_pool_owned" ]; then
-        stage_uninstall_path "$PUBLIC_IP_FILE" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_uninstall_path "$PUBLIC_IP_FILE" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
         stage_index=$((stage_index + 1))
     elif [ "$stage_failed" -eq 0 ]; then
         warn "公网 IP 池没有本脚本创建凭据，保留用户文件: $PUBLIC_IP_FILE"
     fi
     if [ "$stage_failed" -eq 0 ] && [ -f "$SYSCTL_FILE" ] && grep -q "^# Managed-By: wg-subnet$" "$SYSCTL_FILE"; then
-        stage_uninstall_path "$SYSCTL_FILE" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_uninstall_path "$SYSCTL_FILE" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
         stage_index=$((stage_index + 1))
     elif [ "$stage_failed" -eq 0 ] && [ -f "$SYSCTL_FILE" ]; then
         warn "sysctl 文件不属于本脚本，保留: $SYSCTL_FILE"
     fi
     if [ "$stage_failed" -eq 0 ] && [ -f "$SELF_INSTALL_PATH" ] && grep -q "^# WireGuard Subnet SNAT" "$SELF_INSTALL_PATH"; then
-        stage_uninstall_path "$SELF_INSTALL_PATH" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_uninstall_path "$SELF_INSTALL_PATH" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
         stage_index=$((stage_index + 1))
     elif [ "$stage_failed" -eq 0 ]; then
         warn "安装路径不存在或不属于本脚本，未删除: $SELF_INSTALL_PATH"
@@ -2432,7 +2438,7 @@ uninstall_all_impl() {
         stage_index=$((stage_index + 1))
     done
     if [ "$stage_failed" -ne 0 ]; then
-        restore_staged_uninstall_paths staged_paths staged_slots || err "严重：卸载文件回滚不完整，暂存目录: $uninstall_stage"
+        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：卸载文件回滚不完整，暂存目录: $uninstall_stage"
         restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || err "自愈服务状态恢复失败"
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         rm -rf "$uninstall_stage" 2>/dev/null || true
