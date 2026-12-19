@@ -470,6 +470,82 @@ backup_config(){
    cp -a "$CONFIG_FILE" "$CONFIG_FILE.bak.$(date +%Y%m%d%H%M%S)"
  fi
 }
+
+TRANSACTION_DIR=""
+TRANSACTION_COMMITTED=false
+snapshot_managed_file(){
+ local path="$1" name="$2"
+ if [[ -e "$path" ]]; then
+   cp -a "$path" "$TRANSACTION_DIR/$name"
+   : >"$TRANSACTION_DIR/$name.present"
+ else
+   : >"$TRANSACTION_DIR/$name.absent"
+ fi
+}
+begin_transaction(){
+ TRANSACTION_DIR=$(mktemp -d "$STATE_DIR/apply.XXXXXX")
+ chmod 0700 "$TRANSACTION_DIR"
+ snapshot_managed_file "$CONFIG_FILE" config
+ snapshot_managed_file "$EGRESS_SCRIPT" egress-script
+ snapshot_managed_file "$EGRESS_SERVICE" egress-service
+ snapshot_managed_file "$SERVICE" service
+ systemctl is-active --quiet singbox-H.service && echo active >"$TRANSACTION_DIR/main.active" || :
+ systemctl is-active --quiet singbox-H-egress.service && echo active >"$TRANSACTION_DIR/egress.active" || :
+ systemctl is-enabled singbox-H.service >"$TRANSACTION_DIR/main.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/main.enabled"
+ systemctl is-enabled singbox-H-egress.service >"$TRANSACTION_DIR/egress.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/egress.enabled"
+ trap 'rollback_transaction $?' EXIT
+}
+restore_managed_file(){
+ local name="$1" path="$2"
+ if [[ -f "$TRANSACTION_DIR/$name.present" ]]; then
+   cp -a "$TRANSACTION_DIR/$name" "$path"
+ else
+   rm -f "$path"
+ fi
+}
+restore_unit_enablement(){
+ local unit="$1" state_file="$2" state
+ state=$(cat "$state_file" 2>/dev/null || echo disabled)
+ case "$state" in
+   enabled|enabled-runtime|linked|linked-runtime) systemctl enable "$unit" >/dev/null 2>&1 || : ;;
+   masked|masked-runtime) systemctl mask "$unit" >/dev/null 2>&1 || : ;;
+   *) systemctl disable "$unit" >/dev/null 2>&1 || : ;;
+ esac
+}
+rollback_transaction(){
+ local rc="\${1:-1}"
+ [[ -n "$TRANSACTION_DIR" && "$TRANSACTION_COMMITTED" != true && -d "$TRANSACTION_DIR" ]] || return 0
+ trap - EXIT
+ set +e
+ systemctl stop singbox-H.service >/dev/null 2>&1
+ restore_managed_file config "$CONFIG_FILE"
+ restore_managed_file egress-script "$EGRESS_SCRIPT"
+ restore_managed_file egress-service "$EGRESS_SERVICE"
+ restore_managed_file service "$SERVICE"
+ systemctl daemon-reload >/dev/null 2>&1
+ restore_unit_enablement singbox-H-egress.service "$TRANSACTION_DIR/egress.enabled"
+ restore_unit_enablement singbox-H.service "$TRANSACTION_DIR/main.enabled"
+ if [[ -f "$TRANSACTION_DIR/egress.active" ]]; then
+   systemctl restart singbox-H-egress.service >/dev/null 2>&1
+ else
+   systemctl stop singbox-H-egress.service >/dev/null 2>&1
+ fi
+ if [[ -f "$TRANSACTION_DIR/main.active" ]]; then
+   systemctl restart singbox-H.service >/dev/null 2>&1
+ else
+   systemctl stop singbox-H.service >/dev/null 2>&1
+ fi
+ rm -rf "$TRANSACTION_DIR"
+ TRANSACTION_DIR=""
+ if (( rc != 0 )); then log ERROR "Apply failed; previous config, routing unit, and service state were restored where possible."; fi
+ return 0
+}
+commit_transaction(){
+ TRANSACTION_COMMITTED=true
+ trap - EXIT
+ [[ -z "$TRANSACTION_DIR" ]] || rm -rf "$TRANSACTION_DIR"
+ TRANSACTION_DIR=""
+}
 install_service(){
  install_dependencies
  need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl
@@ -525,6 +601,7 @@ main(){
  read -r -p "Public IPv4 address for client sharing (blank=auto): " PUBLIC_IPV4
  if [[ -z "$PUBLIC_IPV4" ]]; then PUBLIC_IPV4=$(detect_public || true); fi
  [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "Invalid public IPv4 address."
+ begin_transaction
  backup_config
  # Keep the active config untouched until the candidate has passed sing-box check.
  local temp_config="$CONFIG_FILE.new"
@@ -545,6 +622,7 @@ main(){
  systemctl enable singbox-H.service
  systemctl restart singbox-H.service
  systemctl is-active --quiet singbox-H.service || die "sing-box failed to start; inspect journalctl -u singbox-H."
+ commit_transaction
  log INFO "sing-box is active. Config: $CONFIG_FILE"
  log INFO "Inbound type: $INBOUND_TYPE; outbound type: $OUTBOUND_TYPE."
  log INFO "Client IPv4 endpoint: ${PUBLIC_IPV4:-not detected}; ports: $START_PORT-$((START_PORT+PORT_COUNT-1))."
