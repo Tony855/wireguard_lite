@@ -1111,7 +1111,7 @@ pass "uninstall abort restores exact per-interface active/enabled states and rec
 transaction_root=$(mktemp -d)
 transaction_stage=$(mktemp -d "$transaction_root/stage.XXXXXX")
 transaction_file="$transaction_root/interface.conf"
-printf '%s\\n' 'preserve-me' > "$transaction_file"
+printf '%s' 'preserve-me' > "$transaction_file"
 transaction_manifest="$transaction_stage/manifest"
 : > "$transaction_manifest"
 stage_uninstall_path "$transaction_file" "$transaction_stage" 0 "$transaction_manifest" || fail "owned config staging failed"
