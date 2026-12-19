@@ -73,14 +73,14 @@ parity_batch="$parity_tmp/expected.nft"
 parity_actual="$parity_tmp/actual.txt"
 cat > "$parity_batch" <<'EOF'
 add rule ip wg_subnet forward iifname "wg0" oifname "eth0" accept comment "wg-subnet-managed"
-add rule ip wg_subnet forward iifname "eth0" oifname "wg0" ct state established,related accept comment "wg-subnet-managed"
+add rule ip wg_subnet forward iifname "eth0" oifname "wg0" ip daddr 192.168.88.2 ct state established,related accept comment "wg-subnet-managed"
 EOF
 cat > "$parity_actual" <<'EOF'
 table ip wg_subnet {
  chain forward {
   type filter hook forward priority filter; policy accept;
   iifname "wg0" oifname "eth0" accept comment "wg-subnet-managed" # handle 10
-  iifname "eth0" oifname "wg0" ct state established,related accept comment "wg-subnet-managed" # handle 11
+  iifname "eth0" oifname "wg0" ip daddr 192.168.88.2 ct state established,related accept comment "wg-subnet-managed" # handle 11
  }
 }
 EOF
@@ -303,7 +303,7 @@ grep -Fq 'iifname "wg0" oifname "eth0" ip saddr 192.168.88.2 accept' "$nft_batch
 grep -Fq 'iifname "wg0" drop' "$nft_batch" || fail "wg0 unmapped forwarding drop missing"
 grep -Fq 'iifname "wg1" oifname "eth0" ip saddr 192.168.99.2 accept' "$nft_batch" || fail "wg1 mapped outbound forwarding rule missing"
 grep -Fq 'iifname "wg1" drop' "$nft_batch" || fail "wg1 unmapped forwarding drop missing"
-grep -Fq 'iifname "eth0" oifname "wg0" ct state established,related accept' "$nft_batch" || fail "wg0 stateful return rule missing"
+grep -Fq 'iifname "eth0" oifname "wg0" ip daddr 192.168.88.2 ct state established,related accept' "$nft_batch" || fail "wg0 stateful return rule missing"
 grep -Fq 'iifname "eth0" oifname "wg0" drop' "$nft_batch" || fail "wg0 unsolicited WAN ingress drop missing"
 grep -Fq 'iifname "eth0" udp dport 51820 accept' "$nft_batch" || fail "wg0 scoped UDP input rule missing"
 grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$nft_batch" || fail "wg0 downstream SNAT mapping missing"
