@@ -190,9 +190,9 @@ write_service(){
  cat >"$SERVICE" <<EOF
 [Unit]
 Description=singbox-H multi-protocol proxy service
-After=network-online.target sing-box-H-egress.service
+After=network-online.target singbox-H-egress.service
 Wants=network-online.target
-Requires=sing-box-H-egress.service
+Requires=singbox-H-egress.service
 
 [Service]
 Type=simple
@@ -284,6 +284,8 @@ build_outbound_template(){
      if [[ "$type" == vmess ]]; then obj=$(jq '. + {security:"auto",alter_id:0}' <<<"$obj"); fi
      read -r -p "Enable TLS? [Y/n]: " tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
      read -r -p "WebSocket path (blank=TCP): " ws; if [[ -n "$ws" ]]; then [[ "$ws" == /* ]] || ws="/$ws"; obj=$(jq --arg ws "$ws" '. + {transport:{type:"ws",path:$ws}}' <<<"$obj"); fi
+     flow=""
+     if [[ "$type" == vless ]]; then read -r -p "VLESS flow (blank=none; xtls-rprx-vision): " flow; fi
        if [[ -n "$flow" ]]; then
          [[ "$flow" == xtls-rprx-vision ]] || die "Unsupported VLESS flow."
          jq -e '.tls.enabled == true' <<<"$obj" >/dev/null || die "VLESS Vision flow requires TLS."
@@ -478,7 +480,7 @@ install_service(){
 status(){
  "$BIN" version 2>/dev/null || true
  systemctl --no-pager --full status singbox-H.service || true
- systemctl --no-pager --full status sing-box-H-egress.service || true
+ systemctl --no-pager --full status singbox-H-egress.service || true
  ip -4 rule show | grep -E 'fwmark 0x5a' || true
  ip -6 rule show | grep -E 'fwmark 0x5a' || true
 }
@@ -486,7 +488,7 @@ uninstall(){
  read -r -p "Type YES to remove only singbox-H managed files/services: " answer
  [[ "$answer" == YES ]] || return 1
  systemctl disable --now singbox-H.service 2>/dev/null || true
- systemctl disable --now sing-box-H-egress.service 2>/dev/null || true
+ systemctl disable --now singbox-H-egress.service 2>/dev/null || true
  [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
  rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
  rm -rf "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
@@ -537,8 +539,8 @@ main(){
  chmod 0600 "$CONFIG_FILE"
  systemctl stop singbox-H.service 2>/dev/null || true
  mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
- systemctl enable sing-box-H-egress.service
- systemctl restart sing-box-H-egress.service
+ systemctl enable singbox-H-egress.service
+ systemctl restart singbox-H-egress.service
  write_service
  systemctl enable singbox-H.service
  systemctl restart singbox-H.service
