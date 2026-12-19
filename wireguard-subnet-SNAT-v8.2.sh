@@ -2339,13 +2339,25 @@ uninstall_all_impl() {
     systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null && timer_enabled=enabled
     systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null && service_active=active
     systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null && service_enabled=enabled
-    if ! systemctl stop "$SVC_NAME.timer" "$SVC_NAME.service" >/dev/null 2>&1 ||
-       ! systemctl disable "$SVC_NAME.timer" "$SVC_NAME.service" >/dev/null 2>&1; then
-        err "无法停止或禁用自愈服务，保留配置"
-        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
-        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
-        return 1
-    fi
+    local unit
+    for unit in "$SVC_NAME.timer" "$SVC_NAME.service"; do
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            systemctl stop "$unit" >/dev/null 2>&1 || {
+                err "无法停止自愈单元 $unit，保留配置"
+                restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+                restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+                return 1
+            }
+        fi
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+            systemctl disable "$unit" >/dev/null 2>&1 || {
+                err "无法禁用自愈单元 $unit，保留配置"
+                restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+                restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+                return 1
+            }
+        fi
+    done
     remove_legacy_iptables_rules || {
         err "旧版专属 iptables 链清理失败，保留 nftables 和接口配置以便重试"
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
