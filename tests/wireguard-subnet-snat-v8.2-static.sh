@@ -783,7 +783,7 @@ rollback_line=$(grep -n 'restore_nft_table_snapshot "$nft_snapshot" "$nft_table_
 snapshot_fn=$(sed -n '/^snapshot_nft_table() {/,/^}/p' "$script")
 restore_fn=$(sed -n '/^restore_nft_table_snapshot() {/,/^}/p' "$script")
 grep -Fq 'nft list table ip wg_subnet > "$snapshot"' <<< "$snapshot_fn" || fail "pre-migration nftables table snapshot missing"
-grep -Fq "printf '%s\\\\n' 'delete table ip wg_subnet'" <<< "$restore_fn" || fail "atomic nftables table replacement missing during rollback"
+grep -Fq "printf '%s\\n' 'delete table ip wg_subnet'" <<< "$restore_fn" || fail "atomic nftables table replacement missing during rollback"
 grep -Fq 'nft -c -f "$rollback_batch"' <<< "$restore_fn" || fail "rollback batch is not validated before application"
 grep -Fq 'nft -f "$rollback_batch"' <<< "$restore_fn" || fail "rollback batch is not applied"
 grep -Fq '快照保留在 $nft_snapshot' <<< "$reconcile_body" || fail "failed rollback does not preserve and report recovery snapshot"
