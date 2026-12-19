@@ -13,7 +13,7 @@
     {"type": "anytls", "tag": "anytls-in", "listen": "127.0.0.1", "listen_port": 21089, "users": [{"name": "user", "password": "test-password"}], "tls": {"enabled": true, "certificate_path": "/tmp/singbox-H-cert.pem", "key_path": "/tmp/singbox-H-key.pem"}}
   ],
   "outbounds": [
-    {"type": "direct", "tag": "direct", "routing_mark": 5898240},
+    {"type": "direct", "tag": "direct", "routing_mark": 5898240, "inet4_bind_address": "127.0.0.1", "inet6_bind_address": "::1"},
     {"type": "socks", "tag": "socks-out", "server": "127.0.0.1", "server_port": 1080, "username": "user", "password": "pass"},
     {"type": "http", "tag": "http-out", "server": "127.0.0.1", "server_port": 8080},
     {"type": "shadowsocks", "tag": "ss-out", "server": "127.0.0.1", "server_port": 8388, "method": "aes-128-gcm", "password": "test-password"},
