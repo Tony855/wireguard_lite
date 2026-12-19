@@ -602,13 +602,14 @@ build_nft_batch() {
                 validate_port "$port" || return 1
                 printf 'add rule ip wg_subnet input iifname "%s" udp dport %s accept comment "wg-subnet-managed"\n' "$wan" "$port"
             fi
-            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface"
             while IFS=$'\t' read -r dip pub; do
                 [ -n "$dip" ] && [ -n "$pub" ] || continue
                 validate_ip "$dip" || return 1
                 validate_ip "$pub" || return 1
-                # Only mapped downstream sources may be forwarded from WG.
+                # Only mapped downstream sources may be forwarded from WG;
+                # conntrack return traffic is scoped to that same mapped host.
                 printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip saddr %s accept comment "wg-subnet-managed"\n' "$iface" "$wan" "$dip"
+                printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip daddr %s ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface" "$dip"
                 printf 'add rule ip wg_subnet postrouting iifname "%s" ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$iface" "$dip" "$wan" "$pub"
             done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
             printf 'add rule ip wg_subnet forward iifname "%s" drop comment "wg-subnet-managed"\n' "$iface"
