@@ -13,5 +13,7 @@ grep -q 'routing_mark' "$SCRIPT"
 grep -q 'hysteria2|tuic|anytls' "$SCRIPT"
 grep -q 'sing-box check' "$SCRIPT"
 grep -q 'sha256sum -c' "$SCRIPT"
-grep -q 'mihomoH-ipv6.sh' "$ROOT/.gitignore" 2>/dev/null || true
+grep -q 'blackhole default' "$SCRIPT"
+grep -q 'protocol 99' "$SCRIPT"
+grep -q 'sing-box-H-egress.service' "$SCRIPT"
 printf 'singbox-H static regression checks passed (version %s)\n' "$version"
