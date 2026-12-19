@@ -1223,6 +1223,13 @@ rm -rf "$pool_consistency_root"
 rm -f "$pool_consistency_pool" "$pool_consistency_reserved"
 pass "SNAT pool edits, reserved address, duplicate mappings and mapping rollback remain consistent"
 
+# Ownership-manifest changes must use durable atomic replacement.
+record_body=$(sed -n '/^record_managed_interface() {/,/^}/p' "$script")
+forget_body=$(sed -n '/^forget_managed_interface() {/,/^}/p' "$script")
+grep -Fq 'atomic_write_stdin "$manifest"' <<< "$record_body" || fail "ownership record is not durably atomically replaced"
+grep -Fq 'atomic_write_stdin "$manifest"' <<< "$forget_body" || fail "ownership removal is not durably atomically replaced"
+pass "ownership manifest record/removal use durable atomic writes"
+
 # Public IP discovery includes explicit kernel-local routed /32s, but never
 # arbitrary routes, gateways, non-public ranges, or duplicate candidates.
 (
