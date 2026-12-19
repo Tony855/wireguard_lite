@@ -1165,7 +1165,7 @@ printf '%s\n' 4.4.4.4 > "$pool_consistency_reserved"
 available_pool=$( _list_available_public_ips "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved" ) || fail "valid pool/mapping state rejected"
 [[ "$available_pool" == 6.6.6.6 ]] || fail "allocated and reserved public IPs were offered as available"
 
-printf '%s\n' 4.4.4.4 6.6.6.6 > "$pool_consistency_pool"
+printf '%s\n' 4.4.4.4 5.5.5.5 > "$pool_consistency_pool"
 validate_public_ip_state "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved" || fail "removing an unused pool address was rejected"
 printf '%s\n' 4.4.4.4 6.6.6.6 > "$pool_consistency_pool"
 if validate_public_ip_state "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved"; then
