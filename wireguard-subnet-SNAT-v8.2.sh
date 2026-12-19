@@ -616,7 +616,7 @@ build_nft_batch() {
             [ -n "$iface" ] || continue
             validate_iface "$iface" || return 1
             validate_nft_ifname "$iface" || return 1
-            mf=$(mapping_file "$iface")
+            mf="$config_root/route_mappings_${iface}.json"
             port=$(iface_listen_port "$iface" "$config_root")
             if [ -n "$port" ]; then
                 validate_port "$port" || return 1
@@ -879,24 +879,28 @@ rollback_reconcile_nft_state() {
 }
 
 reconcile_managed_interfaces_preflight() {
+    local config_root="\${1:-$CONFIG_DIR}" state_root="\${2:-$STATE_DIR}"
     local iface preflight_port mf
     while IFS= read -r iface; do
         [ -n "$iface" ] || continue
         validate_iface "$iface" || { err "受管接口名无效: $iface"; return 1; }
-        conf_exists "$iface" || { err "受管接口配置缺失，拒绝放宽转发策略: $iface"; return 1; }
+        [ -f "$config_root/$iface.conf" ] || {
+            err "受管接口配置缺失，拒绝放宽转发策略: $iface"
+            return 1
+        }
         validate_nft_ifname "$iface" || return 1
-        preflight_port=$(iface_listen_port "$iface")
+        preflight_port=$(iface_listen_port "$iface" "$config_root")
         if [ -n "$preflight_port" ]; then
             validate_port "$preflight_port" || return 1
         fi
-        mf=$(mapping_file "$iface")
+        mf="$config_root/route_mappings_\${iface}.json"
         if [ -e "$mf" ]; then
             jq -e 'type == "object"' "$mf" >/dev/null 2>&1 || {
                 err "映射文件格式无效: $mf"
                 return 1
             }
         fi
-    done < <(list_managed_interfaces "$CONFIG_DIR" "$STATE_DIR")
+    done < <(list_managed_interfaces "$config_root" "$state_root")
 }
 
 reconcile_impl() {
@@ -913,7 +917,7 @@ reconcile_impl() {
     fi
     validate_nft_ifname "$wan" || return 1
 
-    reconcile_managed_interfaces_preflight || return 1
+    reconcile_managed_interfaces_preflight "$CONFIG_DIR" "$STATE_DIR" || return 1
 
     legacy_iptables_cleanup_preflight || {
         err "旧版运行态 iptables 规则所有权预检失败，保留现有防火墙"
