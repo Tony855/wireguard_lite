@@ -227,7 +227,7 @@ build_inbound(){
      read -r -p "UUID (blank=random): " uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
      read -r -p "WebSocket path (blank=none): " ws
      obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg uuid "$uuid" --arg name "user-$port" --arg ws "$ws" --argjson port "$port" '
-       {type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,uuid:$uuid,alterId:0}]} +
+       {type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[(if $type=="vmess" then {name:$name,uuid:$uuid,alterId:0} else {name:$name,uuid:$uuid} end)]} +
        (if $ws=="" then {} else {transport:{type:"ws",path:(if ($ws|startswith("/")) then $ws else "/"+$ws end)}} end)')
      ;;
    trojan|anytls)
