@@ -1,0 +1,748 @@
+#!/usr/bin/env bash
+# Mihomo Server Configuration Utility
+# Version: 3.2.2
+# Features: Auto-install Mihomo, Export configs, IPv6-only/IPv6-prefer outbound, Stats, BBR.
+#
+# 环境变量（可选）：
+#   OUTBOUND_IP_VERSION  出站策略：ipv6（仅 IPv6，默认）| ipv6-prefer（优先 IPv6）
+#   LOG_LEVEL            日志级别：info（默认）| debug | warning | error
+#   PUBLIC_IPV4_OVERRIDE 指定对外连接的公网 IPv4
+
+SCRIPT_VERSION="3.2.2"
+
+log_info()  { printf '[INFO] %s\n' "$*"; }
+log_warn()  { printf '[WARN] %s\n' "$*" >&2; }
+log_error() { printf '[ERROR] %s\n' "$*" >&2; }
+
+require_command() {
+    local command_name="${1:-}"
+    if [[ -z "$command_name" ]] || ! command -v "$command_name" >/dev/null 2>&1; then
+        log_error "缺少必要命令: ${command_name:-<empty>}"
+        return 1
+    fi
+}
+
+require_root() {
+    if (( EUID != 0 )); then
+        log_error "此操作需要 root 权限，请使用 sudo 或 root 账户运行"
+        return 1
+    fi
+}
+
+validate_port_range() {
+    local start="${1:-}" count="${2:-}"
+    [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
+    (( start >= 1 && start <= 65535 && count >= 1 && count <= 1000 )) || return 1
+    (( start + count - 1 <= 65535 ))
+}
+
+DEFAULT_START_PORT=21080
+DEFAULT_WS_PATH="/ws"
+DEFAULT_UUID=$(cat /proc/sys/kernel/random/uuid)
+PUBLIC_IPV4=""
+CONFIG_DIR="/etc/mihomo"
+CONFIG_FILE="$CONFIG_DIR/config.yaml"
+LOG_DIR="/var/log/mihomo"
+LOG_FILE="$LOG_DIR/mihomo.log"
+BIN_PATH="/usr/local/bin/mihomo"
+SERVICE_FILE="/etc/systemd/system/mihomo.service"
+CONFIG_BASE_DIR="/root/mihomo"
+MIHOMO_FALLBACK_VERSION="v1.19.33"
+
+# 出站策略相关变量，由 set_outbound_policy 设置
+OUTBOUND_IP_VERSION=""
+OUTBOUND_DESC=""
+OUTBOUND_IPV4_DISABLED="false"
+DNS_SERVERS=()
+LOG_LEVEL=""
+
+# ==========================================
+# 0. 出站策略与日志级别
+# ==========================================
+set_outbound_policy() {
+    OUTBOUND_IP_VERSION="${OUTBOUND_IP_VERSION:-ipv6}"
+    case "$OUTBOUND_IP_VERSION" in
+        ipv6)
+            OUTBOUND_DESC="仅使用 IPv6（IPv4 目标站点不可达）"
+            OUTBOUND_IPV4_DISABLED="true"
+            DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111")
+            ;;
+        ipv6-prefer)
+            OUTBOUND_DESC="优先使用 IPv6（兼容 IPv4 网站）"
+            OUTBOUND_IPV4_DISABLED="false"
+            DNS_SERVERS=("8.8.8.8" "1.1.1.1")
+            ;;
+        *)
+            log_error "无效的 OUTBOUND_IP_VERSION: $OUTBOUND_IP_VERSION（可选值：ipv6 | ipv6-prefer）"
+            exit 1
+            ;;
+    esac
+
+    LOG_LEVEL="${LOG_LEVEL:-info}"
+    case "$LOG_LEVEL" in
+        info|debug|warning|error) ;;
+        *)
+            log_error "无效的 LOG_LEVEL: $LOG_LEVEL（可选值：info | debug | warning | error）"
+            exit 1
+            ;;
+    esac
+}
+
+# ==========================================
+# 1. 公网 IPv4 检测与交互
+# ==========================================
+is_public_ipv4() {
+    local ip="$1" a b c d
+    [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}; d=${BASH_REMATCH[4]}
+    (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
+    (( a != 0 && a != 10 && a != 127 && a < 224 )) || return 1
+    (( a != 169 || b != 254 )) || return 1
+    (( a != 172 || b < 16 || b > 31 )) || return 1
+    (( a != 192 || b != 168 )) || return 1
+    (( a != 100 || b < 64 || b > 127 )) || return 1
+    return 0
+}
+
+detect_public_ipv4_auto() {
+    local candidate source
+    if command -v ip >/dev/null 2>&1; then
+        while IFS= read -r candidate; do
+            candidate=${candidate%%/*}
+            is_public_ipv4 "$candidate" && { printf '%s\n' "$candidate"; return 0; }
+        done < <(ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}')
+    fi
+    for source in https://api.ipify.org https://ipv4.icanhazip.com https://checkip.amazonaws.com; do
+        if command -v curl >/dev/null 2>&1; then
+            candidate=$(curl -4 -fsS --connect-timeout 3 --max-time 6 "$source" 2>/dev/null | tr -d '[:space:]' || true)
+            is_public_ipv4 "$candidate" && { printf '%s\n' "$candidate"; return 0; }
+        fi
+    done
+    return 1
+}
+
+interactive_select_public_ipv4() {
+    local auto_ip="" user_input=""
+    echo ""
+    echo "=== 公网 IPv4 配置 (客户端连接入口) ==="
+    if [[ -n "${PUBLIC_IPV4_OVERRIDE:-}" ]]; then
+        if is_public_ipv4 "$PUBLIC_IPV4_OVERRIDE"; then
+            PUBLIC_IPV4="$PUBLIC_IPV4_OVERRIDE"
+            echo "使用环境变量指定的公网 IPv4：$PUBLIC_IPV4"
+            return 0
+        fi
+    fi
+
+    auto_ip=$(detect_public_ipv4_auto || true)
+    if [[ -n "$auto_ip" ]]; then
+        echo "自动检测到公网 IPv4：$auto_ip"
+        read -r -p "是否使用此地址? (Y/n，直接回车使用): " user_input
+        user_input=${user_input:-y}
+        if [[ "$user_input" =~ ^[Yy]$ ]]; then
+            PUBLIC_IPV4="$auto_ip"
+            return 0
+        fi
+    fi
+
+    while true; do
+        read -r -p "请输入对外连接的公网 IPv4 地址: " user_input
+        user_input=$(printf '%s' "$user_input" | tr -d '[:space:]')
+        if is_public_ipv4 "$user_input"; then
+            PUBLIC_IPV4="$user_input"
+            return 0
+        fi
+        log_error "无效的公网 IPv4 地址：$user_input，请重新输入"
+    done
+}
+
+detect_group() {
+    if grep -q '^nobody:' /etc/group; then echo "nobody"
+    elif grep -q '^nogroup:' /etc/group; then echo "nogroup"
+    else echo "root"; fi
+}
+
+# ==========================================
+# 2. 环境与安装
+# ==========================================
+check_port_conflicts() {
+    local start="${1:-}" count="${2:-}" i port line local_addr
+    if ! command -v ss >/dev/null 2>&1; then return 0; fi
+    for ((i=0; i<count; i++)); do
+        port=$((start+i))
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            local_addr=$(awk '{print $5}' <<< "$line")
+            [[ "$local_addr" == *":$port" ]] || continue
+            if [[ "$line" != *'"mihomo"'* ]]; then
+                log_error "端口 $port 已被其他进程占用：$line"
+                return 1
+            fi
+        done < <(ss -H -lntup 2>/dev/null || true)
+    done
+}
+
+install_mihomo() {
+    echo "安装最新版 Mihomo (Clash Meta)..."
+
+    # 先安装依赖，再检查命令是否存在
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update && apt-get install -y unzip jq wget curl qrencode openssl
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y unzip jq wget curl qrencode openssl
+    fi
+
+    require_command curl || exit 1
+    require_command jq || exit 1
+    require_command gunzip || exit 1
+
+    local arch
+    arch=$(uname -m)
+    local download_arch=""
+    if [[ "$arch" == "x86_64" ]]; then download_arch="amd64"
+    elif [[ "$arch" == "aarch64" ]]; then download_arch="arm64"
+    else log_error "不支持的架构: $arch"; exit 1; fi
+
+    echo "正在获取 Mihomo 最新版本..."
+    local latest_version
+    latest_version=$(curl -fsS --max-time 10 https://api.github.com/repos/MetaCubeX/mihomo/releases/latest 2>/dev/null | jq -r .tag_name 2>/dev/null || true)
+    if [[ -z "$latest_version" || "$latest_version" == "null" ]]; then
+        log_warn "无法获取最新版本，使用回退版本 $MIHOMO_FALLBACK_VERSION"
+        latest_version="$MIHOMO_FALLBACK_VERSION"
+    fi
+
+    local download_url="https://github.com/MetaCubeX/mihomo/releases/download/${latest_version}/mihomo-linux-${download_arch}-${latest_version}.gz"
+    echo "下载 Mihomo: $download_url"
+
+    if ! curl -fsSL -o /tmp/mihomo.gz "$download_url"; then
+        log_error "Mihomo 下载失败"
+        exit 1
+    fi
+
+    gunzip -f /tmp/mihomo.gz && mv /tmp/mihomo "$BIN_PATH" && chmod +x "$BIN_PATH" && rm -f /tmp/mihomo*
+
+    mkdir -p "$CONFIG_DIR" "$LOG_DIR"
+    touch "$LOG_FILE"
+    chown -R nobody:"$(detect_group)" "$CONFIG_DIR" "$LOG_DIR" 2>/dev/null || true
+
+    cat <<EOF > "$SERVICE_FILE"
+[Unit]
+Description=Mihomo Daemon
+After=network.target
+
+[Service]
+Type=simple
+User=nobody
+Group=$(detect_group)
+ExecStart=$BIN_PATH -d $CONFIG_DIR
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1000000
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    systemctl daemon-reload
+    systemctl enable mihomo.service
+    echo "Mihomo 安装完成."
+}
+
+# ==========================================
+# 3. 配置生成
+# ==========================================
+generate_mihomo_config() {
+    local config_type="$1"
+    local start_port="$2"
+    local port_count="$3"
+    local uuid="${4:-}"
+    local ws_path="${5:-}"
+    local proxy_user="${6:-}"
+    local proxy_pass="${7:-}"
+    local timestamp
+    timestamp=$(date +%Y%m%d_%H%M%S)
+    local i
+
+    if [[ -f "$CONFIG_FILE" ]]; then
+        cp "$CONFIG_FILE" "${CONFIG_FILE}.bak.${timestamp}"
+    fi
+
+    cat <<EOF > "$CONFIG_FILE"
+# Mihomo 服务端配置 - 出站策略: $OUTBOUND_IP_VERSION
+# 生成时间: $(date -Iseconds)
+allow-lan: true
+bind-address: '*'
+mode: rule
+log-level: $LOG_LEVEL
+log-file: $LOG_FILE
+ipv6: true
+ip-version: $OUTBOUND_IP_VERSION
+external-controller: 127.0.0.1:9090
+
+dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: normal
+  nameserver:
+EOF
+    for dns in "${DNS_SERVERS[@]}"; do
+        echo "    - $dns" >> "$CONFIG_FILE"
+    done
+
+    cat <<EOF >> "$CONFIG_FILE"
+
+listeners:
+EOF
+
+    for ((i=0; i<port_count; i++)); do
+        local port=$((start_port + i))
+        if [[ "$config_type" == "vmess" ]]; then
+            # mihomo 入站 VMess 的 WebSocket 路径字段是 ws-path
+            cat <<EOF >> "$CONFIG_FILE"
+  - name: vmess-$port
+    type: vmess
+    port: $port
+    listen: 0.0.0.0
+    users:
+      - username: user-$port
+        uuid: $uuid
+        alterId: 0
+    ws-path: "$ws_path"
+EOF
+        elif [[ "$config_type" == "socks" ]]; then
+            cat <<EOF >> "$CONFIG_FILE"
+  - name: socks-$port
+    type: socks
+    port: $port
+    listen: 0.0.0.0
+EOF
+            if [[ -n "$proxy_user" ]]; then
+                cat <<EOF >> "$CONFIG_FILE"
+    users:
+      - username: "$proxy_user"
+        password: "$proxy_pass"
+EOF
+            fi
+        elif [[ "$config_type" == "http" ]]; then
+            cat <<EOF >> "$CONFIG_FILE"
+  - name: http-$port
+    type: http
+    port: $port
+    listen: 0.0.0.0
+EOF
+            if [[ -n "$proxy_user" ]]; then
+                cat <<EOF >> "$CONFIG_FILE"
+    users:
+      - username: "$proxy_user"
+        password: "$proxy_pass"
+EOF
+            fi
+        fi
+    done
+
+    # 出站必须使用带 ip-version 限制的 direct 代理。
+    # 仅设置全局 ip-version 不能约束内置 DIRECT，域名仍会走 IPv4。
+    cat <<EOF >> "$CONFIG_FILE"
+
+proxies:
+  - name: DIRECT-IPV6
+    type: direct
+    udp: true
+    ip-version: $OUTBOUND_IP_VERSION
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - DIRECT-IPV6
+
+rules:
+EOF
+
+    # 纯 IPv6 策略下拒绝 IPv4 字面量目标
+    if [[ "$OUTBOUND_IP_VERSION" == "ipv6" ]]; then
+        echo "  - IP-CIDR,0.0.0.0/0,REJECT,no-resolve" >> "$CONFIG_FILE"
+    fi
+    echo "  - MATCH,PROXY" >> "$CONFIG_FILE"
+
+    chown nobody:"$(detect_group)" "$CONFIG_FILE" 2>/dev/null || true
+    echo "配置文件已生成: $CONFIG_FILE"
+}
+
+# ==========================================
+# 4. 配置导出模块
+# ==========================================
+generate_config_files() {
+    local config_type="$1"
+    local start_port="$2"
+    local port_count="$3"
+    local uuid="$4"
+    local ws_path="$5"
+    local proxy_user="$6"
+    local proxy_pass="$7"
+    local timestamp
+    timestamp=$(date +%Y%m%d_%H%M%S)
+    local i
+
+    local share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
+    mkdir -p "$share_dir"/{json,clients,qrcodes,import}
+    local share_file="$share_dir/${config_type}_config.txt"
+
+    local user_uri="" pass_uri=""
+    if [[ -n "$proxy_user" ]]; then
+        user_uri=$(jq -nr --arg value "$proxy_user" '$value | @uri')
+        pass_uri=$(jq -nr --arg value "$proxy_pass" '$value | @uri')
+    fi
+
+    echo "=== Mihomo ${config_type^^} 配置信息 ===" > "$share_file"
+    echo "生成时间: $(date)" >> "$share_file"
+    echo "协议类型: $config_type" >> "$share_file"
+    echo "起始端口: $start_port" >> "$share_file"
+    echo "结束端口: $((start_port + port_count - 1))" >> "$share_file"
+    echo "对外连接服务器 IPv4: $PUBLIC_IPV4" >> "$share_file"
+    echo "出站策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)" >> "$share_file"
+    echo "" >> "$share_file"
+
+    local tmp_v2rayn="$share_dir/clients/v2rayn_config.json"
+    local tmp_import="$share_dir/import/import_links.txt"
+    printf '{\n    "version": "1.0",\n    "remarks": "Mihomo IPv6 配置",\n    "servers": [\n' > "$tmp_v2rayn"
+
+    for ((i=0; i<port_count; i++)); do
+        local port=$((start_port + i))
+        local link=""
+        echo "=== 配置 $((i + 1)) ===" >> "$share_file"
+        echo "服务器: $PUBLIC_IPV4" >> "$share_file"
+        echo "端口: $port" >> "$share_file"
+
+        if [[ "$config_type" == "vmess" ]]; then
+            echo "协议: VMess + WebSocket" >> "$share_file"
+            echo "UUID: $uuid" >> "$share_file"
+            echo "WebSocket路径: $ws_path" >> "$share_file"
+
+            local vmess_json
+            vmess_json=$(cat <<JSON
+{
+  "v": "2",
+  "ps": "Mihomo-IPv6-${port}",
+  "add": "$PUBLIC_IPV4",
+  "port": "$port",
+  "id": "$uuid",
+  "aid": "0",
+  "scy": "auto",
+  "net": "ws",
+  "type": "none",
+  "host": "",
+  "path": "$ws_path",
+  "tls": ""
+}
+JSON
+            )
+            local vmess_base64
+            vmess_base64=$(printf '%s' "$vmess_json" | base64 -w 0)
+            link="vmess://$vmess_base64"
+            echo "分享链接: $link" >> "$share_file"
+            echo "$link" >> "$tmp_import"
+
+            if [ "$i" -gt 0 ]; then echo "," >> "$tmp_v2rayn"; fi
+            cat <<EOF >> "$tmp_v2rayn"
+        {
+            "address": "$PUBLIC_IPV4",
+            "port": $port,
+            "id": "$uuid",
+            "alterId": 0,
+            "security": "auto",
+            "network": "ws",
+            "path": "$ws_path",
+            "remarks": "Mihomo-IPv6-${port}"
+        }
+EOF
+
+        elif [[ "$config_type" == "socks" ]]; then
+            if [[ -n "$proxy_user" ]]; then
+                echo "协议: SOCKS5 (带认证)" >> "$share_file"
+                echo "用户名: $proxy_user" >> "$share_file"
+                echo "密码: $proxy_pass" >> "$share_file"
+                link="socks5h://$user_uri:$pass_uri@$PUBLIC_IPV4:$port"
+            else
+                echo "协议: SOCKS5 (无认证)" >> "$share_file"
+                link="socks5h://$PUBLIC_IPV4:$port"
+            fi
+            echo "分享链接: $link" >> "$share_file"
+            echo "$link" >> "$tmp_import"
+
+        elif [[ "$config_type" == "http" ]]; then
+            if [[ -n "$proxy_user" ]]; then
+                echo "协议: HTTP代理 (带认证)" >> "$share_file"
+                echo "用户名: $proxy_user" >> "$share_file"
+                echo "密码: $proxy_pass" >> "$share_file"
+                link="http://$user_uri:$pass_uri@$PUBLIC_IPV4:$port"
+            else
+                echo "协议: HTTP代理 (无认证)" >> "$share_file"
+                link="http://$PUBLIC_IPV4:$port"
+            fi
+            echo "分享链接: $link" >> "$share_file"
+            echo "$link" >> "$tmp_import"
+        fi
+        echo "" >> "$share_file"
+
+        if command -v qrencode >/dev/null 2>&1 && [[ -n "$link" ]]; then
+            local qr_file="$share_dir/qrcodes/${config_type}_${port}.png"
+            qrencode -s 6 -l H -o "$qr_file" "$link"
+        fi
+    done
+    printf '    ]\n}\n' >> "$tmp_v2rayn"
+
+    cat <<EOF > "$share_dir/json/metadata.json"
+{
+    "protocol": "$config_type",
+    "timestamp": "$(date -Iseconds)",
+    "outbound_ip_version": "$OUTBOUND_IP_VERSION",
+    "ipv4_outbound_disabled": $OUTBOUND_IPV4_DISABLED,
+    "servers": [
+        {"port": $start_port, "count": $port_count}
+    ]
+}
+EOF
+
+    echo -e "\033[32m=== 配置文件已生成 ===\033[0m"
+    echo -e "所有文件已保存至: \033[36m$share_dir\033[0m"
+    echo -e "  - 文本说明: \033[36m$share_file\033[0m"
+    echo -e "  - 二维码: \033[36m$share_dir/qrcodes/\033[0m"
+    echo -e "  - 导入链接: \033[36m$tmp_import\033[0m"
+    echo -e "  - v2rayN配置: \033[36m$tmp_v2rayn\033[0m"
+}
+
+# ==========================================
+# 5. 主配置逻辑
+# ==========================================
+config_mihomo() {
+    local config_type="$1"
+    local PORT_COUNT=1
+    local START_PORT=""
+    local UUID=""
+    local WS_PATH=""
+    local PROXY_USER=""
+    local PROXY_PASS=""
+    local ENABLE_AUTH="" DEFAULT_PASS="" input_pass=""
+
+    read -r -p "起始端口 (默认 $DEFAULT_START_PORT): " START_PORT
+    START_PORT=${START_PORT:-$DEFAULT_START_PORT}
+    read -r -p "生成端口数量 (默认 1): " PORT_COUNT
+    PORT_COUNT=${PORT_COUNT:-1}
+
+    if ! validate_port_range "$START_PORT" "$PORT_COUNT"; then
+        log_error "端口范围无效"
+        return 1
+    fi
+    check_port_conflicts "$START_PORT" "$PORT_COUNT" || return 1
+
+    if [ "$config_type" == "vmess" ]; then
+        read -r -p "UUID (默认随机): " UUID
+        UUID=${UUID:-$DEFAULT_UUID}
+        read -r -p "WebSocket 路径 (默认 $DEFAULT_WS_PATH): " WS_PATH
+        WS_PATH=${WS_PATH:-$DEFAULT_WS_PATH}
+        WS_PATH="/${WS_PATH#/}"
+    fi
+
+    if [ "$config_type" == "socks" ] || [ "$config_type" == "http" ]; then
+        read -r -p "启用认证? (Y/n): " ENABLE_AUTH
+        ENABLE_AUTH=${ENABLE_AUTH:-y}
+        if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+            read -r -p "用户名 (默认: mihomoadmin): " PROXY_USER
+            PROXY_USER=${PROXY_USER:-mihomoadmin}
+            DEFAULT_PASS=$(openssl rand -base64 12 | tr -d '=+/' | cut -c1-16)
+            read -r -p "密码 (默认: $DEFAULT_PASS): " input_pass
+            PROXY_PASS=${input_pass:-$DEFAULT_PASS}
+        fi
+    fi
+
+    generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
+
+    echo -e "\n测试配置..."
+    if ! "$BIN_PATH" -t -d "$CONFIG_DIR"; then
+        log_error "配置校验失败，请检查日志"
+        return 1
+    fi
+
+    systemctl restart mihomo.service
+    sleep 1
+    if ! systemctl is-active --quiet mihomo.service; then
+        log_error "Mihomo 启动失败，请执行 journalctl -u mihomo -n 20 查看日志"
+        return 1
+    fi
+    echo -e "\033[32mMihomo 服务启动成功\033[0m"
+
+    generate_config_files "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
+
+    echo -e "\n\033[32m=== 配置已生效 ===\033[0m"
+    echo "出站策略: $OUTBOUND_IP_VERSION - $OUTBOUND_DESC"
+    echo -e "\033[33m提示：如果手机连不上，请检查小火箭里是否关闭了「多路复用 (Mux)」，并确认 TLS 已关闭、传输方式为 WebSocket。\033[0m"
+}
+
+# ==========================================
+# 6. 连接统计与系统管理
+# ==========================================
+stats_ips() {
+    echo -e "\n\033[34m=== 连接统计功能 ===\033[0m"
+    if [ ! -f "$LOG_FILE" ]; then
+        echo "错误：日志文件 $LOG_FILE 不存在" >&2
+        exit 1
+    fi
+
+    echo -e "\033[36m最近1000行日志中的连接IP:\033[0m"
+    tail -n 1000 "$LOG_FILE" | grep -oE '\[(TCP|UDP)\] [0-9a-fA-F:.\[\]]+:[0-9]+' | awk '{print $2}' | sed -E 's/:[0-9]+$//' | tr -d '[]' | sort | uniq -c | sort -nr | head -n 20
+
+    echo -e "\n\033[36m历史连接TOP20:\033[0m"
+    grep -oE '\[(TCP|UDP)\] [0-9a-fA-F:.\[\]]+:[0-9]+' "$LOG_FILE" | awk '{print $2}' | sed -E 's/:[0-9]+$//' | tr -d '[]' | sort | uniq -c | sort -nr | head -n 20
+}
+
+list_configs() {
+    echo -e "\n\033[34m=== 现有配置文件 ===\033[0m"
+    if [ -d "$CONFIG_BASE_DIR" ]; then
+        find "$CONFIG_BASE_DIR" -name "*.txt" -type f | while read -r file; do
+            echo "文件: $file"
+            echo "生成时间: $(grep "生成时间:" "$file" | head -1 | cut -d: -f2-)"
+            echo "协议类型: $(grep "协议类型:" "$file" | head -1 | cut -d: -f2-)"
+            echo "目录: $(dirname "$file")"
+            echo "---"
+        done
+    else
+        echo "未找到任何配置文件"
+    fi
+}
+
+install_bbr() {
+    echo "安装 BBR 暴力加速..."
+    if lsmod | grep -q bbr; then
+        echo "BBR 已经安装并启用"
+        return 0
+    fi
+    wget --no-check-certificate -O /tmp/bbr.sh https://github.com/teddysun/across/raw/master/bbr.sh
+    chmod +x /tmp/bbr.sh
+    bash /tmp/bbr.sh
+    rm -f /tmp/bbr.sh
+    echo -e "\033[33mBBR 安装完成，需要重启系统生效。\033[0m"
+    read -r -p "是否立即重启系统? (y/N): " REBOOT_NOW
+    if [[ $REBOOT_NOW =~ ^[Yy]$ ]]; then
+        reboot
+    fi
+}
+
+check_bbr_status() {
+    echo -e "\n\033[34m=== BBR 状态检查 ===\033[0m"
+    local CURRENT_CC CURRENT_QDISC
+    CURRENT_CC=$(sysctl net.ipv4.tcp_congestion_control 2>/dev/null | awk '{print $3}')
+    if [ "$CURRENT_CC" = "bbr" ]; then
+        echo -e "\033[32m✓ BBR 已启用\033[0m"
+    else
+        echo -e "\033[31m✗ BBR 未启用\033[0m"
+        echo "当前拥塞控制算法: $CURRENT_CC"
+    fi
+    if lsmod | grep -q bbr; then
+        echo -e "\033[32m✓ BBR 模块已加载\033[0m"
+    else
+        echo -e "\033[31m✗ BBR 模块未加载\033[0m"
+    fi
+    CURRENT_QDISC=$(sysctl net.core.default_qdisc 2>/dev/null | awk '{print $3}')
+    echo "当前队列规则: $CURRENT_QDISC"
+}
+
+reinstall_mihomo() {
+    echo "=== 一键重装 Mihomo ==="
+    local keep=""
+    read -r -p "是否保留现有配置? (y/N): " keep
+    systemctl stop mihomo.service 2>/dev/null || true
+    rm -f "$BIN_PATH"
+    if [[ ! "$keep" =~ ^[Yy]$ ]]; then
+        rm -rf "$CONFIG_DIR" "$LOG_DIR"
+    fi
+    install_mihomo
+    if [[ -f "$CONFIG_FILE" ]]; then
+        systemctl restart mihomo.service
+        echo "服务已重启，使用原配置。"
+    else
+        echo "重装完成，请重新运行脚本生成配置。"
+    fi
+}
+
+uninstall_mihomo() {
+    echo "=== 一键完全卸载 Mihomo ==="
+    local confirm=""
+    read -r -p "确认完全卸载? 输入 yes 继续: " confirm
+    [[ "$confirm" == "yes" ]] || return 1
+
+    systemctl stop mihomo.service 2>/dev/null || true
+    systemctl disable mihomo.service 2>/dev/null || true
+    rm -f "$SERVICE_FILE"
+    systemctl daemon-reload
+    rm -f "$BIN_PATH"
+    rm -rf "$CONFIG_DIR" "$LOG_DIR"
+    rm -rf "$CONFIG_BASE_DIR"
+    echo "卸载完成。"
+}
+
+# ==========================================
+# 7. 主函数
+# ==========================================
+main() {
+    require_root || exit 1
+    set_outbound_policy
+
+    case "${1:-}" in
+        "--version") echo "$SCRIPT_VERSION"; exit 0 ;;
+        "reinstall") reinstall_mihomo; exit 0 ;;
+        "uninstall") uninstall_mihomo; exit 0 ;;
+        "stats") stats_ips; exit 0 ;;
+        "list") list_configs; exit 0 ;;
+        "bbr") install_bbr; exit 0 ;;
+        "bbr-status") check_bbr_status; exit 0 ;;
+    esac
+
+    echo -e "\033[36m=== Mihomo 服务端配置脚本 v${SCRIPT_VERSION} ===\033[0m"
+    echo "功能: 出站策略 $OUTBOUND_IP_VERSION（$OUTBOUND_DESC）+ 配置导出至 $CONFIG_BASE_DIR"
+
+    if [[ ! -x "$BIN_PATH" ]]; then
+        echo "未检测到 Mihomo，正在安装..."
+        install_mihomo
+    fi
+
+    interactive_select_public_ipv4
+
+    local config_type=""
+    if [ $# -ge 1 ]; then
+        config_type="$1"
+    else
+        echo ""
+        echo "请选择操作:"
+        echo "1) 配置 VMess + WS"
+        echo "2) 配置 SOCKS5"
+        echo "3) 配置 HTTP"
+        echo "4) 安装 BBR 加速"
+        echo "5) 检查 BBR 状态"
+        echo "6) 连接统计"
+        echo "7) 列出历史配置文件"
+        echo "8) 一键重装 Mihomo"
+        echo "9) 一键完全卸载 Mihomo"
+        read -r -p "选择 (1-9): " choice
+        case $choice in
+            1) config_type="vmess" ;;
+            2) config_type="socks" ;;
+            3) config_type="http" ;;
+            4) install_bbr; exit 0 ;;
+            5) check_bbr_status; exit 0 ;;
+            6) stats_ips; exit 0 ;;
+            7) list_configs; exit 0 ;;
+            8) reinstall_mihomo; exit 0 ;;
+            9) uninstall_mihomo; exit 0 ;;
+            *) exit 1 ;;
+        esac
+    fi
+
+    case $config_type in
+        vmess|socks|http) config_mihomo "$config_type" ;;
+        *) echo "不支持的协议"; exit 1 ;;
+    esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
