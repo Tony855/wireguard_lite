@@ -1013,22 +1013,27 @@ detect_public_ips() {
 # downstream Peer LAN on the interface named by its mapping file.
 assert_downstream_ip_owned() {
     local dip="$1" map_iface="$2" root="${3:-$CONFIG_DIR}"
-    local ipnum row kind iface route first last matches=0 a b c d
+    local ipnum row kind iface route first last bits matches=0
     validate_ip "$dip" || return 1
-    IFS=. read -r a b c d <<< "$dip"
-    ((10#$d >= 2 && 10#$d <= 254)) || {
-        err "下游映射地址不能是 /24 网络、网关保留或广播地址: $dip"
-        return 1
-    }
     ipnum=$(ipv4_to_uint "$dip") || return 1
     while IFS='|' read -r kind iface route; do
         [ "$kind" = "P" ] || continue
         read -r first last <<< "$(cidr_to_range "$route")" || return 1
+        bits=${route#*/}
+        bits=$((10#$bits))
         if (( ipnum >= first && ipnum <= last )); then
             [ "$iface" = "$map_iface" ] || {
                 err "下游 IP $dip 属于其他接口 $iface 的 Peer 路由"
                 return 1
             }
+            # For ordinary IPv4 subnets, reserve the network address, the
+            # historical .1-style gateway (network+1), and broadcast address.
+            # /31 point-to-point and /32 host routes have no network/broadcast
+            # reservation under this host-address policy.
+            if (( bits <= 30 )) && { (( ipnum == first || ipnum == first + 1 || ipnum == last )); }; then
+                err "下游映射地址不能是网段网络地址、保留网关或广播地址: $dip ($route)"
+                return 1
+            fi
             matches=$((matches + 1))
         fi
     done < <(list_config_cidrs "$root")
