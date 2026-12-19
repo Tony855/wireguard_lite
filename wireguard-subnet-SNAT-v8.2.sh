@@ -976,6 +976,38 @@ reconcile_cli() {
     return 1
 }
 
+# Restore a mapping snapshot durably. Keep the recovery copy until both the
+# replacement file and its parent directory have passed their sync barriers.
+restore_mapping_backup() {
+    local backup="$1" target="$2" dir tmp
+    [ -s "$backup" ] || { err "映射恢复备份不存在或为空: $backup"; return 1; }
+    dir=$(dirname "$target")
+    tmp=$(mktemp "${target}.restore.XXXXXX") || return 1
+    if ! cp -p "$backup" "$tmp" || ! sync -d "$tmp"; then
+        rm -f "$tmp"
+        err "无法准备映射恢复文件，备份保留: $backup"
+        return 1
+    fi
+    if ! mv -f "$tmp" "$target"; then
+        rm -f "$tmp"
+        err "无法替换映射文件，备份保留: $backup"
+        return 1
+    fi
+    if ! sync -f "$dir"; then
+        err "映射已恢复到当前文件系统视图，但目录持久化失败；备份保留: $backup"
+        return 1
+    fi
+    rm -f "$backup" || {
+        err "映射已恢复，但无法清理恢复备份: $backup"
+        return 1
+    }
+    sync -f "$dir" || {
+        err "映射已恢复，但备份清理目录同步失败: $dir"
+        return 1
+    }
+    return 0
+}
+
 #-------------------------------------------------------------------------------
 # 状态派生: 已用公网 IP 从所有映射 JSON 派生
 #-------------------------------------------------------------------------------
@@ -1832,15 +1864,18 @@ add_downstream_impl() {
         jq_filter+=" | .[\"${avail[$i]}\"] = \"${pubs[$i]}\""
     done
     if ! atomic_jq "$mf" "$jq_filter"; then
-        rm -f "$backup"
-        err "写入映射失败"
+        err "写入映射失败，恢复原映射状态"
+        restore_mapping_backup "$backup" "$mf" || {
+            err "映射回滚失败；恢复备份保留: $backup"
+            return 1
+        }
         return 1
     fi
 
     if ! reconcile_impl 1; then
         warn "规则重建失败，恢复原映射状态"
-        mv -f "$backup" "$mf" || {
-            err "映射回滚失败: $mf"
+        restore_mapping_backup "$backup" "$mf" || {
+            err "映射回滚失败；恢复备份保留: $backup"
             return 1
         }
         reconcile_impl 1 || warn "原状态防火墙恢复仍失败，请检查 nftables"
@@ -1886,19 +1921,29 @@ delete_downstream_impl() {
     cp -p "$mf" "$backup" || { rm -f "$backup"; return 1; }
 
     if [ "$target" = "all" ]; then
-        atomic_write_str "$mf" "{}" || { mv -f "$backup" "$mf"; return 1; }
+        atomic_write_str "$mf" "{}" || {
+            err "清空映射失败，恢复原映射"
+            restore_mapping_backup "$backup" "$mf" || {
+                err "映射回滚失败；恢复备份保留: $backup"
+                return 1
+            }
+            return 1
+        }
     else
         atomic_jq "$mf" --arg k "$target" 'del(.[$k])' || {
-            mv -f "$backup" "$mf"
-            err "更新映射失败"
+            err "更新映射失败，恢复原映射"
+            restore_mapping_backup "$backup" "$mf" || {
+                err "映射回滚失败；恢复备份保留: $backup"
+                return 1
+            }
             return 1
         }
     fi
 
     if ! reconcile_impl 1; then
         warn "删除后的规则重建失败，恢复原映射"
-        mv -f "$backup" "$mf" || {
-            err "映射回滚失败: $mf"
+        restore_mapping_backup "$backup" "$mf" || {
+            err "映射回滚失败；恢复备份保留: $backup"
             return 1
         }
         reconcile_impl 1 || warn "原状态防火墙恢复仍失败，请检查 nftables"
