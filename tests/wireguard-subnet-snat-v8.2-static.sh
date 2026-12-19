@@ -1340,6 +1340,7 @@ if grep -Eq 'rm -f "${CONFIG_DIR}/${iface}\.conf"|rm -rf "${CLIENT_DIR}/${iface}
 fi
 grep -Fq '"${STATE_DIR}/public_ip_pool_owned"' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
 grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
+grep -Fq '"${STATE_DIR}/managed_interfaces"' <<< "$uninstall_transaction_body" || fail "managed-interface ownership manifest is not transactionally staged"
 pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
 # An unavailable WAN must abort reconcile before even creating owned nftables chains.
 wanless_config=$CONFIG_DIR
@@ -1409,4 +1410,5 @@ if grep -Eq 'rm -f "${CONFIG_DIR}/${iface}\.conf"|rm -rf "${CLIENT_DIR}/${iface}
 fi
 grep -Fq '"${STATE_DIR}/public_ip_pool_owned"' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
 grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
+grep -Fq '"${STATE_DIR}/managed_interfaces"' <<< "$uninstall_transaction_body" || fail "managed-interface ownership manifest is not transactionally staged"
 pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
