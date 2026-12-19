@@ -71,8 +71,6 @@ pass "generated nftables batch parses, loads into kernel, and exactly matches or
 # Exercise the exact rollback helper with a real kernel nftables table. A
 # failed legacy cleanup must restore the pre-migration table, not leave the
 # newly applied rules active alongside the legacy backend.
-STATE_DIR="$fixture/state"
-mkdir -p "$STATE_DIR"
 snapshot=$(mktemp)
 existed=$(snapshot_nft_table "$snapshot") || fail "pre-migration table snapshot failed"
 [[ "$existed" == present && -s "$snapshot" ]] || fail "existing nftables table was not snapshotted"
