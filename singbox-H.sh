@@ -210,7 +210,14 @@ sync_wireguard_config(){
  chmod --reference="$CONFIG_FILE" "$tmp" 2>/dev/null || chmod 0600 "$tmp"
  mv -f "$tmp" "$CONFIG_FILE"
  if systemctl is-active --quiet singbox-H.service; then
-   if ! systemctl restart singbox-H.service; then mv -f "$backup" "$CONFIG_FILE"; systemctl restart singbox-H.service || :; rm -f "$backup"; echo "WireGuard runtime restart failed; restored previous config." >&2; return 1; fi
+   # Queue the restart and let this egress oneshot finish first; the main unit
+   # is ordered After=singbox-H-egress.service and must not synchronously wait on it.
+   if ! systemctl --no-block restart singbox-H.service; then
+     mv -f "$backup" "$CONFIG_FILE"
+     rm -f "$backup"
+     echo "WireGuard runtime restart could not be queued; restored previous config." >&2
+     return 1
+   fi
  fi
  rm -f "$backup"
 }
@@ -305,7 +312,6 @@ apply(){
    if [[ "$role" == dynamic ]]; then
      if discover_default "$family"; then gw="$CURRENT_GW" dev="$CURRENT_DEV" addr="$CURRENT_ADDR"; else gw="" dev="" addr=""; fi
    fi
-   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
    # Install the fail-closed route and policy rule before attempting the live path.
    # A failed IPv4 route must not roll back a healthy IPv6 path (or vice versa).
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
@@ -316,6 +322,7 @@ apply(){
    if [[ -z "$dev" || -z "$addr" ]]; then
      ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
      echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
+     printf '%s\n' "$family|$mark|$table|$prio||||$role" >>"$resolved"
      continue
    fi
    # Avoid periodic route churn: refresh only when the managed working path differs.
@@ -324,15 +331,18 @@ apply(){
      if [[ "$route_line" != *"via $gw"* || "$route_line" != *"dev $dev"* || "$route_line" != *"src $addr"* || "$route_line" != *"metric 100"* ]]; then
        if ! ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"; then
          ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+         gw="" dev="" addr=""
          echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
        fi
      fi
    elif [[ "$route_line" != *"dev $dev"* || "$route_line" != *"src $addr"* || "$route_line" != *"metric 100"* ]]; then
      if ! ip -"$family" route replace default dev "$dev" src "$addr" metric 100 proto 99 table "$table"; then
        ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+       gw="" dev="" addr=""
        echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
      fi
    fi
+   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
  done <"$tmp"
  mv -f "$resolved" "$tmp"
  : >"$obsolete"
