@@ -459,7 +459,7 @@ grep -Fq 'iifname "eth0" udp dport 51822 accept' "$missing_map_batch" ||
 if grep -Fq 'iifname "wg2" oifname "eth0" ip saddr' "$missing_map_batch"; then
     fail "missing mapping JSON generated an unrestricted source accept rule"
 fi
-printf '%s\\n' 'wg2' > "$missing_map_state/managed_interfaces"
+printf '%s\n' 'wg2' > "$missing_map_state/managed_interfaces"
 reconcile_managed_interfaces_preflight "$missing_map_fixture" "$missing_map_state" ||
     fail "preflight rejected an owned interface with no mapping entries"
 rm -rf "$missing_map_fixture" "$missing_map_state"
