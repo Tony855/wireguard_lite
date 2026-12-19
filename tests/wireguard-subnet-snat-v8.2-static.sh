@@ -135,6 +135,34 @@ pass "interactive menu exits with option 0 and preserves feature numbering"
 grep -Fq 'qrencode -o "${cfile%.conf}.png" < "$cfile"' "$script" || fail "client QR PNG generation is missing"
 if grep -Fq 'qrencode -t ansiutf8' "$script"; then fail "client QR is still rendered in the terminal"; fi
 pass "client QR is generated to PNG without terminal display"
+
+# Client onboarding is transactional: the profile must exist before the live
+# Peer is applied, and rollback must use a unique backup rather than a fixed
+# path that could overwrite an earlier recovery copy.
+client_body=$(sed -n '/^add_client_impl() {/,/^}/p' "$script")
+line_number() { grep -nF "$1" <<< "$2" | head -n1 | cut -d: -f1; }
+profile_line=$(line_number 'cat > "$cfile" <<EOF' "$client_body")
+sync_line=$(line_number 'wg syncconf "$iface"' "$client_body")
+backup_line=$(line_number 'mktemp "${CONFIG_DIR}/${iface}.conf.bak.XXXXXX"' "$client_body")
+[[ -n "$profile_line" && -n "$sync_line" && -n "$backup_line" ]] || fail "client transaction staging or unique backup missing"
+(( profile_line < sync_line )) || fail "live Peer applied before client profile was staged"
+if grep -Fq 'local bak_conf="${CONFIG_DIR}/${iface}.conf.bak"' <<< "$client_body"; then
+    fail "fixed client backup path can overwrite an existing backup"
+fi
+grep -Fq 'cpriv=$(wg genkey) ||' <<< "$client_body" || fail "client private-key generation failure is not checked"
+grep -Fq 'cpub=$(printf' <<< "$client_body" || fail "client public-key generation failure is not checked"
+pass "client profile staging, unique backup and key-generation failure handling"
+
+start_body=$(sed -n '/^start_interface_impl() {/,/^}/p' "$script")
+grep -Fq 'if ! systemctl enable "wg-quick@${iface}"' <<< "$start_body" || fail "interface startup ignores systemd enable failure"
+if grep -Fq 'systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true' <<< "$start_body"; then
+    fail "interface startup still suppresses enable failure"
+fi
+service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
+grep -Fq 'install_self ||' <<< "$service_body" || fail "persistence reinstall does not refresh installed script"
+grep -Fq '14) with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_persistence_service' "$script" || fail "persistence install is not serialized"
+grep -Fq '15) with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_persistence_service' "$script" || fail "persistence removal is not serialized"
+pass "interface startup and persistence lifecycle fail-closed/locking regressions"
 # Ensure helper functions are loaded before exercising their failure paths.
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
 type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
