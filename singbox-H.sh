@@ -11,6 +11,7 @@ CONFIG_FILE="${CONFIG_DIR}/config.json"
 SERVICE="/etc/systemd/system/singbox-H.service"
 EGRESS_SCRIPT="/usr/local/libexec/singbox-H-egress"
 EGRESS_SERVICE="/etc/systemd/system/singbox-H-egress.service"
+EGRESS_TIMER="/etc/systemd/system/singbox-H-egress.timer"
 STATE_DIR="/var/lib/singbox-H"
 LOG_DIR="/var/log/singbox-H"
 MARK_BASE=5898240
@@ -221,7 +222,7 @@ restore_file(){
  done <"$file"
 }
 apply(){
- local entry family mark table prio gw dev addr tmp old_file obsolete
+ local entry family mark table prio gw dev addr tmp old_file obsolete route_line
  tmp="${OWNED_FILE}.new"
  old_file="${OWNED_FILE}.rollback"
  obsolete="${OWNED_FILE}.obsolete"
@@ -246,14 +247,26 @@ apply(){
  }
  trap on_error ERR
  while IFS='|' read -r family mark table prio gw dev addr; do
+   # Install the fail-closed route and policy rule before attempting the live path.
+   # A failed IPv4 route must not roll back a healthy IPv6 path (or vice versa).
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
-   if [[ -n "$gw" ]]; then
-     ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"
-   else
-     ip -"$family" route replace default dev "$dev" src "$addr" metric 100 proto 99 table "$table"
-   fi
    if ! is_owned_resource "$old_file" "$family" "$mark" "$table" "$prio"; then
      ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
+   fi
+   # Avoid periodic route churn: refresh only when the managed working path differs.
+   route_line=$(ip -"$family" route show table "$table" | grep -E '^default ' | grep -v '^default blackhole ' | head -n1 || :)
+   if [[ -n "$gw" ]]; then
+     if [[ "$route_line" != *"via $gw"* || "$route_line" != *"dev $dev"* || "$route_line" != *"src $addr"* || "$route_line" != *"metric 100"* ]]; then
+       if ! ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"; then
+         ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+         echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
+       fi
+     fi
+   elif [[ "$route_line" != *"dev $dev"* || "$route_line" != *"src $addr"* || "$route_line" != *"metric 100"* ]]; then
+     if ! ip -"$family" route replace default dev "$dev" src "$addr" metric 100 proto 99 table "$table"; then
+       ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+       echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
+     fi
    fi
  done <"$tmp"
  : >"$obsolete"
@@ -280,12 +293,23 @@ Before=singbox-H.service
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 ExecStart=$EGRESS_SCRIPT
-ExecStop=$EGRESS_SCRIPT cleanup
 
 [Install]
 WantedBy=multi-user.target
+EOF
+ cat >"$EGRESS_TIMER" <<EOF
+[Unit]
+Description=Retry singbox-H IPv4/IPv6 egress recovery
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+Persistent=true
+Unit=singbox-H-egress.service
+
+[Install]
+WantedBy=timers.target
 EOF
  systemctl daemon-reload
  EGRESS_WANT4="$want4" EGRESS_WANT6="$want6"
@@ -589,11 +613,14 @@ begin_transaction(){
  snapshot_managed_file "$CONFIG_FILE" config
  snapshot_managed_file "$EGRESS_SCRIPT" egress-script
  snapshot_managed_file "$EGRESS_SERVICE" egress-service
+ snapshot_managed_file "$EGRESS_TIMER" egress-timer
  snapshot_managed_file "$SERVICE" service
  systemctl is-active --quiet singbox-H.service && echo active >"$TRANSACTION_DIR/main.active" || :
  systemctl is-active --quiet singbox-H-egress.service && echo active >"$TRANSACTION_DIR/egress.active" || :
+ systemctl is-active --quiet singbox-H-egress.timer && echo active >"$TRANSACTION_DIR/timer.active" || :
  systemctl is-enabled singbox-H.service >"$TRANSACTION_DIR/main.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/main.enabled"
  systemctl is-enabled singbox-H-egress.service >"$TRANSACTION_DIR/egress.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/egress.enabled"
+ systemctl is-enabled singbox-H-egress.timer >"$TRANSACTION_DIR/timer.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/timer.enabled"
  trap 'rollback_transaction $?' EXIT
 }
 restore_managed_file(){
@@ -618,15 +645,23 @@ rollback_transaction(){
  [[ -n "$TRANSACTION_DIR" && "$TRANSACTION_COMMITTED" != true && -d "$TRANSACTION_DIR" ]] || return 0
  trap - EXIT
  set +e
+ systemctl stop singbox-H-egress.timer >/dev/null 2>&1
  systemctl stop singbox-H.service >/dev/null 2>&1
  restore_managed_file config "${CONFIG_DIR}/config.json"
  rm -f "${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
  restore_managed_file egress-script "$EGRESS_SCRIPT"
  restore_managed_file egress-service "$EGRESS_SERVICE"
+ restore_managed_file egress-timer "$EGRESS_TIMER"
  restore_managed_file service "$SERVICE"
  systemctl daemon-reload >/dev/null 2>&1
  restore_unit_enablement singbox-H-egress.service "$TRANSACTION_DIR/egress.enabled"
+ restore_unit_enablement singbox-H-egress.timer "$TRANSACTION_DIR/timer.enabled"
  restore_unit_enablement singbox-H.service "$TRANSACTION_DIR/main.enabled"
+ if [[ -f "$TRANSACTION_DIR/timer.active" ]]; then
+   systemctl start singbox-H-egress.timer >/dev/null 2>&1
+ else
+   systemctl stop singbox-H-egress.timer >/dev/null 2>&1
+ fi
  if [[ -f "$TRANSACTION_DIR/egress.active" ]]; then
    systemctl restart singbox-H-egress.service >/dev/null 2>&1
  else
@@ -666,9 +701,10 @@ uninstall(){
  read -r -p "Type YES to remove only singbox-H managed files/services: " answer
  [[ "$answer" == YES ]] || return 1
  systemctl disable --now singbox-H.service 2>/dev/null || true
+ systemctl disable --now singbox-H-egress.timer 2>/dev/null || true
  systemctl disable --now singbox-H-egress.service 2>/dev/null || true
  [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
- rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
+ rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
  rm -rf "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
  systemctl daemon-reload
  log INFO "singbox-H removed; Mihomo files/services were not touched."
@@ -723,6 +759,7 @@ main(){
  mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
  systemctl enable singbox-H-egress.service
  systemctl restart singbox-H-egress.service
+ systemctl enable --now singbox-H-egress.timer
  write_service
  systemctl enable singbox-H.service
  systemctl restart singbox-H.service
