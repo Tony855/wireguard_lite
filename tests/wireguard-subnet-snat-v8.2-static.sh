@@ -1076,6 +1076,62 @@ mapfile -t used_public < <(_list_used_public_ips "$tmp_config")
 pass "used public IP lookup honors config root under set -u"
 
 
+# Public-IP pool changes must remain consistent with persisted mapping JSON.
+# Removing an unused pool entry is valid; removing a mapped entry or moving the
+# reserved server address onto a mapped address must fail before allocation.
+pool_consistency_root=$(mktemp -d)
+pool_consistency_pool=$(mktemp)
+pool_consistency_reserved=$(mktemp)
+cat > "$pool_consistency_root/wg0.conf" <<'EOF'
+[Interface]
+Address = 10.51.0.1/24
+[Peer]
+AllowedIPs = 192.168.88.0/24, 10.51.0.2/32
+EOF
+pool_consistency_map="$pool_consistency_root/route_mappings_wg0.json"
+printf '%s\n' '{"192.168.88.2":"5.5.5.5"}' > "$pool_consistency_map"
+printf '%s\n' 4.4.4.4 5.5.5.5 6.6.6.6 > "$pool_consistency_pool"
+printf '%s\n' 4.4.4.4 > "$pool_consistency_reserved"
+available_pool=$( _list_available_public_ips "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved" ) || fail "valid pool/mapping state rejected"
+[[ "$available_pool" == 6.6.6.6 ]] || fail "allocated and reserved public IPs were offered as available"
+
+printf '%s\n' 4.4.4.4 5.5.5.5 > "$pool_consistency_pool"
+validate_public_ip_state "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved" || fail "removing an unused pool address was rejected"
+printf '%s\n' 4.4.4.4 6.6.6.6 > "$pool_consistency_pool"
+if validate_public_ip_state "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved"; then
+    fail "pool validation accepted a mapping whose public IP was removed"
+fi
+
+printf '%s\n' 4.4.4.4 5.5.5.5 6.6.6.6 > "$pool_consistency_pool"
+printf '%s\n' 5.5.5.5 > "$pool_consistency_reserved"
+if validate_public_ip_state "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved"; then
+    fail "pool validation accepted server-reserved IP that is already mapped"
+fi
+printf '%s\n' 4.4.4.4 > "$pool_consistency_reserved"
+
+pool_mapping_backup=$(mktemp)
+cp -p "$pool_consistency_map" "$pool_mapping_backup" || fail "mapping rollback fixture backup failed"
+atomic_jq "$pool_consistency_map" 'del(."192.168.88.2")' || fail "mapping deletion fixture update failed"
+available_pool=$( _list_available_public_ips "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved" ) || fail "pool state rejected after mapping deletion"
+[[ "$available_pool" == $'5.5.5.5\n6.6.6.6' ]] || fail "deleted mapping did not release its public IP back to the pool"
+mv -f "$pool_mapping_backup" "$pool_consistency_map" || fail "mapping rollback fixture restore failed"
+available_pool=$( _list_available_public_ips "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved" ) || fail "pool state rejected after mapping rollback"
+[[ "$available_pool" == 6.6.6.6 ]] || fail "restored mapping did not reclaim its public IP"
+
+cat > "$pool_consistency_root/wg1.conf" <<'EOF'
+[Interface]
+Address = 10.52.0.1/24
+[Peer]
+AllowedIPs = 192.168.89.0/24, 10.52.0.2/32
+EOF
+printf '%s\n' '{"192.168.89.2":"5.5.5.5"}' > "$pool_consistency_root/route_mappings_wg1.json"
+if validate_public_ip_state "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved"; then
+    fail "same public IP was accepted by mappings on separate interfaces"
+fi
+rm -rf "$pool_consistency_root"
+rm -f "$pool_consistency_pool" "$pool_consistency_reserved"
+pass "SNAT pool edits, reserved address, duplicate mappings and mapping rollback remain consistent"
+
 # An unavailable WAN must abort reconcile before even creating owned nftables chains.
 wanless_config=$CONFIG_DIR
 wanless_state=$STATE_DIR
