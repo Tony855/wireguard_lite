@@ -30,7 +30,7 @@ export CONFIG_FILE="$TMP/config.json"
 export SINGBOX_BIN=/bin/true
 : >"$OWNED_FILE"
 {
-  printf 'OWNED_FILE=%q\nCONFIG_FILE=%q\nSINGBOX_BIN=%q\n' "$OWNED_FILE" "$CONFIG_FILE" "$SINGBOX_BIN"
+  printf 'OWNED_FILE=%q\nCONFIG_FILE=%q\nSINGBOX_BIN=%q\nENDPOINT_ALLOW4=true\nENDPOINT_ALLOW6=true\n' "$OWNED_FILE" "$CONFIG_FILE" "$SINGBOX_BIN"
   sed -n '/^discover_default(){/,/^EGRESS_RUNTIME$/p' "$SCRIPT" | sed '$d'
 } >"$TMP/runtime.sh"
 SINGBOX_EGRESS_LIBRARY_ONLY=1 source "$TMP/runtime.sh"
