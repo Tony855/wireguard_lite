@@ -57,7 +57,7 @@ grep -Fq 'type nat hook postrouting priority srcnat; policy accept;' <<< "$loade
 grep -Fq 'iifname "eth0" udp dport 51830 accept' <<< "$loaded" || fail "WireGuard UDP input rule missing after load"
 grep -Fq 'iifname "wg0" oifname "eth0" ip saddr 192.168.88.2 accept' <<< "$loaded" || fail "mapped WG-to-WAN forwarding rule missing after load"
 grep -Fq 'iifname "wg0" drop' <<< "$loaded" || fail "unmapped WG source was not denied after load"
-grep -Fq 'iifname "eth0" oifname "wg0" ct state established,related accept' <<< "$loaded" || fail "Conntrack return rule missing after load"
+grep -Fq 'iifname "eth0" oifname "wg0" ip daddr 192.168.88.2 ct state established,related accept' <<< "$loaded" || fail "Conntrack return rule missing after load"
 grep -Fq 'iifname "eth0" oifname "wg0" drop' <<< "$loaded" || fail "unsolicited WAN-to-WG drop rule missing after load"
 grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 198.51.100.20' <<< "$loaded" || fail "per-device SNAT rule missing after load"
 if grep -Eiq 'dnat|redirect|dport 53|sport 53' <<< "$loaded"; then
