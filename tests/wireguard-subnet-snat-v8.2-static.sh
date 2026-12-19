@@ -1139,15 +1139,15 @@ pass "SNAT pool edits, reserved address, duplicate mappings and mapping rollback
         case "$*" in
             "-4 addr show scope global")
                 cat <<'EOF'
-2: eth0    inet 203.0.113.10/24 scope global eth0
+2: eth0    inet 8.8.8.8/24 scope global eth0
 2: eth0    inet 10.20.0.2/24 scope global eth0
-3: eth1    inet 198.51.100.20/32 scope global eth1
+3: eth1    inet 9.9.9.9/32 scope global eth1
 EOF
                 ;;
             "-4 route show table local type local")
                 cat <<'EOF'
-local 203.0.113.10 dev eth0 proto kernel scope host src 203.0.113.10
-local 198.51.100.30 dev lo proto static scope host
+local 8.8.8.8 dev eth0 proto kernel scope host src 8.8.8.8
+local 1.1.1.1 dev lo proto static scope host
 local 192.168.50.9 dev lo proto static scope host
 local 100.64.1.9 dev lo proto static scope host
 EOF
@@ -1227,7 +1227,7 @@ fi
 grep -Fq '"${STATE_DIR}/public_ip_pool_owned"' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
 grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
 pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
-198.51.100.20\\n198.51.100.30\\n203.0.113.10' ]] || {
+9.9.9.9\\n1.1.1.1\\n8.8.8.8' ]] || {
         printf 'unexpected local public-IP candidates: %s\\n' "$discovered" >&2
         exit 1
     }
