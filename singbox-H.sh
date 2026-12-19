@@ -390,20 +390,27 @@ create_config(){
  OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
  case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported outbound protocol."; esac
  local outbound_template
- if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+ if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
    wireguard_endpoint=$(build_wireguard_endpoint)
    endpoints+=("$wireguard_endpoint")
+ fi
+ if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
    outbound_template=$(jq -n '{type:"direct",tag:"wg-peer-egress"}')
    outbounds+=("$outbound_template")
  else
    outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
  fi
  for ((i=0;i<count;i++)); do
-   obj=$(build_inbound "$type" "$((10#$port+i))")
-   inbounds+=("$obj")
    tag="in-$((10#$port+i))"; mark=$((MARK_BASE+i))
-   if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+   if [[ "$INBOUND_TYPE" != wireguard ]]; then
+     obj=$(build_inbound "$type" "$((10#$port+i))")
+     inbounds+=("$obj")
+   fi
+   if [[ "$OUTBOUND_TYPE" == wireguard && "$INBOUND_TYPE" != wireguard ]]; then
      rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],action:"route",outbound:"wg-endpoint"}')")
+     continue
+   fi
+   if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" == wireguard ]]; then
      continue
    fi
    outbound=$(jq --arg tag "out-$((10#$port+i))" --argjson mark "$mark" '.tag=$tag | . + {routing_mark:$mark}' <<<"$outbound_template")
@@ -426,7 +433,13 @@ create_config(){
    fi
    rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],action:"route",outbound:$out}')")
  done
- if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+ if [[ "$INBOUND_TYPE" == wireguard ]]; then
+   if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+     rules+=("$(jq -n '{inbound:["wg-endpoint"],action:"route",outbound:"wg-peer-egress"}')")
+   else
+     rules+=("$(jq -n --arg out "out-$START_PORT" '{inbound:["wg-endpoint"],action:"route",outbound:$out}')")
+   fi
+ elif [[ "$OUTBOUND_TYPE" == wireguard ]]; then
    rules+=("$(jq -n '{inbound:["wg-endpoint"],action:"route",outbound:"wg-peer-egress"}')")
  fi
  jq -n --argjson inbounds "$(printf '%s\n' "${inbounds[@]}" | jq -s .)" \
@@ -480,8 +493,8 @@ main(){
  validate_mode
  install_service
  if [[ "${1:-}" == install ]]; then log INFO "sing-box installed. Run without arguments to configure."; return; fi
- read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls): " INBOUND_TYPE
- case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported inbound protocol."; esac
+ read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard): " INBOUND_TYPE
+ case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported inbound protocol."; esac
  read -r -p "First listen port: " START_PORT; valid_port "$START_PORT" || die "Invalid port."
  START_PORT=$((10#$START_PORT))
  read -r -p "Number of consecutive ports [1]: " PORT_COUNT; PORT_COUNT="${PORT_COUNT:-1}"
