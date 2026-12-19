@@ -437,6 +437,36 @@ if grep -Fq 'oifname "eth0"' "$nft_batch_wan2"; then fail "stale WAN interface r
 rm -f "$nft_batch" "$nft_batch_wan2"
 pass "native nftables multi-interface routing, SNAT, INPUT and WAN-switch rules"
 
+# A managed interface whose mapping file is missing must still receive a
+# fail-closed drop policy; it must never silently become an unrestricted route.
+missing_map_fixture=$(mktemp -d)
+missing_map_state=$(mktemp -d)
+cat > "$missing_map_fixture/wg2.conf" <<'EOF'
+# Managed-By: wg-subnet
+[Interface]
+Address = 10.13.0.1/24
+ListenPort = 51822
+EOF
+missing_map_batch=$(mktemp)
+build_nft_batch "$missing_map_batch" eth0 "$missing_map_fixture" "$missing_map_state" ||
+    fail "ruleset generation failed for managed interface without mapping JSON"
+grep -Fq 'iifname "wg2" drop' "$missing_map_batch" ||
+    fail "managed interface without mapping JSON lacks outbound fail-closed drop"
+grep -Fq 'iifname "eth0" oifname "wg2" drop' "$missing_map_batch" ||
+    fail "managed interface without mapping JSON lacks inbound fail-closed drop"
+grep -Fq 'iifname "eth0" udp dport 51822 accept' "$missing_map_batch" ||
+    fail "managed interface without mapping JSON lost its WireGuard listener rule"
+if grep -Fq 'iifname "wg2" oifname "eth0" ip saddr' "$missing_map_batch"; then
+    fail "missing mapping JSON generated an unrestricted source accept rule"
+fi
+printf '%s\n' 'wg2' > "$missing_map_state/managed_interfaces"
+reconcile_managed_interfaces_preflight "$missing_map_fixture" "$missing_map_state" ||
+    fail "preflight rejected an owned interface with no mapping entries"
+rm -rf "$missing_map_fixture" "$missing_map_state"
+rm -f "$missing_map_batch"
+pass "managed interfaces without mapping JSON remain fail-closed"
+
+
 if validate_nft_ifname 'eth0; flush ruleset'; then fail "nftables interface injection accepted"; fi
 validate_nft_ifname eth0 || fail "valid WAN interface rejected"
 pass "nftables interface-name validation"
