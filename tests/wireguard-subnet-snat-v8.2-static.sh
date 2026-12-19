@@ -605,6 +605,11 @@ else
     fail "iptables commands exist outside the one-time legacy migration cleanup"
 fi
 restart_body=$(sed -n '/^restart_interface_impl() {/,/^}/p' "$script")
+grep -Fq 'stop_managed_interface "$iface"' <<< "$restart_body" || fail "restart does not verify the interface is fully stopped"
+if grep -Eq 'systemctl stop .*\|\| true|ip link delete .*\|\| true' <<< "$restart_body"; then
+    fail "restart still suppresses stop or link deletion failures"
+fi
+grep -Fq '接口未能安全停止，取消重启并保留现有配置' <<< "$restart_body" || fail "restart does not fail closed when stop verification fails"
 grep -Fq '接口已启动，但 nftables 规则同步失败' <<< "$restart_body" || fail "restart reports success when nftables reconcile fails"
 delete_iface_body=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
 grep -Fq 'nftables 规则同步失败' <<< "$delete_iface_body" || fail "interface deletion hides nftables reconcile failure"
