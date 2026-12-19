@@ -683,8 +683,8 @@ remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | tail
 grep -Fq '无法禁用接口自启动，保留接口配置并尝试恢复接口' <<< "$delete_order" || fail "autostart disable failure is not fail-closed"
 disable_failure_block=$(sed -n '/systemctl disable "wg-quick@\${iface}" .*|| {/,/^    }/p' <<< "$delete_order")
 grep -Fq 'start_interface_impl "$iface"' <<< "$disable_failure_block" || fail "interface is not restarted when autostart disable fails"
-grep -Fq '恢复接口配置失败' <<< "$delete_restore_body" || fail "failed nftables reconcile does not restore staged interface config"
 delete_restore_body=$(sed -n '/^restore_deleted_interface_files() {/,/^}/p' "$script")
+grep -Fq '恢复接口配置失败' <<< "$delete_restore_body" || fail "failed nftables reconcile does not restore staged interface config"
 [[ -n "$delete_restore_body" ]] || fail "transactional interface deletion restore helper missing"
 grep -Fq 'mv -- "$staged_mapping" "$mapping_file_path"' <<< "$delete_restore_body" || fail "rollback does not restore staged mapping with checked rename"
 grep -Fq 'mv -- "$staged_config" "${CONFIG_DIR}/${iface}.conf"' <<< "$delete_restore_body" || fail "rollback does not restore staged interface config with checked rename"
