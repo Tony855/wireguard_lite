@@ -299,7 +299,10 @@ build_nft_batch "$nft_batch" eth0 "$tmp_config" || fail "nftables batch generati
 grep -Fq 'flush chain ip wg_subnet forward' "$nft_batch" || fail "owned forward chain is not transactionally flushed"
 grep -Fq 'flush chain ip wg_subnet input' "$nft_batch" || fail "owned input chain is not transactionally flushed"
 grep -Fq 'flush chain ip wg_subnet postrouting' "$nft_batch" || fail "owned NAT chain is not transactionally flushed"
-grep -Fq 'iifname "wg0" oifname "eth0" accept' "$nft_batch" || fail "wg0 outbound forwarding rule missing"
+grep -Fq 'iifname "wg0" oifname "eth0" ip saddr 192.168.88.2 accept' "$nft_batch" || fail "wg0 mapped outbound forwarding rule missing"
+grep -Fq 'iifname "wg0" drop' "$nft_batch" || fail "wg0 unmapped forwarding drop missing"
+grep -Fq 'iifname "wg1" oifname "eth0" ip saddr 192.168.99.2 accept' "$nft_batch" || fail "wg1 mapped outbound forwarding rule missing"
+grep -Fq 'iifname "wg1" drop' "$nft_batch" || fail "wg1 unmapped forwarding drop missing"
 grep -Fq 'iifname "eth0" oifname "wg0" ct state established,related accept' "$nft_batch" || fail "wg0 stateful return rule missing"
 grep -Fq 'iifname "eth0" oifname "wg0" drop' "$nft_batch" || fail "wg0 unsolicited WAN ingress drop missing"
 grep -Fq 'iifname "eth0" udp dport 51820 accept' "$nft_batch" || fail "wg0 scoped UDP input rule missing"
@@ -870,7 +873,8 @@ integration_batch=$(mktemp)
 build_nft_batch "$integration_batch" eth0 "$integration_config" || fail "integrated multi-interface nftables batch failed"
 [[ "$(grep -c 'snat to' "$integration_batch")" -eq 4 ]] || fail "integrated ruleset does not contain four independent SNAT mappings"
 for iface in wg0 wg1; do
-    grep -Fq "iifname \"$iface\" oifname \"eth0\" accept" "$integration_batch" || fail "missing full-tunnel forwarding for $iface"
+    grep -Fq "iifname \"$iface\" oifname \"eth0\" ip saddr" "$integration_batch" || fail "missing mapped forwarding for $iface"
+    grep -Fq "iifname \"$iface\" drop" "$integration_batch" || fail "missing unmapped-source drop for $iface"
     grep -Fq "iifname \"eth0\" oifname \"$iface\" ct state established,related accept" "$integration_batch" || fail "missing conntrack return for $iface"
     grep -Fq "iifname \"eth0\" oifname \"$iface\" drop" "$integration_batch" || fail "missing unsolicited WAN ingress drop for $iface"
 done
