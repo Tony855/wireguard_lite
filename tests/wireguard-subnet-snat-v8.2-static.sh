@@ -205,6 +205,11 @@ service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 grep -Fq 'install_self ||' <<< "$service_body" || fail "persistence reinstall does not refresh installed script"
 grep -Fq '14) with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_persistence_service' "$script" || fail "persistence install is not serialized"
 grep -Fq '15) with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_persistence_service' "$script" || fail "persistence removal is not serialized"
+lock_body=$(sed -n '/^with_lock() {/,/^}/p' "$script")
+grep -Fq 'chmod 600 "$LOCK_FILE"' <<< "$lock_body" || fail "lock file permissions are not enforced"
+grep -Fq '[ -L "$LOCK_FILE" ]' <<< "$lock_body" || fail "lock file symlink is not rejected"
+grep -Fq '9>>"$LOCK_FILE"' <<< "$lock_body" || fail "lock descriptor truncates the persistent lock inode"
+grep -Fq '无法安全准备操作锁文件' <<< "$lock_body" || fail "lock preparation failures are not fail-closed"
 grep -Fq '1)  with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_dependencies' "$script" || fail "first-install resource initialization is not serialized"
 pass "interface startup and persistence lifecycle fail-closed/locking regressions"
 # Ensure helper functions are loaded before exercising their failure paths.
@@ -714,6 +719,10 @@ persistence_uninstall=$(sed -n '/^uninstall_persistence_service() {/,/^}/p' "$sc
 grep -Fq 'systemctl disable "$service_unit"' <<< "$persistence_uninstall" || fail "uninstall leaves an enabled systemd service symlink"
 grep -Fq 'systemctl is-active --quiet "$timer_unit"' <<< "$persistence_uninstall" || fail "uninstall does not verify timer is stopped"
 grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninstall" || fail "uninstall does not verify service is disabled"
+grep -Fq 'restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled"' <<< "$persistence_uninstall" || fail "standalone unit uninstall does not restore exact pre-operation service state on failure"
+grep -Fq 'persistence-uninstall.XXXXXX' <<< "$persistence_uninstall" || fail "standalone unit uninstall does not stage unit files transactionally"
+grep -Fq 'systemctl daemon-reload' <<< "$persistence_uninstall" || fail "standalone unit uninstall does not reload systemd after staging"
+grep -Fq '已尝试恢复 unit 文件及原 active/enabled 状态' <<< "$persistence_uninstall" || fail "daemon-reload failure is not reported as a rollback attempt"
 
 # Mock systemd to prove a never-installed unit is harmless and an active unit
 # that refuses to stop prevents deletion of the service files.
