@@ -212,14 +212,14 @@ restore_file(){
 }
 apply(){
  local entry family mark table prio gw dev addr tmp old_file obsolete
- tmp="\${OWNED_FILE}.new"
- old_file="\${OWNED_FILE}.rollback"
- obsolete="\${OWNED_FILE}.obsolete"
+ tmp="${OWNED_FILE}.new"
+ old_file="${OWNED_FILE}.rollback"
+ obsolete="${OWNED_FILE}.obsolete"
  mkdir -p "$(dirname "$OWNED_FILE")"
  [[ -f "$OWNED_FILE" ]] && cp -a "$OWNED_FILE" "$old_file" || rm -f "$old_file"
  : >"$tmp"
  # Validate the complete desired set before changing any live resource.
- for entry in "\${OWNED[@]}"; do
+ for entry in "${OWNED[@]}"; do
    IFS='|' read -r family mark table prio gw dev addr <<<"$entry"
    preflight "$family" "$mark" "$table" "$prio" "$old_file"
    printf '%s\n' "$entry" >>"$tmp"
@@ -606,7 +606,7 @@ restore_unit_enablement(){
  esac
 }
 rollback_transaction(){
- local rc="\${1:-1}"
+ local rc="${1:-1}"
  [[ -n "$TRANSACTION_DIR" && "$TRANSACTION_COMMITTED" != true && -d "$TRANSACTION_DIR" ]] || return 0
  trap - EXIT
  set +e
