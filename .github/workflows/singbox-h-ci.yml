@@ -6,6 +6,8 @@ on:
       - 'singbox-H.sh'
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
+      - 'tests/test-singbox-H-status.sh'
+      - 'tests/test-singbox-H-egress-runtime.sh'
       - 'tests/fixtures/singbox-H-smoke.json'
       - '.github/workflows/singbox-h-ci.yml'
   push:
@@ -14,6 +16,8 @@ on:
     paths:
       - 'singbox-H.sh'
       - 'tests/check-singbox-H.sh'
+      - 'tests/test-singbox-H-egress-runtime.sh'
+      - 'tests/test-singbox-H-status.sh'
       - 'tests/fixtures/singbox-H-smoke.json'
       - '.github/workflows/singbox-h-ci.yml'
 
