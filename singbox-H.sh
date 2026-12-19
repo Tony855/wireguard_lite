@@ -222,7 +222,7 @@ restore_file(){
  done <"$file"
 }
 apply(){
- local entry family mark table prio gw dev addr tmp old_file obsolete
+ local entry family mark table prio gw dev addr tmp old_file obsolete route_line
  tmp="${OWNED_FILE}.new"
  old_file="${OWNED_FILE}.rollback"
  obsolete="${OWNED_FILE}.obsolete"
@@ -253,15 +253,18 @@ apply(){
    if ! is_owned_resource "$old_file" "$family" "$mark" "$table" "$prio"; then
      ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
    fi
-   # Remove only our managed working default first: if the refreshed route cannot
-   # be installed, the blackhole remains the only matching route in this table.
-   ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+   # Avoid periodic route churn: refresh only when the managed working path differs.
+   route_line=$(ip -"$family" route show table "$table" | grep -E '^default ' | grep -v '^default blackhole ' | head -n1 || :)
    if [[ -n "$gw" ]]; then
-     if ! ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"; then
-       echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
+     if [[ "$route_line" != *"via $gw"* || "$route_line" != *"dev $dev"* || "$route_line" != *"src $addr"* || "$route_line" != *"metric 100"* ]]; then
+       if ! ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"; then
+         ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+         echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
+       fi
      fi
-   else
+   elif [[ "$route_line" != *"dev $dev"* || "$route_line" != *"src $addr"* || "$route_line" != *"metric 100"* ]]; then
      if ! ip -"$family" route replace default dev "$dev" src "$addr" metric 100 proto 99 table "$table"; then
+       ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
        echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
      fi
    fi
@@ -662,7 +665,6 @@ rollback_transaction(){
  if [[ -f "$TRANSACTION_DIR/egress.active" ]]; then
    systemctl restart singbox-H-egress.service >/dev/null 2>&1
  else
-   systemctl stop singbox-H-egress.timer >/dev/null 2>&1
    systemctl stop singbox-H-egress.service >/dev/null 2>&1
  fi
  if [[ -f "$TRANSACTION_DIR/main.active" ]]; then
