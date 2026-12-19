@@ -2283,7 +2283,7 @@ uninstall_persistence_service() {
 
     # Stage unit files on the same filesystem. A daemon-reload failure can then
     # restore the exact files and the pre-operation active/enabled state.
-    stage_dir=$(mktemp -d "${STATE_DIR}/persistence-uninstall.XXXXXX") || {
+    stage_dir=$(mktemp -d "$(dirname "$SVC_FILE")/.wg-subnet-uninstall.XXXXXX") || {
         err "无法创建 systemd 卸载事务目录，保留 unit 文件"
         restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
