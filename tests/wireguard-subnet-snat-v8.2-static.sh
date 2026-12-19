@@ -1135,7 +1135,7 @@ grep -Fq '"$SYSCTL_FILE"' <<< "$uninstall_transaction_body" || fail "owned sysct
 grep -Fq '"$SELF_INSTALL_PATH"' <<< "$uninstall_transaction_body" || fail "installed script is not staged"
 grep -Fq '"$SVC_FILE"' <<< "$uninstall_transaction_body" || fail "systemd service unit is not staged"
 grep -Fq '"$TIMER_FILE"' <<< "$uninstall_transaction_body" || fail "systemd timer unit is not staged"
-grep -Fq 'restore_staged_uninstall_paths staged_paths staged_slots' <<< "$uninstall_transaction_body" || fail "uninstall failure paths do not restore staged files"
+grep -Fq 'restore_staged_uninstall_paths "$uninstall_manifest"' <<< "$uninstall_transaction_body" || fail "uninstall failure paths do not restore staged files"
 grep -Fq 'systemctl daemon-reload' <<< "$uninstall_transaction_body" || fail "systemd cache is not reloaded after staging"
 grep -Fq 'restore_uninstall_services' <<< "$uninstall_transaction_body" || fail "systemd active/enabled state rollback missing"
 grep -Fq 'rm -rf "$uninstall_stage"' <<< "$uninstall_transaction_body" || fail "successful uninstall does not commit staged backup removal"
