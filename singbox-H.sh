@@ -268,7 +268,7 @@ build_outbound_template(){
  if [[ "$type" == direct ]]; then jq -n '{type:"direct",tag:"outbound-template"}'; return; fi
  read -r -p "Upstream server (IP or hostname): " server
  [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid upstream server address."
- read -r -p "Upstream server port: " port; valid_port "$port" || die "Invalid upstream port."
+ read -r -p "Upstream server port: " port; valid_port "$port" || die "Invalid upstream port."; port=$((10#$port))
  case "$type" in
    socks|http)
      obj=$(jq -n --arg type "$type" --arg server "$server" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port}')
@@ -284,7 +284,11 @@ build_outbound_template(){
      if [[ "$type" == vmess ]]; then obj=$(jq '. + {security:"auto",alter_id:0}' <<<"$obj"); fi
      read -r -p "Enable TLS? [Y/n]: " tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
      read -r -p "WebSocket path (blank=TCP): " ws; if [[ -n "$ws" ]]; then [[ "$ws" == /* ]] || ws="/$ws"; obj=$(jq --arg ws "$ws" '. + {transport:{type:"ws",path:$ws}}' <<<"$obj"); fi
-     if [[ "$type" == vless ]]; then read -r -p "VLESS flow [none/xtls-rprx-vision] (blank=none): " flow; if [[ -n "$flow" ]]; then [[ "$flow" == xtls-rprx-vision ]] || die "Unsupported VLESS flow."; obj=$(jq --arg flow "$flow" '. + {flow:$flow}' <<<"$obj"); fi; fi ;;
+       if [[ -n "$flow" ]]; then
+         [[ "$flow" == xtls-rprx-vision ]] || die "Unsupported VLESS flow."
+         jq -e '.tls.enabled == true' <<<"$obj" >/dev/null || die "VLESS Vision flow requires TLS."
+         obj=$(jq --arg flow "$flow" '. + {flow:$flow}' <<<"$obj")
+       fi ;;
    trojan|hysteria2|tuic|anytls)
      pass=$(prompt_secret "Upstream password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
      if [[ "$type" == tuic ]]; then read -r -p "Upstream UUID: " uuid; [[ -n "$uuid" ]] || die "TUIC UUID cannot be empty."; obj=$(jq -n --arg server "$server" --arg uuid "$uuid" --arg p "$pass" --argjson port "$port" '{type:"tuic",tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid,password:$p}')
