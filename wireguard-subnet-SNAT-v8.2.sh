@@ -1430,6 +1430,24 @@ restart_interface_impl() {
     ok "接口 $iface 已重启"
 }
 
+restore_deleted_interface_files() {
+    local iface="$1" staged_config="$2" staged_mapping="$3" mapping_file_path="$4"
+    local failed=0
+    if [ -n "$staged_mapping" ] && [ -e "$staged_mapping" ]; then
+        mv -- "$staged_mapping" "$mapping_file_path" || {
+            err "恢复接口映射失败，保留暂存文件: $staged_mapping"
+            failed=1
+        }
+    fi
+    if [ -n "$staged_config" ] && [ -e "$staged_config" ]; then
+        mv -- "$staged_config" "${CONFIG_DIR}/${iface}.conf" || {
+            err "恢复接口配置失败，保留暂存文件: $staged_config"
+            failed=1
+        }
+    fi
+    [ "$failed" -eq 0 ]
+}
+
 delete_interface_impl() {
     local iface mf staged_mapping="" staged_config="" wan
     iface=$(select_interface) || return $?
@@ -1485,11 +1503,14 @@ delete_interface_impl() {
     fi
 
     if ! reconcile_impl 1; then
-        [ -n "$staged_mapping" ] && [ -f "$staged_mapping" ] && mv "$staged_mapping" "$mf" || true
-        mv "$staged_config" "${CONFIG_DIR}/${iface}.conf" || err "恢复接口配置失败: $iface"
-        systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || warn "无法恢复接口自启动: $iface"
-        start_interface_impl "$iface" || warn "接口规则同步失败后，接口未能自动重新启动"
-        err "nftables 规则同步失败，已恢复接口配置；请修复 WAN/映射后重试"
+        if restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"; then
+            systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || warn "无法恢复接口自启动: $iface"
+            start_interface_impl "$iface" || warn "接口规则同步失败后，接口未能自动重新启动"
+            reconcile_impl 1 || warn "接口删除回滚后 nftables 规则重建失败"
+        else
+            err "接口删除回滚不完整；保留暂存文件及所有权记录，禁止启动缺少配置的接口"
+        fi
+        err "nftables 规则同步失败，已尝试恢复接口配置；请检查暂存文件并修复 WAN/映射后重试"
         return 1
     fi
 
