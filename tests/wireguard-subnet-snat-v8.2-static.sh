@@ -933,10 +933,12 @@ pass "nftables base-chain, stale-WAN and failure-marker health checks"
 reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
 wan_preflight_line=$(grep -n 'wan=$(get_wan_iface)' <<< "$reconcile_body" | cut -d: -f1)
 nft_setup_line=$(grep -n 'ensure_nftables' <<< "$reconcile_body" | cut -d: -f1)
-iface_preflight_line=$(grep -n 'conf_exists "$iface"' <<< "$reconcile_body" | head -n1 | cut -d: -f1)
-[[ -n "$wan_preflight_line" && -n "$nft_setup_line" && -n "$iface_preflight_line" ]] || fail "nftables reconcile preflight missing"
-(( wan_preflight_line < nft_setup_line && iface_preflight_line < nft_setup_line )) || fail "nftables mutation can occur before WAN/interface preflight"
-pass "WAN and mapped-interface preflight precedes nftables setup"
+managed_preflight_line=$(grep -n 'reconcile_managed_interfaces_preflight "$CONFIG_DIR" "$STATE_DIR"' <<< "$reconcile_body" | cut -d: -f1)
+managed_preflight_body=$(sed -n '/^reconcile_managed_interfaces_preflight() {/,/^}/p' "$script")
+grep -Fq 'conf_exists "$iface"' <<< "$managed_preflight_body" || fail "managed-interface config validation missing from preflight helper"
+[[ -n "$wan_preflight_line" && -n "$nft_setup_line" && -n "$managed_preflight_line" ]] || fail "nftables reconcile preflight missing"
+(( wan_preflight_line < managed_preflight_line && managed_preflight_line < nft_setup_line )) || fail "nftables mutation can occur before WAN/managed-interface preflight"
+pass "WAN and managed-interface preflight precedes nftables setup"
 
 legacy_block=$(sed -n '/^remove_legacy_iptables_rules() {/,/^}/p' "$script")
 [[ -n "$legacy_block" ]] || fail "legacy compatibility cleanup function missing"
