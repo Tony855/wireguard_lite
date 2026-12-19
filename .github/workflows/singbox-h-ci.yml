@@ -44,7 +44,7 @@ jobs:
           asset="sing-box-${version}-linux-amd64.tar.gz"
           digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          curl -fL --retry 3 "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset" -o "$RUNNER_TEMP/sing-box.tar.gz"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset" -o "$RUNNER_TEMP/sing-box.tar.gz"
           printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/sing-box"
           tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/sing-box"
