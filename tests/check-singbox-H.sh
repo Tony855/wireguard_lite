@@ -57,15 +57,7 @@ grep -q 'OWNED_FILE}.rollback' "$SCRIPT"
 grep -q 'Validate the complete desired set before changing any live resource' "$SCRIPT"
 grep -q 'route replace blackhole default metric 32767' "$SCRIPT"
 grep -q 'route replace default .*metric 100 proto 99 table' "$SCRIPT"
-! grep -q '^ cleanup
 ! grep -q 'route flush table' "$SCRIPT"
 ! grep -q 'for ((i=0;i<100;i++))' "$SCRIPT"
-
-
-printf 'singbox-H static regression checks passed (version %s)\n' "$version"
- "$SCRIPT"
-! grep -q 'route flush table' "$SCRIPT"
-! grep -q 'for ((i=0;i<100;i++))' "$SCRIPT"
-
 
 printf 'singbox-H static regression checks passed (version %s)\n' "$version"
