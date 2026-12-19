@@ -162,6 +162,7 @@ service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 grep -Fq 'install_self ||' <<< "$service_body" || fail "persistence reinstall does not refresh installed script"
 grep -Fq '14) with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_persistence_service' "$script" || fail "persistence install is not serialized"
 grep -Fq '15) with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_persistence_service' "$script" || fail "persistence removal is not serialized"
+grep -Fq '1)  with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_dependencies' "$script" || fail "first-install resource initialization is not serialized"
 pass "interface startup and persistence lifecycle fail-closed/locking regressions"
 # Ensure helper functions are loaded before exercising their failure paths.
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
