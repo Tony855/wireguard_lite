@@ -819,7 +819,7 @@ restore_nft_table_snapshot() {
         err "nftables 回滚快照为空，拒绝执行恢复"
         return 1
     }
-    rollback_batch=$(mktemp "${STATE_DIR}/nft-rollback.XXXXXX") || return 1
+    rollback_batch=$(mktemp "${snapshot}.rollback.XXXXXX") || return 1
     {
         printf '%s\n' 'delete table ip wg_subnet'
         cat "$snapshot"
