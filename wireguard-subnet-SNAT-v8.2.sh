@@ -145,7 +145,7 @@ atomic_write_stdin() {
     local tmp dir
     dir=$(dirname "$target")
     mkdir -p "$dir" 2>/dev/null || return 1
-    tmp=$(mktemp "\${target}.XXXXXX") || return 1
+    tmp=$(mktemp "${target}.XXXXXX") || return 1
     if ! cat > "$tmp"; then
         rm -f "$tmp"
         return 1
@@ -167,6 +167,7 @@ atomic_write_stdin() {
         return 1
     fi
 }
+
 atomic_write_str() {
     printf '%s\n' "$2" | atomic_write_stdin "$1"
 }
@@ -174,7 +175,7 @@ atomic_write_str() {
 atomic_jq() {
     local file="$1"; shift
     local tmp
-    tmp=$(mktemp "\${file}.XXXXXX") || return 1
+    tmp=$(mktemp "${file}.XXXXXX") || return 1
     if ! jq "$@" "$file" > "$tmp" 2>/dev/null; then
         rm -f "$tmp"
         return 1
@@ -199,7 +200,7 @@ atomic_jq() {
 # 校验
 #-------------------------------------------------------------------------------
 validate_client_name() {
-    [[ "\${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || {
+    [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || {
         err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"
         return 1
     }
@@ -1959,7 +1960,7 @@ health_check_impl() {
     local other_input_chains
     other_input_chains=$(nft_other_input_base_chains || true)
     if [ -n "$other_input_chains" ]; then
-        warn "检测到其他 nftables INPUT base chain: \${other_input_chains//\
+        warn "检测到其他 nftables INPUT base chain: ${other_input_chains//\
         managed_rules=$(nft -a list table ip wg_subnet 2>/dev/null | grep 'comment "wg-subnet-managed"' || true)
         while IFS= read -r rule; do
             [ -n "$rule" ] || continue
