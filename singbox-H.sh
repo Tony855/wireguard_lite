@@ -170,10 +170,15 @@ prepare_egress(){
    fi
    printf 'CONFIG_FILE=%q\n' "$CONFIG_FILE"
    printf 'SINGBOX_BIN=%q\n' "$BIN"
+   [[ "$EGRESS_MODE" == ipv6 ]] && endpoint_allow4=false || endpoint_allow4=true
+   [[ "$EGRESS_MODE" == ipv4 ]] && endpoint_allow6=false || endpoint_allow6=true
+   printf 'ENDPOINT_ALLOW4=%q\nENDPOINT_ALLOW6=%q\n' "$endpoint_allow4" "$endpoint_allow6"
    cat <<'EGRESS_RUNTIME'
 discover_default(){
  local family="$1" line dev gw addr
  CURRENT_GW="" CURRENT_DEV="" CURRENT_ADDR=""
+ [[ "$family" != 4 || "${ENDPOINT_ALLOW4:-true}" == true ]] || return 1
+ [[ "$family" != 6 || "${ENDPOINT_ALLOW6:-true}" == true ]] || return 1
  case "$family" in 4) line=$(ip -4 route show default | head -n1);; 6) line=$(ip -6 route show default | head -n1);; *) return 2;; esac
  [[ -n "$line" ]] || return 1
  dev=$(awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}' <<<"$line")
