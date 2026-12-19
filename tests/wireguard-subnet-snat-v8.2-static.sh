@@ -752,7 +752,7 @@ grep -Fq '已尝试恢复 unit 文件及原 active/enabled 状态' <<< "$persist
     mock_stage_root=$(command mktemp -d)
     mktemp() {
         mkdir -p "$mock_stage_root/stage"
-        printf '%s\\n' "$mock_stage_root/stage"
+        printf '%s\n' "$mock_stage_root/stage"
     }
     systemctl() {
         mock_calls+=("$*")
@@ -830,14 +830,14 @@ rollback_fixture=$(mktemp -d)
 mkdir -p "$rollback_fixture/config" "$rollback_fixture/state"
 rollback_pool="$rollback_fixture/config/public_ips.txt"
 rollback_reserved="$rollback_fixture/state/reserved_ip"
-printf '%s\\n' 203.0.113.10 > "$rollback_pool"
-printf '%s\\n' 203.0.113.20 > "$rollback_reserved"
+printf '%s\n' 203.0.113.10 > "$rollback_pool"
+printf '%s\n' 203.0.113.20 > "$rollback_reserved"
 rollback_generated_public_ip_state "$rollback_pool" "$rollback_reserved" 1 ||
     fail "rollback with pre-existing reserved IP failed"
 [[ ! -e "$rollback_pool" && "$(cat "$rollback_reserved")" == 203.0.113.20 ]] ||
     fail "rollback deleted an operator-provided reserved IP or retained generated pool"
-printf '%s\\n' 203.0.113.10 > "$rollback_pool"
-printf '%s\\n' 203.0.113.10 > "$rollback_reserved"
+printf '%s\n' 203.0.113.10 > "$rollback_pool"
+printf '%s\n' 203.0.113.10 > "$rollback_reserved"
 rollback_generated_public_ip_state "$rollback_pool" "$rollback_reserved" 0 ||
     fail "rollback of fully generated address state failed"
 [[ ! -e "$rollback_pool" && ! -e "$rollback_reserved" ]] ||
