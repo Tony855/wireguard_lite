@@ -445,7 +445,7 @@ build_outbound_template(){
 }
 
 build_wireguard_endpoint(){
- local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port address
+ local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port address resolver_strategy=""
  local -a addresses=() allowed=()
  read -r -p "WireGuard peer endpoint (blank for server-only peer): " server
  read -r -p "WireGuard peer UDP port (blank for server-only peer): " port
@@ -465,7 +465,18 @@ import ipaddress,sys
 try: ipaddress.ip_address(sys.argv[1])
 except ValueError: raise SystemExit(1)
 PY
-   then :; else WIREGUARD_NEEDS_BOOTSTRAP_DNS=true; fi
+   then :; else
+     WIREGUARD_NEEDS_BOOTSTRAP_DNS=true
+     if [[ "${EGRESS_WANT4:-false}" == true && "${EGRESS_WANT6:-false}" == true ]]; then
+       resolver_strategy=prefer_ipv4
+     elif [[ "${EGRESS_WANT4:-false}" == true ]]; then
+       resolver_strategy=ipv4_only
+     elif [[ "${EGRESS_WANT6:-false}" == true ]]; then
+       resolver_strategy=ipv6_only
+     else
+       die "WireGuard hostname endpoint requires at least one usable IP egress family."
+     fi
+   fi
    valid_port "$port" || die "Invalid WireGuard peer port."
    port=$((10#$port))
  elif [[ "$OUTBOUND_TYPE" == wireguard ]]; then
@@ -561,7 +572,7 @@ PY
    --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
    --argjson mtu "$mtu" --argjson keepalive "$keepalive" --argjson mark "$mark" \
    --arg addr4 "$addr4" --arg addr6 "$addr6" --arg listen "$listen_port" \
-   --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" \
+   --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" --arg resolverStrategy "$resolver_strategy" \
    '{
       type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,
       peers:[({public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive} + (if $server=="" then {} else {address:$server,port:($port|tonumber)} end))]
@@ -569,7 +580,7 @@ PY
     (if $psk=="" then {} else .peers[0].pre_shared_key=$psk end) +
     (if $listen=="" then {} else . + {listen_port:($listen|tonumber)} end) +
     {routing_mark:$mark} +
-   (if $needsBootstrap then {domain_resolver:"wg-bootstrap"} else {} end) +
+   (if $needsBootstrap then {domain_resolver:{server:"wg-bootstrap",strategy:$resolverStrategy}} else {} end) +
     (if $addr4=="" then {} else {inet4_bind_address:$addr4} end) +
     (if $addr6=="" then {} else {inet6_bind_address:$addr6} end)'
 }
