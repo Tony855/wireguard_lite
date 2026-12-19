@@ -222,13 +222,22 @@ sync_wireguard_config(){
  rm -f "$backup"
 }
 cleanup_file(){
- local file="$1" family mark table prio gw dev addr
+ local file="$1" family mark table prio gw dev addr role
  [[ -f "$file" ]] || return 0
- while IFS='|' read -r family mark table prio gw dev addr; do
+ while IFS='|' read -r family mark table prio gw dev addr role; do
    [[ "$family" == 4 || "$family" == 6 ]] || continue
-   ip -"$family" rule del priority "$prio" fwmark "$mark" lookup "$table" protocol 99 2>/dev/null || :
-   ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+   # Delete only the exact working route recorded in our ownership manifest.
+   # A bare "default metric 100" selector could remove another program's route
+   # if it shares this table; incomplete dynamic records own no working route.
+   if [[ -n "$dev" && -n "$addr" ]]; then
+     if [[ -n "$gw" ]]; then
+       ip -"$family" route del default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table" 2>/dev/null || :
+     else
+       ip -"$family" route del default dev "$dev" src "$addr" metric 100 proto 99 table "$table" 2>/dev/null || :
+     fi
+   fi
    ip -"$family" route del blackhole default metric 32767 proto 99 table "$table" 2>/dev/null || :
+   ip -"$family" rule del priority "$prio" fwmark "$mark" lookup "$table" protocol 99 2>/dev/null || :
  done <"$file"
 }
 cleanup(){
