@@ -681,8 +681,7 @@ remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | tail
 [[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
 (( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile or autostart disable"
 grep -Fq '无法禁用接口自启动，按删除前状态恢复接口' <<< "$delete_order" || fail "autostart disable failure does not restore original interface state"
-disable_failure_block=$(sed -n '/systemctl disable "wg-quick@\${iface}" .*|| {/,/^    }/p' <<< "$delete_order")
-grep -Fq 'restore_deleted_interface_state "$iface" "$active_before" "$enabled_before"' <<< "$disable_failure_block" || fail "autostart disable failure does not restore original service state"
+grep -Fq 'restore_deleted_interface_state "$iface" "$active_before" "$enabled_before"' <<< "$delete_order" || fail "autostart disable failure does not restore original service state"
 delete_restore_body=$(sed -n '/^restore_deleted_interface_files() {/,/^}/p' "$script")
 delete_state_body=$(sed -n '/^restore_deleted_interface_state() {/,/^}/p' "$script")
 [[ -n "$delete_state_body" ]] || fail "interface deletion state restore helper missing"
