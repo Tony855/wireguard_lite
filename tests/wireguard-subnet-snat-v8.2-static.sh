@@ -770,6 +770,25 @@ if grep -Eq 'iptables -F (INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)([[:space:
 fi
 pass "legacy migration removes only script-owned iptables chains"
 
+# Reconcile must snapshot the owned nftables table before applying the new
+# rules and restore it if runtime legacy iptables cleanup fails.
+reconcile_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
+snapshot_line=$(grep -n 'snapshot_nft_table "$nft_snapshot"' <<< "$reconcile_body" | cut -d: -f1)
+ensure_line=$(grep -n 'ensure_nftables' <<< "$reconcile_body" | cut -d: -f1)
+apply_line=$(grep -n 'apply_nft_batch "$batch"' <<< "$reconcile_body" | cut -d: -f1)
+legacy_line=$(grep -n 'if ! remove_legacy_iptables_rules' <<< "$reconcile_body" | cut -d: -f1)
+rollback_line=$(grep -n 'restore_nft_table_snapshot "$nft_snapshot" "$nft_table_existed"' <<< "$reconcile_body" | cut -d: -f1)
+[[ -n "$snapshot_line" && -n "$ensure_line" && -n "$apply_line" && -n "$legacy_line" && -n "$rollback_line" ]] || fail "nftables migration rollback stages are incomplete"
+(( snapshot_line < ensure_line && ensure_line < apply_line && apply_line < legacy_line && legacy_line < rollback_line )) || fail "nftables snapshot/rollback ordering is unsafe"
+snapshot_fn=$(sed -n '/^snapshot_nft_table() {/,/^}/p' "$script")
+restore_fn=$(sed -n '/^restore_nft_table_snapshot() {/,/^}/p' "$script")
+grep -Fq 'nft list table ip wg_subnet > "$snapshot"' <<< "$snapshot_fn" || fail "pre-migration nftables table snapshot missing"
+grep -Fq "printf '%s\\\\n' 'delete table ip wg_subnet'" <<< "$restore_fn" || fail "atomic nftables table replacement missing during rollback"
+grep -Fq 'nft -c -f "$rollback_batch"' <<< "$restore_fn" || fail "rollback batch is not validated before application"
+grep -Fq 'nft -f "$rollback_batch"' <<< "$restore_fn" || fail "rollback batch is not applied"
+grep -Fq '快照保留在 $nft_snapshot' <<< "$reconcile_body" || fail "failed rollback does not preserve and report recovery snapshot"
+pass "legacy iptables cleanup failure rolls nftables back to the pre-migration snapshot"
+
 # Ambiguous same-name chains are not proof of ownership: leave the
 # persisted firewall file byte-for-byte intact and fail closed.
 ambiguous_rules_file=$(mktemp)
