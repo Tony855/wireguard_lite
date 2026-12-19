@@ -1493,8 +1493,11 @@ AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 EOF
     then
-        rm -f "$cfile" "$tmp_conf" "$bak_conf"
-        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" 2>/dev/null || true
+        rm -f "$cfile" "$tmp_conf"
+        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" || {
+            err "客户端配置创建失败且接口配置回滚失败，备份保留: $bak_conf"
+            return 1
+        }
         err "客户端配置文件创建失败，未应用 Peer"
         return 1
     fi
