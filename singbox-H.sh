@@ -259,26 +259,64 @@ build_inbound(){
  esac
  printf '%s' "$obj"
 }
+build_outbound_template(){
+ local type="$1" server port user pass uuid method sni tls_choice ws flow obj
+ if [[ "$type" == direct ]]; then jq -n '{type:"direct",tag:"outbound-template"}'; return; fi
+ read -r -p "Upstream server (IP or hostname): " server
+ [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid upstream server address."
+ read -r -p "Upstream server port: " port; valid_port "$port" || die "Invalid upstream port."
+ case "$type" in
+   socks|http)
+     obj=$(jq -n --arg type "$type" --arg server "$server" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port}')
+     read -r -p "Enable upstream authentication? [y/N]: " tls_choice
+     if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "Username: " user; pass=$(prompt_secret "Password: "); [[ -n "$user" && -n "$pass" ]] || die "Credentials cannot be empty."; obj=$(jq --arg u "$user" --arg p "$pass" '. + {username:$u,password:$p}' <<<"$obj"); fi
+     if [[ "$type" == http ]]; then read -r -p "Use TLS for HTTPS proxy? [y/N]: " tls_choice; if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi; fi ;;
+   shadowsocks)
+     read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"; pass=$(prompt_secret "Shadowsocks password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
+     obj=$(jq -n --arg server "$server" --arg method "$method" --arg p "$pass" --argjson port "$port" '{type:"shadowsocks",tag:"outbound-template",server:$server,server_port:$port,method:$method,password:$p}') ;;
+   vmess|vless)
+     read -r -p "UUID: " uuid; [[ -n "$uuid" ]] || die "UUID cannot be empty."
+     obj=$(jq -n --arg type "$type" --arg server "$server" --arg uuid "$uuid" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid}')
+     if [[ "$type" == vmess ]]; then obj=$(jq '. + {security:"auto",alter_id:0}' <<<"$obj"); fi
+     read -r -p "Enable TLS? [Y/n]: " tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
+     read -r -p "WebSocket path (blank=TCP): " ws; if [[ -n "$ws" ]]; then [[ "$ws" == /* ]] || ws="/$ws"; obj=$(jq --arg ws "$ws" '. + {transport:{type:"ws",path:$ws}}' <<<"$obj"); fi
+     if [[ "$type" == vless ]]; then read -r -p "VLESS flow [none/xtls-rprx-vision] (blank=none): " flow; if [[ -n "$flow" ]]; then [[ "$flow" == xtls-rprx-vision ]] || die "Unsupported VLESS flow."; obj=$(jq --arg flow "$flow" '. + {flow:$flow}' <<<"$obj"); fi; fi ;;
+   trojan|hysteria2|tuic|anytls)
+     pass=$(prompt_secret "Upstream password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
+     if [[ "$type" == tuic ]]; then read -r -p "Upstream UUID: " uuid; [[ -n "$uuid" ]] || die "TUIC UUID cannot be empty."; obj=$(jq -n --arg server "$server" --arg uuid "$uuid" --arg p "$pass" --argjson port "$port" '{type:"tuic",tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid,password:$p}')
+     elif [[ "$type" == hysteria2 ]]; then obj=$(jq -n --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:"hysteria2",tag:"outbound-template",server:$server,server_port:$port,password:$p}')
+     else obj=$(jq -n --arg type "$type" --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,password:$p}'); fi
+     read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj") ;;
+   *) die "Unsupported upstream protocol: $type" ;;
+ esac
+ printf "%s" "$obj"
+}
+
 create_config(){
  local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6
  local -a inbounds=() outbounds=() rules=() a4=() a6=()
+ read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls) [direct]: " OUTBOUND_TYPE
+ OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
+ case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported outbound protocol."; esac
+ local outbound_template
+ outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
  for ((i=0;i<count;i++)); do
    obj=$(build_inbound "$type" "$((10#$port+i))")
    inbounds+=("$obj")
    tag="in-$((10#$port+i))"; mark=$((MARK_BASE+i))
-   outbound=$(jq -n --arg tag "direct-$((10#$port+i))" --argjson mark "$mark" '{type:"direct",tag:$tag,routing_mark:$mark}')
+   outbound=$(jq --arg tag "out-$((10#$port+i))" --argjson mark "$mark" '.tag=$tag | . + {routing_mark:$mark}' <<<"$outbound_template")
    if [[ "${EGRESS_WANT4:-false}" == true ]]; then
-     collect_addresses 4 "$EGRESS_IPV4" "$DEV4" a4 || true
+     collect_addresses 4 "$EGRESS_IPV4" "$DEV4" a4
      addr4="${a4[$((i % ${#a4[@]}))]}"
      outbound=$(jq --arg addr "$addr4" '. + {inet4_bind_address:$addr}' <<<"$outbound")
    fi
    if [[ "${EGRESS_WANT6:-false}" == true ]]; then
-     collect_addresses 6 "$EGRESS_IPV6" "$DEV6" a6 || true
+     collect_addresses 6 "$EGRESS_IPV6" "$DEV6" a6
      addr6="${a6[$((i % ${#a6[@]}))]}"
      outbound=$(jq --arg addr "$addr6" '. + {inet6_bind_address:$addr}' <<<"$outbound")
    fi
    outbounds+=("$outbound")
-   rules+=("$(jq -n --arg in "$tag" --arg out "direct-$((10#$port+i))" '{inbound:[$in],outbound:$out}')")
+   rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],outbound:$out}')")
  done
  jq -n --argjson inbounds "$(printf '%s\n' "${inbounds[@]}" | jq -s .)" \
    --argjson outbounds "$(printf '%s\n' "${outbounds[@]}" | jq -s .)" \
@@ -364,7 +402,7 @@ main(){
  systemctl restart sing-box.service
  systemctl is-active --quiet sing-box.service || die "sing-box failed to start; inspect journalctl -u sing-box."
  log INFO "sing-box is active. Config: $CONFIG_FILE"
- log INFO "Inbound types: mixed, SOCKS, HTTP, VMess, VLESS, Shadowsocks, Trojan, Hysteria2, TUIC, AnyTLS."
+ log INFO "Inbound type: $INBOUND_TYPE; outbound type: $OUTBOUND_TYPE."
  log INFO "Egress mode: $EGRESS_MODE; each listener has a dedicated mark/table."
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
