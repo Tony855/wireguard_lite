@@ -120,20 +120,25 @@ die()   { err "$@"; exit 1; }
 #-------------------------------------------------------------------------------
 with_lock() {
     local timeout="$1"; shift
-    mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null
-    touch "$LOCK_FILE" 2>/dev/null
-    chmod 600 "$LOCK_FILE" 2>/dev/null || true
+    if ! mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null ||
+       [ -L "$LOCK_FILE" ] ||
+       { [ -e "$LOCK_FILE" ] && [ ! -f "$LOCK_FILE" ]; } ||
+       ! touch "$LOCK_FILE" 2>/dev/null ||
+       ! chmod 600 "$LOCK_FILE" 2>/dev/null; then
+        err "无法安全准备操作锁文件: $LOCK_FILE"
+        return 1
+    fi
 
     if [ "$timeout" = "0" ]; then
         (
             flock -n 9 || { err "另一个实例正在运行"; exit 75; }
             "$@"
-        ) 9>"$LOCK_FILE"
+        ) 9>>"$LOCK_FILE"
     else
         (
             flock -w "$timeout" 9 || { err "获取锁超时 (${timeout}s)"; exit 75; }
             "$@"
-        ) 9>"$LOCK_FILE"
+        ) 9>>"$LOCK_FILE"
     fi
 }
 
@@ -2229,32 +2234,42 @@ EOF
 
 uninstall_persistence_service() {
     local timer_unit="$SVC_NAME.timer" service_unit="$SVC_NAME.service"
+    local timer_active=inactive timer_enabled=disabled service_active=inactive service_enabled=disabled
+    local stage_dir staged_timer=0 staged_service=0 rollback_failed=0
 
     persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
         err "现有自愈 systemd unit 不属于本脚本，拒绝停止或删除"
         return 1
     }
 
-    # Missing units are acceptable (for example, uninstall before first install).
-    # A failed stop/disable is fatal only when systemd still reports the unit active/enabled.
+    # Capture exact state before changing either unit; every failure restores it.
+    systemctl is-active --quiet "$timer_unit" 2>/dev/null && timer_active=active
+    systemctl is-enabled --quiet "$timer_unit" 2>/dev/null && timer_enabled=enabled
+    systemctl is-active --quiet "$service_unit" 2>/dev/null && service_active=active
+    systemctl is-enabled --quiet "$service_unit" 2>/dev/null && service_enabled=enabled
+
     if ! systemctl stop "$timer_unit" 2>/dev/null &&
        systemctl is-active --quiet "$timer_unit" 2>/dev/null; then
         err "无法停止仍在运行的自愈定时器，保留 systemd 文件"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
     if ! systemctl stop "$service_unit" 2>/dev/null &&
        systemctl is-active --quiet "$service_unit" 2>/dev/null; then
         err "无法停止仍在运行的自愈服务，保留 systemd 文件"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
     if ! systemctl disable "$timer_unit" >/dev/null 2>&1 &&
        systemctl is-enabled --quiet "$timer_unit" 2>/dev/null; then
         err "无法禁用仍启用的自愈定时器，保留 systemd 文件"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
     if ! systemctl disable "$service_unit" >/dev/null 2>&1 &&
        systemctl is-enabled --quiet "$service_unit" 2>/dev/null; then
         err "无法禁用仍启用的自愈服务，保留 systemd 文件"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
     if systemctl is-active --quiet "$timer_unit" 2>/dev/null ||
@@ -2262,19 +2277,53 @@ uninstall_persistence_service() {
        systemctl is-enabled --quiet "$timer_unit" 2>/dev/null ||
        systemctl is-enabled --quiet "$service_unit" 2>/dev/null; then
         err "自愈服务或定时器仍处于 active/enabled 状态，拒绝删除 systemd 文件"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
-    rm -f "$TIMER_FILE" "$SVC_FILE" || {
-        err "删除自愈 systemd 文件失败"
+
+    # Stage unit files on the same filesystem. A daemon-reload failure can then
+    # restore the exact files and the pre-operation active/enabled state.
+    stage_dir=$(mktemp -d "${STATE_DIR}/persistence-uninstall.XXXXXX") || {
+        err "无法创建 systemd 卸载事务目录，保留 unit 文件"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     }
-    systemctl daemon-reload || {
-        err "systemd daemon-reload 失败"
+    if [ -e "$TIMER_FILE" ] || [ -L "$TIMER_FILE" ]; then
+        mv -- "$TIMER_FILE" "$stage_dir/timer" || rollback_failed=1
+        [ "$rollback_failed" -ne 0 ] || staged_timer=1
+    fi
+    if [ "$rollback_failed" -eq 0 ] && { [ -e "$SVC_FILE" ] || [ -L "$SVC_FILE" ]; }; then
+        mv -- "$SVC_FILE" "$stage_dir/service" || rollback_failed=1
+        [ "$rollback_failed" -ne 0 ] || staged_service=1
+    fi
+    if [ "$rollback_failed" -ne 0 ]; then
+        [ "$staged_service" -eq 0 ] || mv -- "$stage_dir/service" "$SVC_FILE" || rollback_failed=1
+        [ "$staged_timer" -eq 0 ] || mv -- "$stage_dir/timer" "$TIMER_FILE" || rollback_failed=1
+        systemctl daemon-reload >/dev/null 2>&1 || rollback_failed=1
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || rollback_failed=1
+        [ "$rollback_failed" -eq 0 ] || err "严重：systemd unit 暂存失败且回滚不完整，恢复目录: $stage_dir"
+        [ "$rollback_failed" -ne 0 ] || rm -rf "$stage_dir"
+        err "暂存 systemd unit 失败，已尝试恢复原状态"
         return 1
-    }
+    fi
+
+    if ! systemctl daemon-reload; then
+        [ "$staged_service" -eq 0 ] || mv -- "$stage_dir/service" "$SVC_FILE" || rollback_failed=1
+        [ "$staged_timer" -eq 0 ] || mv -- "$stage_dir/timer" "$TIMER_FILE" || rollback_failed=1
+        systemctl daemon-reload >/dev/null 2>&1 || rollback_failed=1
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || rollback_failed=1
+        if [ "$rollback_failed" -eq 0 ]; then
+            rm -rf "$stage_dir"
+        else
+            err "严重：systemd 卸载失败且回滚不完整，保留恢复目录: $stage_dir"
+        fi
+        err "systemd daemon-reload 失败，已尝试恢复 unit 文件及原 active/enabled 状态"
+        return 1
+    fi
+
+    rm -rf "$stage_dir" || warn "systemd unit 已移除，但暂存目录清理失败: $stage_dir"
     ok "自愈服务已移除"
 }
-
 #-------------------------------------------------------------------------------
 # 完全卸载
 #-------------------------------------------------------------------------------
