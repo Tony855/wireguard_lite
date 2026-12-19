@@ -98,10 +98,14 @@ install_singbox(){
  [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Unable to resolve a valid sing-box release version."
  version="${version#v}"
  asset="sing-box-${version}-linux-${arch}.tar.gz"
+ release_json=$(curl -fsSL "https://api.github.com/repos/$SINGBOX_REPO/releases/tags/v$version") || die "Unable to read release metadata."
+ expected_sha=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$release_json")
+ [[ "$expected_sha" =~ ^sha256:[a-f0-9]{64}$ ]] || die "Release SHA-256 metadata is missing for $asset."
  url="https://github.com/$SINGBOX_REPO/releases/download/v$version/$asset"
  tmp=$(mktemp -d)
  trap 'rm -rf "$tmp"' RETURN
  curl -fL --retry 3 "$url" -o "$tmp/sing-box.tar.gz"
+ printf "%s  %s\\n" "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null || die "sing-box archive checksum mismatch."
  tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"
  local extracted
  extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
@@ -177,7 +181,6 @@ ExecStop=$EGRESS_SCRIPT cleanup
 WantedBy=multi-user.target
 EOF
  systemctl daemon-reload
- systemctl enable --now sing-box-H-egress.service
  EGRESS_WANT4="$want4" EGRESS_WANT6="$want6"
 }
 write_service(){
@@ -233,7 +236,7 @@ build_inbound(){
      obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg p "$password" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{password:$p}]}')
      ;;
    shadowsocks)
-     read -r -p "Cipher [2022-blake3-aes-128-gcm]: " method; method="${method:-2022-blake3-aes-128-gcm}"
+     read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"
      password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
      obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg method "$method" --arg p "$password" --argjson port "$port" '{type:"shadowsocks",tag:$tag,listen:$listen,listen_port:$port,method:$method,password:$p}')
      ;;
@@ -258,14 +261,8 @@ build_inbound(){
  printf '%s' "$obj"
 }
 create_config(){
- local type port count i obj tag outbound mark addr4 addr6
+ local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6
  local -a inbounds=() outbounds=() rules=() a4=() a6=()
- read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls): " type
- case "$type" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported inbound protocol."; esac
- read -r -p "First listen port: " port; valid_port "$port" || die "Invalid port."
- read -r -p "Number of consecutive ports: " count; [[ "$count" =~ ^[0-9]+$ ]] && ((count>=1 && count<=100)) || die "Port count must be 1..100."
- ((10#$port + count - 1 <= 65535)) || die "Port range exceeds 65535."
- PORT_COUNT="$count"
  for ((i=0;i<count;i++)); do
    obj=$(build_inbound "$type" "$((10#$port+i))")
    inbounds+=("$obj")
@@ -331,6 +328,17 @@ main(){
  validate_mode
  install_service
  if [[ "${1:-}" == install ]]; then log INFO "sing-box installed. Run without arguments to configure."; return; fi
+ read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls): " INBOUND_TYPE
+ case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported inbound protocol."; esac
+ read -r -p "First listen port: " START_PORT; valid_port "$START_PORT" || die "Invalid port."
+ read -r -p "Number of consecutive ports [1]: " PORT_COUNT; PORT_COUNT="${PORT_COUNT:-1}"
+ [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] && ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "Port count must be 1..100."
+ ((10#$START_PORT + PORT_COUNT - 1 <= 65535)) || die "Port range exceeds 65535."
+ if command -v ss >/dev/null 2>&1; then
+   for ((i=0;i<PORT_COUNT;i++)); do
+     if ss -H -lntu 2>/dev/null | awk -v p="$((10#$START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((10#$START_PORT+i)) is already in use."; fi
+   done
+ fi
  read -r -p "Public IPv4 address for client sharing (blank=auto): " PUBLIC_IPV4
  if [[ -z "$PUBLIC_IPV4" ]]; then PUBLIC_IPV4=$(detect_public || true); fi
  [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "Invalid public IPv4 address."
@@ -345,6 +353,7 @@ main(){
  create_config
  mv "$temp_config" "$CONFIG_FILE"
  chmod 0600 "$CONFIG_FILE"
+ systemctl enable --now sing-box-H-egress.service
  write_service
  systemctl enable sing-box.service
  systemctl restart sing-box.service
