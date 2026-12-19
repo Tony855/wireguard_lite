@@ -5,6 +5,7 @@ on:
     paths:
       - 'singbox-H.sh'
       - 'tests/check-singbox-H.sh'
+      - 'tests/fixtures/singbox-H-smoke.json'
       - '.github/workflows/singbox-h-ci.yml'
   push:
     branches:
@@ -33,6 +34,26 @@ jobs:
         run: shellcheck --severity=error singbox-H.sh tests/check-singbox-H.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
+      - name: Download pinned sing-box config validator
+        shell: bash
+        run: |
+          release_json="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
+          tag="$(jq -r .tag_name <<<"$release_json")"
+          version="${tag#v}"
+          asset="sing-box-${version}-linux-amd64.tar.gz"
+          digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl -fL --retry 3 "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset" -o "$RUNNER_TEMP/sing-box.tar.gz"
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/sing-box"
+          tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/sing-box"
+          binary="$(find "$RUNNER_TEMP/sing-box" -type f -name sing-box -perm -u+x -print -quit)"
+          [[ -n "$binary" ]]
+          install -m 0755 "$binary" "$RUNNER_TEMP/sing-box-bin"
+      - name: Validate protocol config schema with sing-box
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/singbox-H-key.pem -out /tmp/singbox-H-cert.pem -subj '/CN=example.com' -days 1 >/dev/null 2>&1
+          "$RUNNER_TEMP/sing-box-bin" check -c tests/fixtures/singbox-H-smoke.json
       - name: Verify legacy Mihomo script is unchanged
         run: |
           git fetch origin main --depth=1
