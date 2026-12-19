@@ -103,14 +103,14 @@ install_singbox(){
  [[ "$expected_sha" =~ ^sha256:[a-f0-9]{64}$ ]] || die "Release SHA-256 metadata is missing for $asset."
  url="https://github.com/$SINGBOX_REPO/releases/download/v$version/$asset"
  tmp=$(mktemp -d)
- trap 'rm -rf "$tmp"' RETURN
- curl -fL --retry 3 "$url" -o "$tmp/sing-box.tar.gz"
+  curl -fL --retry 3 "$url" -o "$tmp/sing-box.tar.gz"
  printf "%s  %s\\n" "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null || die "sing-box archive checksum mismatch."
  tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"
  local extracted
  extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
  [[ -n "$extracted" ]] || die "sing-box executable not found in release archive."
  install -m 0755 "$extracted" "$BIN"
+ rm -rf "$tmp"
  "$BIN" version
 }
 validate_mode(){
@@ -358,8 +358,11 @@ main(){
  detect_default 6 && DEV6="$DEFAULT_DEV" || DEV6=""
  create_config
  mv "$temp_config" "$CONFIG_FILE"
+ CONFIG_FILE="${CONFIG_DIR}/config.json"
  chmod 0600 "$CONFIG_FILE"
- systemctl enable --now sing-box-H-egress.service
+ systemctl stop sing-box.service 2>/dev/null || true
+ systemctl enable sing-box-H-egress.service
+ systemctl restart sing-box-H-egress.service
  write_service
  systemctl enable sing-box.service
  systemctl restart sing-box.service
