@@ -602,15 +602,18 @@ build_nft_batch() {
                 validate_port "$port" || return 1
                 printf 'add rule ip wg_subnet input iifname "%s" udp dport %s accept comment "wg-subnet-managed"\n' "$wan" "$port"
             fi
-            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" accept comment "wg-subnet-managed"\n' "$iface" "$wan"
-            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface"
-            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
             while IFS=$'\t' read -r dip pub; do
                 [ -n "$dip" ] && [ -n "$pub" ] || continue
                 validate_ip "$dip" || return 1
                 validate_ip "$pub" || return 1
+                # Only mapped downstream sources may be forwarded from WG;
+                # conntrack return traffic is scoped to that same mapped host.
+                printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip saddr %s accept comment "wg-subnet-managed"\n' "$iface" "$wan" "$dip"
+                printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip daddr %s ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface" "$dip"
                 printf 'add rule ip wg_subnet postrouting iifname "%s" ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$iface" "$dip" "$wan" "$pub"
             done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+            printf 'add rule ip wg_subnet forward iifname "%s" drop comment "wg-subnet-managed"\n' "$iface"
+            printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
         done
     } > "$output"
 }
@@ -1089,7 +1092,10 @@ select_interface() {
 start_interface_impl() {
     local iface="$1" started=$SECONDS i
     info "启动阶段: systemd enable ($iface)"
-    systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
+    if ! systemctl enable "wg-quick@${iface}" >/dev/null 2>&1; then
+        err "阶段失败: 无法启用接口开机自启动 ($iface)"
+        return 1
+    fi
     info "阶段完成: systemd enable，耗时 $((SECONDS - started)) 秒"
 
     started=$SECONDS
@@ -1110,7 +1116,6 @@ start_interface_impl() {
     started=$SECONDS
     warn "启动阶段: systemd 未确认接口 active，尝试 wg-quick up"
     if wg-quick up "$iface" >/dev/null 2>&1; then
-        systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
         info "阶段完成: wg-quick up，耗时 $((SECONDS - started)) 秒"
         return 0
     fi
@@ -1368,7 +1373,7 @@ add_client_impl() {
 
     local name
     read -rp "客户端名: " name || return 1
-    [[ -n "$name" && ! "$name" =~ [/\\] ]] || { err "名称无效"; return 1; }
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || { err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"; return 1; }
 
     # 同名文件检查 (避免覆盖用户已发出的配置)
     local cfile="${CLIENT_DIR}/${iface}/${name}.conf"
@@ -1394,8 +1399,10 @@ add_client_impl() {
     [ -n "$spub" ] || { err "无法获取接口公钥"; return 1; }
 
     local cpriv cpub
-    cpriv=$(wg genkey)
-    cpub=$(printf '%s' "$cpriv" | wg pubkey)
+    cpriv=$(wg genkey) || { err "生成客户端私钥失败"; return 1; }
+    [ -n "$cpriv" ] || { err "客户端私钥为空"; return 1; }
+    cpub=$(printf '%s' "$cpriv" | wg pubkey) || { err "生成客户端公钥失败"; return 1; }
+    [ -n "$cpub" ] || { err "客户端公钥为空"; return 1; }
 
     # 收集已用隧道 IP
     local used_ips=()
@@ -1431,7 +1438,7 @@ add_client_impl() {
     # 构建新配置
     local tmp_conf
     tmp_conf=$(mktemp "${CONFIG_DIR}/${iface}.conf.XXXXXX") || return 1
-    cp "${CONFIG_DIR}/${iface}.conf" "$tmp_conf"
+    cp "${CONFIG_DIR}/${iface}.conf" "$tmp_conf" || { rm -f "$tmp_conf"; err "复制接口配置失败"; return 1; }
 
     cat >> "$tmp_conf" <<EOF
 
@@ -1440,25 +1447,27 @@ PublicKey = ${cpub}
 AllowedIPs = ${subnet}, ${client_ip}/32
 EOF
 
-    local bak_conf="${CONFIG_DIR}/${iface}.conf.bak"
-    cp -a "${CONFIG_DIR}/${iface}.conf" "$bak_conf"
-    mv -f "$tmp_conf" "${CONFIG_DIR}/${iface}.conf"
-
-    if ! wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null; then
-        warn "syncconf 失败, 回滚磁盘配置"
-        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf"
-        wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null || \
-            warn "回滚后 syncconf 仍失败, 建议重启接口"
-        err "客户端添加失败"
+    local bak_conf
+    bak_conf=$(mktemp "${CONFIG_DIR}/${iface}.conf.bak.XXXXXX") || {
+        rm -f "$tmp_conf"
+        err "无法创建客户端事务备份"
+        return 1
+    }
+    if ! cp -a "${CONFIG_DIR}/${iface}.conf" "$bak_conf"; then
+        rm -f "$tmp_conf" "$bak_conf"
+        err "无法备份接口配置，未添加客户端"
         return 1
     fi
-    rm -f "$bak_conf"
+    if ! mv -f "$tmp_conf" "${CONFIG_DIR}/${iface}.conf"; then
+        rm -f "$tmp_conf" "$bak_conf"
+        err "无法提交接口配置，未添加客户端"
+        return 1
+    fi
 
-    # 生成客户端配置
+    # Prepare the downloadable profile before applying the Peer to the kernel.
+    # This avoids leaving an active orphan Peer when file creation fails.
     local port spip wan_ip
     port=$(iface_listen_port "$iface")
-
-    # 端点选择: 优先取 WAN 接口的 IP (若在公网池中), 否则取池中第一个
     local wan; wan=$(get_wan_iface)
     wan_ip=""
     if [ -n "$wan" ]; then
@@ -1471,8 +1480,7 @@ EOF
         spip=$(head -n 1 "$PUBLIC_IP_FILE")
     fi
 
-    mkdir -p "${CLIENT_DIR}/${iface}"
-    cat > "$cfile" <<EOF
+    if ! mkdir -p "${CLIENT_DIR}/${iface}" || ! cat > "$cfile" <<EOF
 [Interface]
 PrivateKey = ${cpriv}
 Address = ${client_ip}/${server_mask}
@@ -1484,7 +1492,38 @@ Endpoint = ${spip}:${port}
 AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 EOF
-    chmod 600 "$cfile"
+    then
+        rm -f "$cfile" "$tmp_conf"
+        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" || {
+            err "客户端配置创建失败且接口配置回滚失败，备份保留: $bak_conf"
+            return 1
+        }
+        err "客户端配置文件创建失败，未应用 Peer"
+        return 1
+    fi
+    chmod 600 "$cfile" || {
+        rm -f "$cfile"
+        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" || {
+            err "权限设置失败且接口配置回滚失败，备份保留: $bak_conf"
+            return 1
+        }
+        err "无法设置客户端配置权限，未应用 Peer"
+        return 1
+    }
+
+    if ! wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null; then
+        warn "syncconf 失败, 回滚磁盘配置"
+        rm -f "$cfile"
+        mv -f "$bak_conf" "${CONFIG_DIR}/${iface}.conf" || {
+            err "接口配置回滚失败，备份保留在: $bak_conf"
+            return 1
+        }
+        wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null || \
+            warn "回滚后 syncconf 仍失败, 建议重启接口"
+        err "客户端添加失败"
+        return 1
+    fi
+    rm -f "$bak_conf"
 
     qrencode -o "${cfile%.conf}.png" < "$cfile" || { warn "客户端配置已生成，但二维码图片生成失败"; }
     ok "客户端 $name 已添加"
@@ -1977,12 +2016,11 @@ activate_persistence_service() {
 install_persistence_service() {
     info "安装自愈服务..."
 
-    if [ ! -x "$SELF_INSTALL_PATH" ]; then
-        install_self || {
-            err "自安装失败, 无法安装自愈服务"
-            return 1
-        }
-    fi
+    # Always refresh the installed executable from the script currently run.
+    install_self || {
+        err "自安装/更新失败, 无法安装自愈服务"
+        return 1
+    }
 
     persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
         err "现有自愈 systemd unit 不属于本脚本，拒绝覆盖"
@@ -2270,8 +2308,8 @@ EOF
             11) check_dependencies && health_check_impl ;;
             12) show_firewall_status ;;
             13) check_dependencies && diagnose_impl ;;
-            14) install_persistence_service ;;
-            15) uninstall_persistence_service ;;
+            14) with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_persistence_service ;;
+            15) with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_persistence_service ;;
             16) check_dependencies && \
                 with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_all_impl ;;
             0)  info "再见"; exit 0 ;;

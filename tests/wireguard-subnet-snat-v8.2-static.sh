@@ -73,14 +73,14 @@ parity_batch="$parity_tmp/expected.nft"
 parity_actual="$parity_tmp/actual.txt"
 cat > "$parity_batch" <<'EOF'
 add rule ip wg_subnet forward iifname "wg0" oifname "eth0" accept comment "wg-subnet-managed"
-add rule ip wg_subnet forward iifname "eth0" oifname "wg0" ct state established,related accept comment "wg-subnet-managed"
+add rule ip wg_subnet forward iifname "eth0" oifname "wg0" ip daddr 192.168.88.2 ct state established,related accept comment "wg-subnet-managed"
 EOF
 cat > "$parity_actual" <<'EOF'
 table ip wg_subnet {
  chain forward {
   type filter hook forward priority filter; policy accept;
   iifname "wg0" oifname "eth0" accept comment "wg-subnet-managed" # handle 10
-  iifname "eth0" oifname "wg0" ct state established,related accept comment "wg-subnet-managed" # handle 11
+  iifname "eth0" oifname "wg0" ip daddr 192.168.88.2 ct state established,related accept comment "wg-subnet-managed" # handle 11
  }
 }
 EOF
@@ -135,6 +135,34 @@ pass "interactive menu exits with option 0 and preserves feature numbering"
 grep -Fq 'qrencode -o "${cfile%.conf}.png" < "$cfile"' "$script" || fail "client QR PNG generation is missing"
 if grep -Fq 'qrencode -t ansiutf8' "$script"; then fail "client QR is still rendered in the terminal"; fi
 pass "client QR is generated to PNG without terminal display"
+
+# Client onboarding is transactional: the profile must exist before the live
+# Peer is applied, and rollback must use a unique backup rather than a fixed
+# path that could overwrite an earlier recovery copy.
+client_body=$(sed -n '/^add_client_impl() {/,/^}/p' "$script")
+line_number() { grep -nF "$1" <<< "$2" | head -n1 | cut -d: -f1; }
+profile_line=$(line_number 'cat > "$cfile" <<EOF' "$client_body")
+sync_line=$(line_number 'wg syncconf "$iface"' "$client_body")
+backup_line=$(line_number 'mktemp "${CONFIG_DIR}/${iface}.conf.bak.XXXXXX"' "$client_body")
+[[ -n "$profile_line" && -n "$sync_line" && -n "$backup_line" ]] || fail "client transaction staging or unique backup missing"
+(( profile_line < sync_line )) || fail "live Peer applied before client profile was staged"
+if grep -Fq 'local bak_conf="${CONFIG_DIR}/${iface}.conf.bak"' <<< "$client_body"; then
+    fail "fixed client backup path can overwrite an existing backup"
+fi
+grep -Fq 'cpriv=$(wg genkey) ||' <<< "$client_body" || fail "client private-key generation failure is not checked"
+grep -Fq 'cpub=$(printf' <<< "$client_body" || fail "client public-key generation failure is not checked"
+pass "client profile staging, unique backup and key-generation failure handling"
+
+start_body=$(sed -n '/^start_interface_impl() {/,/^}/p' "$script")
+grep -Fq 'if ! systemctl enable "wg-quick@${iface}"' <<< "$start_body" || fail "interface startup ignores systemd enable failure"
+if grep -Fq 'systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true' <<< "$start_body"; then
+    fail "interface startup still suppresses enable failure"
+fi
+service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
+grep -Fq 'install_self ||' <<< "$service_body" || fail "persistence reinstall does not refresh installed script"
+grep -Fq '14) with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_persistence_service' "$script" || fail "persistence install is not serialized"
+grep -Fq '15) with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_persistence_service' "$script" || fail "persistence removal is not serialized"
+pass "interface startup and persistence lifecycle fail-closed/locking regressions"
 # Ensure helper functions are loaded before exercising their failure paths.
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
 type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
@@ -299,8 +327,11 @@ build_nft_batch "$nft_batch" eth0 "$tmp_config" || fail "nftables batch generati
 grep -Fq 'flush chain ip wg_subnet forward' "$nft_batch" || fail "owned forward chain is not transactionally flushed"
 grep -Fq 'flush chain ip wg_subnet input' "$nft_batch" || fail "owned input chain is not transactionally flushed"
 grep -Fq 'flush chain ip wg_subnet postrouting' "$nft_batch" || fail "owned NAT chain is not transactionally flushed"
-grep -Fq 'iifname "wg0" oifname "eth0" accept' "$nft_batch" || fail "wg0 outbound forwarding rule missing"
-grep -Fq 'iifname "eth0" oifname "wg0" ct state established,related accept' "$nft_batch" || fail "wg0 stateful return rule missing"
+grep -Fq 'iifname "wg0" oifname "eth0" ip saddr 192.168.88.2 accept' "$nft_batch" || fail "wg0 mapped outbound forwarding rule missing"
+grep -Fq 'iifname "wg0" drop' "$nft_batch" || fail "wg0 unmapped forwarding drop missing"
+grep -Fq 'iifname "wg1" oifname "eth0" ip saddr 192.168.99.2 accept' "$nft_batch" || fail "wg1 mapped outbound forwarding rule missing"
+grep -Fq 'iifname "wg1" drop' "$nft_batch" || fail "wg1 unmapped forwarding drop missing"
+grep -Fq 'iifname "eth0" oifname "wg0" ip daddr 192.168.88.2 ct state established,related accept' "$nft_batch" || fail "wg0 stateful return rule missing"
 grep -Fq 'iifname "eth0" oifname "wg0" drop' "$nft_batch" || fail "wg0 unsolicited WAN ingress drop missing"
 grep -Fq 'iifname "eth0" udp dport 51820 accept' "$nft_batch" || fail "wg0 scoped UDP input rule missing"
 grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$nft_batch" || fail "wg0 downstream SNAT mapping missing"
@@ -453,7 +484,7 @@ cp "$tmp_config/route_mappings_wg0.json" "$tmp_config/route_mappings_wg1.json" "
 rm -f "$delete_fixture/route_mappings_wg1.json"
 delete_batch=$(mktemp)
 build_nft_batch "$delete_batch" eth0 "$delete_fixture" || fail "remaining-interface batch failed after mapping removal"
-grep -Fq 'iifname "wg0" oifname "eth0" accept' "$delete_batch" || fail "removing wg1 also removed wg0 forwarding"
+grep -Fq 'iifname "wg0" oifname "eth0" ip saddr 192.168.88.2 accept' "$delete_batch" || fail "removing wg1 also removed wg0 mapped forwarding"
 grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$delete_batch" || fail "removing wg1 also removed wg0 SNAT"
 if grep -Fq 'wg1' "$delete_batch" || grep -Fq '192.168.99.2' "$delete_batch"; then
     fail "deleted wg1 mapping remains in the replacement batch"
@@ -870,8 +901,9 @@ integration_batch=$(mktemp)
 build_nft_batch "$integration_batch" eth0 "$integration_config" || fail "integrated multi-interface nftables batch failed"
 [[ "$(grep -c 'snat to' "$integration_batch")" -eq 4 ]] || fail "integrated ruleset does not contain four independent SNAT mappings"
 for iface in wg0 wg1; do
-    grep -Fq "iifname \"$iface\" oifname \"eth0\" accept" "$integration_batch" || fail "missing full-tunnel forwarding for $iface"
-    grep -Fq "iifname \"eth0\" oifname \"$iface\" ct state established,related accept" "$integration_batch" || fail "missing conntrack return for $iface"
+    grep -Fq "iifname \"$iface\" oifname \"eth0\" ip saddr" "$integration_batch" || fail "missing mapped forwarding for $iface"
+    grep -Fq "iifname \"$iface\" drop" "$integration_batch" || fail "missing unmapped-source drop for $iface"
+    grep -Fq "iifname \"eth0\" oifname \"$iface\" ip daddr" "$integration_batch" || fail "missing mapped conntrack return for $iface"
     grep -Fq "iifname \"eth0\" oifname \"$iface\" drop" "$integration_batch" || fail "missing unsolicited WAN ingress drop for $iface"
 done
 if grep -Eiq 'dnat|redirect|dport 53|sport 53|flush ruleset' "$integration_batch"; then
