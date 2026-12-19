@@ -316,7 +316,13 @@ create_config(){
      outbound=$(jq --arg addr "$addr6" '. + {inet6_bind_address:$addr}' <<<"$outbound")
    fi
    outbounds+=("$outbound")
-   rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],outbound:$out}')")
+   if [[ "${EGRESS_WANT4:-false}" != true ]]; then
+     rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:4,action:"reject"}')")
+   fi
+   if [[ "${EGRESS_WANT6:-false}" != true ]]; then
+     rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:6,action:"reject"}')")
+   fi
+   rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],action:"route",outbound:$out}')")
  done
  jq -n --argjson inbounds "$(printf '%s\n' "${inbounds[@]}" | jq -s .)" \
    --argjson outbounds "$(printf '%s\n' "${outbounds[@]}" | jq -s .)" \
