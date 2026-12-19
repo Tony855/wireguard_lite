@@ -142,20 +142,31 @@ with_lock() {
 #-------------------------------------------------------------------------------
 atomic_write_stdin() {
     local target="$1"
-    local tmp
-    mkdir -p "$(dirname "$target")" 2>/dev/null || return 1
-    tmp=$(mktemp "${target}.XXXXXX") || return 1
-    if cat > "$tmp"; then
-        chmod --reference="$target" "$tmp" 2>/dev/null || true
-        if ! mv -f "$tmp" "$target"; then
-            rm -f "$tmp"
-            return 1
-        fi
-    else
-        rm -f "$tmp"; return 1
+    local tmp dir
+    dir=$(dirname "$target")
+    mkdir -p "$dir" 2>/dev/null || return 1
+    tmp=$(mktemp "\${target}.XXXXXX") || return 1
+    if ! cat > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod --reference="$target" "$tmp" 2>/dev/null || true
+    # Flush file data before rename, then flush the containing filesystem so
+    # the directory entry update is included in the durability barrier.
+    if ! sync -d "$tmp"; then
+        rm -f "$tmp"
+        err "无法同步临时文件数据: $tmp"
+        return 1
+    fi
+    if ! mv -f "$tmp" "$target"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! sync -f "$dir"; then
+        err "文件已原子替换，但目录持久化同步失败: $dir"
+        return 1
     fi
 }
-
 atomic_write_str() {
     printf '%s\n' "$2" | atomic_write_stdin "$1"
 }
@@ -163,21 +174,37 @@ atomic_write_str() {
 atomic_jq() {
     local file="$1"; shift
     local tmp
-    tmp=$(mktemp "${file}.XXXXXX") || return 1
-    if jq "$@" "$file" > "$tmp" 2>/dev/null; then
-        chmod --reference="$file" "$tmp" 2>/dev/null || true
-        if ! mv -f "$tmp" "$file"; then
-            rm -f "$tmp"
-            return 1
-        fi
-    else
-        rm -f "$tmp"; return 1
+    tmp=$(mktemp "\${file}.XXXXXX") || return 1
+    if ! jq "$@" "$file" > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod --reference="$file" "$tmp" 2>/dev/null || true
+    if ! sync -d "$tmp"; then
+        rm -f "$tmp"
+        err "无法同步 JSON 临时文件数据: $tmp"
+        return 1
+    fi
+    if ! mv -f "$tmp" "$file"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! sync -f "$(dirname "$file")"; then
+        err "JSON 已原子替换，但目录持久化同步失败: $(dirname "$file")"
+        return 1
     fi
 }
 
 #-------------------------------------------------------------------------------
 # 校验
 #-------------------------------------------------------------------------------
+validate_client_name() {
+    [[ "\${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || {
+        err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"
+        return 1
+    }
+}
+
 validate_iface() {
     [[ "${1:-}" =~ ^[a-zA-Z0-9]{1,15}$ ]] || {
         err "接口名无效 (1-15 位字母数字)"; return 1
@@ -514,6 +541,21 @@ validate_nft_ifname() {
 # The table name is reserved for this script. Never flush or delete a same-named
 # table if it contains foreign objects, unexpected base-chain types, or rules
 # without the script ownership comment.
+# Other nftables input base chains can still drop packets after this
+# script's accept verdict. Report them instead of implying our chain overrides
+# firewall policy owned by another service.
+nft_other_input_base_chains() {
+    nft list ruleset 2>/dev/null | awk '
+        /^[[:space:]]*table[[:space:]]/ { table=$2 " " $3 }
+        /^[[:space:]]*chain[[:space:]]/ { chain=$2; in_chain=1; chain_table=table; next }
+        /^[[:space:]]*}/ { in_chain=0; next }
+        in_chain && /^[[:space:]]*type[[:space:]].*hook[[:space:]]+input([[:space:]]|$)/ {
+            if (!(chain_table == "ip wg_subnet" && chain == "input"))
+                print chain_table "/" chain
+        }
+    '
+}
+
 nft_chain_rules_are_owned() {
     local chain="$1" dump
     dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || return 1
@@ -1472,7 +1514,7 @@ add_client_impl() {
 
     local name
     read -rp "客户端名: " name || return 1
-    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || { err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"; return 1; }
+    validate_client_name "$name" || return 1
 
     # 同名文件检查 (避免覆盖用户已发出的配置)
     local cfile="${CLIENT_DIR}/${iface}/${name}.conf"
@@ -1914,6 +1956,694 @@ health_check_impl() {
     nft_chain_definition_valid postrouting "$postrouting_chain_dump" || {
         warn "nftables postrouting 的类型、Hook、Priority 或 Policy 不符合预期"; issues=$((issues + 1))
     }
+    local other_input_chains
+    other_input_chains=$(nft_other_input_base_chains || true)
+    if [ -n "$other_input_chains" ]; then
+        warn "检测到其他 nftables INPUT base chain: \${other_input_chains//\
+        managed_rules=$(nft -a list table ip wg_subnet 2>/dev/null | grep 'comment "wg-subnet-managed"' || true)
+        while IFS= read -r rule; do
+            [ -n "$rule" ] || continue
+            if [[ "$rule" != *"iifname \"$wan\" "* && "$rule" != *"oifname \"$wan\" "* ]]; then
+                warn "发现旧 WAN 或非当前 WAN 的脚本托管规则: $rule"
+                issues=$((issues + 1))
+            fi
+        done <<< "$managed_rules"
+    fi
+    if nft -a list table ip wg_subnet 2>/dev/null | grep -Eiq '(^|[[:space:]])(dnat|redirect)([[:space:]]|$)|dport 53|sport 53'; then
+        warn "脚本专属 nftables 表中发现已移除的 DNAT 或 DNS 拦截规则"
+        issues=$((issues + 1))
+    fi
+    if [ -f "${STATE_DIR}/reconcile_failed" ]; then
+        warn "上次 nftables reconcile 失败: $(cat "${STATE_DIR}/reconcile_failed" 2>/dev/null)"
+        issues=$((issues + 1))
+    fi
+
+    if [ -n "$wan" ]; then
+        expected_batch=$(mktemp) || {
+            warn "无法创建 nftables 规则一致性检查临时文件"; issues=$((issues + 1))
+            expected_batch=
+        }
+        if [ -n "$expected_batch" ]; then
+            if ! build_nft_batch "$expected_batch" "$wan" "$CONFIG_DIR"; then
+                warn "无法根据当前映射配置生成预期 nftables 规则"
+                issues=$((issues + 1))
+            else
+                for chain in input forward postrouting; do
+                    nft_chain_rules_match_expected "$chain" "$expected_batch" || issues=$((issues + 1))
+                done
+            fi
+            rm -f "$expected_batch"
+        fi
+    fi
+
+    # Mapping files must still refer to an existing WireGuard interface config.
+    for f in "$CONFIG_DIR"/route_mappings_*.json; do
+        [ -f "$f" ] || continue
+        iface=$(basename "$f" | sed 's/^route_mappings_//; s/[.]json$//')
+        conf_exists "$iface" || {
+            warn "接口 $iface 有映射但配置缺失"; issues=$((issues + 1))
+        }
+    done
+    [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = "1" ] || {
+        warn "ip_forward 未开启"; issues=$((issues + 1))
+    }
+    if [ "$issues" -eq 0 ]; then
+        ok "nftables 健康检查通过"
+        return 0
+    fi
+    warn "发现 $issues 个问题，建议执行菜单 10 (reconcile)"
+    return 1
+}
+
+diagnose_impl() {
+    local iface; iface=$(select_interface) || return $?
+
+    printf '\n=== 诊断: %s ===\n' "$iface"
+    printf '配置文件: '
+    if conf_exists "$iface"; then
+        echo -n "存在, "
+        wg-quick strip "$iface" >/dev/null 2>&1 && echo "语法正确" || echo "语法错误"
+    else
+        echo "不存在"
+    fi
+
+    printf '服务状态: %s\n' \
+        "$(systemctl is-active "wg-quick@${iface}" 2>/dev/null || echo unknown)"
+    printf '接口状态: %s\n' \
+        "$(iface_link_exists "$iface" && echo 存在 || echo 不存在)"
+    printf '内核模块: %s\n' \
+        "$(lsmod | grep -q wireguard && echo 已加载 || echo 未加载)"
+    printf 'WAN 接口: %s\n' "$(get_wan_iface)"
+    printf '监听端口: %s\n' "$(iface_listen_port "$iface")"
+    printf '规则计数: SNAT=%s FWD=%s\n' \
+        "$(nft -a list chain ip wg_subnet postrouting 2>/dev/null | grep -c 'add rule' || true)" \
+        "$(nft -a list chain ip wg_subnet forward 2>/dev/null | grep -c 'add rule' || true)"
+}
+
+#-------------------------------------------------------------------------------
+# 依赖安装
+#-------------------------------------------------------------------------------
+install_dependencies() {
+    info "安装最小运行依赖..."
+    export DEBIAN_FRONTEND=noninteractive
+    [ -f /etc/os-release ] || { err "无法识别系统"; return 1; }
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    case "${ID:-}" in
+        debian|ubuntu) ;;
+        *) err "仅支持 Debian/Ubuntu；未修改软件源"; return 1 ;;
+    esac
+    apt-get update >/dev/null 2>&1 || { err "apt update 失败"; return 1; }
+    apt-get install -y --no-install-recommends nftables wireguard-tools qrencode curl jq || {
+        err "运行依赖安装失败；请检查当前系统软件源，不会自动添加或覆盖第三方软件源"
+        return 1
+    }
+    optimize_system || return 1
+    install_self || return 1
+    # A fresh install has no persisted SNAT pool yet. Initialize and validate
+    # pool/reserved-IP/mapping state before the service's first reconcile.
+    init_resources || {
+        err "公网 IP 池或映射状态初始化失败，未安装自愈服务"
+        return 1
+    }
+    install_persistence_service || return 1
+    ok "依赖安装完成"
+}
+
+optimize_system() {
+    info "配置 WireGuard 转发所需的最小 sysctl..."
+    mkdir -p "$(dirname "$SYSCTL_FILE")" || return 1
+    if [ -e "$SYSCTL_FILE" ] && ! grep -q "^# Managed-By: wg-subnet$" "$SYSCTL_FILE"; then
+        err "sysctl 文件已存在且不属于本脚本，拒绝覆盖: $SYSCTL_FILE"
+        return 1
+    fi
+    {
+        printf "%s\n" "# Managed-By: wg-subnet"
+        printf "%s\n" "net.ipv4.ip_forward=1"
+    } | atomic_write_stdin "$SYSCTL_FILE" || return 1
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || {
+        err "无法启用 IPv4 转发"
+        return 1
+    }
+    ok "IPv4 转发已启用；未修改 BBR、irqbalance 或其他全局网络调优项"
+}
+
+#-------------------------------------------------------------------------------
+# 自安装
+#-------------------------------------------------------------------------------
+install_self() {
+    local self
+    self=$(readlink -f "$0" 2>/dev/null || echo "")
+    [ -n "$self" ] || { warn "无法定位脚本自身路径"; return 1; }
+
+    if [ "$self" = "$SELF_INSTALL_PATH" ]; then
+        return 0
+    fi
+
+    install -m 755 "$self" "$SELF_INSTALL_PATH" || {
+        warn "安装到 $SELF_INSTALL_PATH 失败"
+        return 1
+    }
+    ok "已部署到 $SELF_INSTALL_PATH"
+}
+
+#-------------------------------------------------------------------------------
+# systemd 自愈服务
+#-------------------------------------------------------------------------------
+persistence_unit_owned() {
+    local unit_file="$1" unit_kind="$2"
+    [ -e "$unit_file" ] || return 0
+    # Both current marked units and exact legacy v8.2 units must match the
+    # expected kind-specific signature; a marker alone is never sufficient.
+    case "$unit_kind" in
+        service)
+            grep -Fqx "ExecStart=${SELF_INSTALL_PATH} --reconcile" "$unit_file" &&
+                { grep -Fqx '# Managed-By: wg-subnet' "$unit_file" ||
+                  grep -Fqx 'Description=WireGuard Subnet reconcile (native nftables rules)' "$unit_file"; }
+            ;;
+        timer)
+            grep -Fqx "Unit=${SVC_NAME}.service" "$unit_file" &&
+                { grep -Fqx '# Managed-By: wg-subnet' "$unit_file" ||
+                  grep -Fqx 'Description=Periodic WireGuard Subnet reconcile' "$unit_file"; }
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# Keep boot recovery activation ordered: the one-shot reconcile must succeed
+# before either the service or its periodic timer is enabled.
+activate_persistence_service() {
+    local service_name="${1:-$SVC_NAME}"
+    systemctl daemon-reload || {
+        err "systemd daemon-reload 失败"
+        return 1
+    }
+    systemctl start "$service_name.service" || {
+        err "自愈服务首次 reconcile 失败；定时器保持停止和禁用状态"
+        return 1
+    }
+    systemctl enable "$service_name.service" >/dev/null 2>&1 || {
+        err "无法启用自愈服务"
+        return 1
+    }
+    systemctl enable "$service_name.timer" >/dev/null 2>&1 || {
+        err "无法启用自愈定时器"
+        return 1
+    }
+    systemctl restart "$service_name.timer" >/dev/null 2>&1 || {
+        err "无法启动自愈定时器"
+        return 1
+    }
+}
+
+install_persistence_service() {
+    info "安装自愈服务..."
+
+    # Always refresh the installed executable from the script currently run.
+    install_self || {
+        err "自安装/更新失败, 无法安装自愈服务"
+        return 1
+    }
+
+    persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
+        err "现有自愈 systemd unit 不属于本脚本，拒绝覆盖"
+        return 1
+    }
+
+    # Pause any previously enabled schedule before replacing units. A failed
+    # first reconcile must never leave an old timer firing in the background.
+    if ! systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 &&
+       systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null; then
+        err "无法停止现有自愈定时器，未更新 systemd unit"
+        return 1
+    fi
+    if ! systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 &&
+       systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null; then
+        err "无法停止现有自愈服务，未更新 systemd unit"
+        return 1
+    fi
+    if ! systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null; then
+        err "无法禁用现有自愈定时器，未更新 systemd unit"
+        return 1
+    fi
+    if ! systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null; then
+        err "无法禁用现有自愈服务，未更新 systemd unit"
+        return 1
+    fi
+
+    cat > "$SVC_FILE" <<EOF
+# Managed-By: wg-subnet
+[Unit]
+Description=WireGuard Subnet reconcile (native nftables rules)
+Documentation=file:${SELF_INSTALL_PATH}
+After=network-online.target wg-quick.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${SELF_INSTALL_PATH} --reconcile
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    cat > "$TIMER_FILE" <<EOF
+# Managed-By: wg-subnet
+[Unit]
+Description=Periodic WireGuard Subnet reconcile
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=30s
+Persistent=true
+Unit=${SVC_NAME}.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+    activate_persistence_service "$SVC_NAME" || return 1
+
+    ok "自愈服务已安装 (每 15 分钟 reconcile)"
+}
+
+uninstall_persistence_service() {
+    local timer_unit="$SVC_NAME.timer" service_unit="$SVC_NAME.service"
+
+    persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
+        err "现有自愈 systemd unit 不属于本脚本，拒绝停止或删除"
+        return 1
+    }
+
+    # Missing units are acceptable (for example, uninstall before first install).
+    # A failed stop/disable is fatal only when systemd still reports the unit active/enabled.
+    if ! systemctl stop "$timer_unit" 2>/dev/null &&
+       systemctl is-active --quiet "$timer_unit" 2>/dev/null; then
+        err "无法停止仍在运行的自愈定时器，保留 systemd 文件"
+        return 1
+    fi
+    if ! systemctl stop "$service_unit" 2>/dev/null &&
+       systemctl is-active --quiet "$service_unit" 2>/dev/null; then
+        err "无法停止仍在运行的自愈服务，保留 systemd 文件"
+        return 1
+    fi
+    if ! systemctl disable "$timer_unit" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$timer_unit" 2>/dev/null; then
+        err "无法禁用仍启用的自愈定时器，保留 systemd 文件"
+        return 1
+    fi
+    if ! systemctl disable "$service_unit" >/dev/null 2>&1 &&
+       systemctl is-enabled --quiet "$service_unit" 2>/dev/null; then
+        err "无法禁用仍启用的自愈服务，保留 systemd 文件"
+        return 1
+    fi
+    if systemctl is-active --quiet "$timer_unit" 2>/dev/null ||
+       systemctl is-active --quiet "$service_unit" 2>/dev/null ||
+       systemctl is-enabled --quiet "$timer_unit" 2>/dev/null ||
+       systemctl is-enabled --quiet "$service_unit" 2>/dev/null; then
+        err "自愈服务或定时器仍处于 active/enabled 状态，拒绝删除 systemd 文件"
+        return 1
+    fi
+    rm -f "$TIMER_FILE" "$SVC_FILE" || {
+        err "删除自愈 systemd 文件失败"
+        return 1
+    }
+    systemctl daemon-reload || {
+        err "systemd daemon-reload 失败"
+        return 1
+    }
+    ok "自愈服务已移除"
+}
+
+#-------------------------------------------------------------------------------
+# 完全卸载
+#-------------------------------------------------------------------------------
+# Restore the pre-uninstall service state if any later uninstall stage fails.
+# The arrays are indexed in the same order as the managed interface list.
+restore_uninstall_interfaces() {
+    local -n _ifaces="$1" _active="$2" _enabled="$3"
+    local i iface failed=0
+    for ((i=0; i<${#_ifaces[@]}; i++)); do
+        iface="${_ifaces[i]}"
+        [ -n "$iface" ] || continue
+        if [ "${_enabled[i]}" = enabled ]; then
+            systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        else
+            systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        fi
+        if [ "${_active[i]}" = active ]; then
+            systemctl start "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        else
+            systemctl stop "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        fi
+    done
+    # Rebuild only this tool's dedicated nftables table from the still-present
+    # JSON source of truth; never flush the host's shared ruleset.
+    reconcile_impl 1 >/dev/null 2>&1 || failed=1
+    if [ "$failed" -ne 0 ]; then
+        err "卸载回滚未能完全恢复；请检查 wg-quick 服务状态及 nftables 专属表"
+        return 1
+    fi
+    warn "卸载阶段失败：已恢复各接口原有 active/enabled 状态，并重新协调专属规则"
+    return 0
+}
+
+# Stage owned files/directories by rename so a later failure can restore them.
+stage_uninstall_path() {
+    local path="$1" backup_dir="$2" index="$3" manifest="$4"
+    local slot="${backup_dir}/item.${index}"
+    [ -e "$path" ] || [ -L "$path" ] || return 0
+    if ! mv -- "$path" "$slot"; then
+        err "无法暂存卸载资源，未继续删除: $path"
+        return 1
+    fi
+    if ! printf '%s\t%s\n' "$path" "$slot" >> "$manifest"; then
+        mv -- "$slot" "$path" || err "严重：暂存清单写入失败且原文件恢复失败: $path"
+        return 1
+    fi
+}
+
+restore_staged_uninstall_paths() {
+    local manifest="$1" i entry path slot failed=0
+    local entries=()
+    [ -f "$manifest" ] || return 0
+    mapfile -t entries < "$manifest" || return 1
+    for ((i=${#entries[@]}-1; i>=0; i--)); do
+        entry="${entries[i]}"
+        path="${entry%%$'\t'*}"
+        slot="${entry#*$'\t'}"
+        [ -n "$path" ] && [ -n "$slot" ] || { failed=1; continue; }
+        if [ -e "$slot" ] || [ -L "$slot" ]; then
+            mkdir -p "$(dirname "$path")" || { failed=1; continue; }
+            mv -- "$slot" "$path" || failed=1
+        fi
+    done
+    [ "$failed" -eq 0 ]
+}
+
+restore_uninstall_services() {
+    local timer_active="$1" timer_enabled="$2" service_active="$3" service_enabled="$4" failed=0
+    systemctl daemon-reload >/dev/null 2>&1 || failed=1
+    if [ "$timer_enabled" = enabled ]; then systemctl enable "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; else systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; fi
+    if [ "$service_enabled" = enabled ]; then systemctl enable "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; else systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; fi
+    if [ "$service_active" = active ]; then systemctl start "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; else systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; fi
+    if [ "$timer_active" = active ]; then systemctl start "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; else systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; fi
+    [ "$failed" -eq 0 ]
+}
+
+uninstall_all_impl() {
+    read -rp "确认完全卸载？将删除本脚本登记的 WireGuard 接口、配置和 nftables 专属规则 (y/N) " c || return 1
+    [[ "$c" =~ ^[Yy]$ ]] || return 0
+
+    info "开始卸载..."
+    local iface
+    local interfaces=() interface_active=() interface_enabled=()
+    mapfile -t interfaces < <(list_managed_interfaces "$CONFIG_DIR" "$STATE_DIR")
+
+    # Capture exact pre-operation service state before touching any interface.
+    local active_state enabled_state
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        if systemctl is-active --quiet "wg-quick@${iface}" 2>/dev/null; then active_state=active; else active_state=inactive; fi
+        if systemctl is-enabled --quiet "wg-quick@${iface}" 2>/dev/null; then enabled_state=enabled; else enabled_state=disabled; fi
+        interface_active+=("$active_state")
+        interface_enabled+=("$enabled_state")
+    done
+
+    if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft_table_ownership_valid || {
+            err "nftables 表所有权预检失败，未停止或删除任何接口资源"
+            return 1
+        }
+    fi
+    legacy_iptables_cleanup_preflight || {
+        err "旧版运行态 iptables 规则所有权预检失败，停止卸载"
+        return 1
+    }
+    cleanup_legacy_iptables_persistence "" preflight || {
+        err "旧版 rules.v4 所有权预检失败，停止卸载"
+        return 1
+    }
+    persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
+        err "自愈 systemd unit 所有权预检失败，停止卸载"
+        return 1
+    }
+
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        stop_managed_interface "$iface" || {
+            err "接口 $iface 无法安全停止，停止卸载并保留配置"
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+            return 1
+        }
+    done
+
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || {
+            err "无法禁用接口自启动，保留接口配置: $iface"
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+            return 1
+        }
+    done
+
+
+
+    local timer_active=inactive timer_enabled=disabled service_active=inactive service_enabled=disabled
+    systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null && timer_active=active
+    systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null && timer_enabled=enabled
+    systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null && service_active=active
+    systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null && service_enabled=enabled
+    local unit
+    for unit in "$SVC_NAME.timer" "$SVC_NAME.service"; do
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            systemctl stop "$unit" >/dev/null 2>&1 || {
+                err "无法停止自愈单元 $unit，保留配置"
+                restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+                restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+                return 1
+            }
+        fi
+        if systemctl is-enabled --quiet "$unit" 2>/dev/null; then
+            systemctl disable "$unit" >/dev/null 2>&1 || {
+                err "无法禁用自愈单元 $unit，保留配置"
+                restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+                restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+                return 1
+            }
+        fi
+    done
+    remove_legacy_iptables_rules || {
+        err "旧版专属 iptables 链清理失败，保留 nftables 和接口配置以便重试"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        return 1
+    }
+    cleanup_legacy_iptables_persistence || {
+        err "旧版 rules.v4 清理失败，保留 nftables 和接口配置以便重试"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        return 1
+    }
+    if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft_table_ownership_valid || {
+            err "nftables 表包含非本脚本对象或规则，拒绝删除并保留接口配置"
+            restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+            return 1
+        }
+        nft delete table ip wg_subnet || {
+            err "无法删除本脚本 nftables 表，接口配置仍保留；请修复后重试"
+            restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+            return 1
+        }
+    fi
+
+    # Stage every owned persistent resource before committing any deletion.
+    # The staging directory lives inside STATE_DIR and survives until commit.
+    local uninstall_stage stage_index=0 stage_failed=0
+    local uninstall_manifest stage_path
+    uninstall_stage=$(mktemp -d "${STATE_DIR}/uninstall-transaction.XXXXXX") || {
+        err "无法创建卸载事务暂存目录，保留所有配置"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        return 1
+    }
+    uninstall_manifest="${uninstall_stage}/manifest"
+    : > "$uninstall_manifest" || {
+        rm -rf "$uninstall_stage" 2>/dev/null || true
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        return 1
+    }
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        for stage_path in "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json" "${CLIENT_DIR}/${iface}"; do
+            stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || { stage_failed=1; break; }
+            stage_index=$((stage_index + 1))
+        done
+        [ "$stage_failed" -eq 0 ] || break
+    done
+    if [ "$stage_failed" -eq 0 ] && [ -f "${STATE_DIR}/public_ip_pool_owned" ]; then
+        stage_uninstall_path "$PUBLIC_IP_FILE" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
+        stage_index=$((stage_index + 1))
+    elif [ "$stage_failed" -eq 0 ]; then
+        warn "公网 IP 池没有本脚本创建凭据，保留用户文件: $PUBLIC_IP_FILE"
+    fi
+    if [ "$stage_failed" -eq 0 ] && [ -f "$SYSCTL_FILE" ] && grep -q "^# Managed-By: wg-subnet$" "$SYSCTL_FILE"; then
+        stage_uninstall_path "$SYSCTL_FILE" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
+        stage_index=$((stage_index + 1))
+    elif [ "$stage_failed" -eq 0 ] && [ -f "$SYSCTL_FILE" ]; then
+        warn "sysctl 文件不属于本脚本，保留: $SYSCTL_FILE"
+    fi
+    if [ "$stage_failed" -eq 0 ] && [ -f "$SELF_INSTALL_PATH" ] && grep -q "^# WireGuard Subnet SNAT" "$SELF_INSTALL_PATH"; then
+        stage_uninstall_path "$SELF_INSTALL_PATH" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
+        stage_index=$((stage_index + 1))
+    elif [ "$stage_failed" -eq 0 ]; then
+        warn "安装路径不存在或不属于本脚本，未删除: $SELF_INSTALL_PATH"
+    fi
+    for stage_path in "$SVC_FILE" "$TIMER_FILE"; do
+        [ "$stage_failed" -eq 0 ] || break
+        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
+        stage_index=$((stage_index + 1))
+    done
+    for stage_path in "${STATE_DIR}/reserved_ip" "${STATE_DIR}/public_ip_pool_owned" "${STATE_DIR}/last_reconcile" "${STATE_DIR}/reconcile_failed"; do
+        [ "$stage_failed" -eq 0 ] || break
+        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
+        stage_index=$((stage_index + 1))
+    done
+    if [ "$stage_failed" -ne 0 ]; then
+        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：卸载文件回滚不完整，暂存目录: $uninstall_stage"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || err "自愈服务状态恢复失败"
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        rm -rf "$uninstall_stage" 2>/dev/null || true
+        err "卸载资源暂存失败；已回滚此前暂存的配置文件"
+        return 1
+    fi
+    systemctl daemon-reload || {
+        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：文件回滚不完整，暂存目录: $uninstall_stage"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        rm -rf "$uninstall_stage" 2>/dev/null || true
+        err "systemd daemon-reload 失败，已回滚卸载文件暂存"
+        return 1
+    }
+    rm -rf "$uninstall_stage" || {
+        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：暂存清理失败且文件回滚不完整，恢复目录: $uninstall_stage"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        err "卸载暂存目录提交失败；已尝试恢复文件和服务状态，残留目录: $uninstall_stage"
+        return 1
+    }
+    rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9] || warn "部分日志文件未能删除"
+    # Keep STATE_DIR itself; it may contain the active lock inode or unrelated
+    # operator data. Remove only known script-owned transient state files.
+    ok "本脚本资源卸载完成；未删除 /etc/wireguard、其他 WireGuard 配置、全局防火墙规则或共享依赖"
+    warn "没有卸载 nftables、wireguard-tools、jq 等共享系统软件包；运行时 ip_forward 保持当前值，避免影响其他转发服务"
+}
+
+#-------------------------------------------------------------------------------
+# 菜单
+#-------------------------------------------------------------------------------
+main_menu() {
+    while true; do
+        printf '\n%s===== WireGuard Subnet v%s =====%s\n' \
+            "$C_BLU" "$SCRIPT_VERSION" "$C_RST"
+        printf 'WAN: %s | 内核: %s\n' \
+            "$(get_wan_iface)" "$(uname -r)"
+        cat <<'EOF'
+ 1) 安装依赖与自愈服务
+ 2) 创建 WireGuard 接口
+ 3) 添加路由型客户端
+ 4) 添加下游设备 (标准路由 + SNAT)
+ 5) 删除下游设备
+ 6) 显示当前映射
+ 7) 显示接口状态
+ 8) 重启接口
+ 9) 删除接口
+10) 重建所有规则 (reconcile)
+11) 健康检查
+12) 防火墙状态
+13) 诊断接口
+14) 重新安装/更新自愈服务
+15) 移除自愈服务
+16) 完全卸载
+0) 退出
+EOF
+        local c
+        read -rp "选择 [0-16]: " c || { info "再见"; exit 0; }
+        case "$c" in
+            1)  with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_dependencies ;;
+            2)  check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" create_interface_impl ;;
+            3)  check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" add_client_impl ;;
+            4)  check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" add_downstream_impl ;;
+            5)  check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" delete_downstream_impl ;;
+            6)  show_mappings_impl ;;
+            7)  check_dependencies && show_interface_status_impl ;;
+            8)  check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" restart_interface_impl ;;
+            9)  check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" delete_interface_impl ;;
+            10) check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" reconcile_impl ;;
+            11) check_dependencies && health_check_impl ;;
+            12) show_firewall_status ;;
+            13) check_dependencies && diagnose_impl ;;
+            14) with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_persistence_service ;;
+            15) with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_persistence_service ;;
+            16) check_dependencies && \
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_all_impl ;;
+            0)  info "再见"; exit 0 ;;
+            *)  err "无效选择" ;;
+        esac
+    done
+}
+
+#-------------------------------------------------------------------------------
+# 入口
+#-------------------------------------------------------------------------------
+usage() {
+    cat <<EOF
+用法: $0 [命令]
+
+无参数        进入交互菜单
+--reconcile   从 JSON 以 nftables 事务重建规则 (供 systemd 调用)
+--health      健康检查
+--version     版本
+-h, --help    帮助
+EOF
+}
+
+main() {
+    [ "$(id -u)" -eq 0 ] || die "需要 root 权限"
+
+    case "${1:-}" in
+        --reconcile) reconcile_cli;         exit $? ;;
+        --health)    health_check_impl;     exit $? ;;
+        --version)   printf '%s\n' "$SCRIPT_VERSION"; exit 0 ;;
+        -h|--help)   usage;                 exit 0 ;;
+        "")          main_menu ;;
+        *)           usage;                 exit 1 ;;
+    esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
+\n'/, }；其他链的 drop 仍可阻断 WireGuard UDP 入站，需检查外部防火墙策略"
+        issues=$((issues + 1))
+    fi
     if [ -n "$wan" ]; then
         local managed_rules
         managed_rules=$(nft -a list table ip wg_subnet 2>/dev/null | grep 'comment "wg-subnet-managed"' || true)
