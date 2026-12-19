@@ -29,6 +29,10 @@ grep -Fq 'mark=$((MARK_BASE+PORT_COUNT)); table=$((TABLE_BASE+PORT_COUNT)); prio
 grep -q 'Keep WireGuard peer UDP sockets outside the tunnel' "$SCRIPT"
 grep -q 'Keep the endpoint mark fail-closed for IPv4' "$SCRIPT"
 grep -q 'Keep the endpoint mark fail-closed for IPv6' "$SCRIPT"
+grep -q 'discover_default(){' "$SCRIPT"
+grep -q 'sync_wireguard_config(){' "$SCRIPT"
+grep -q '|dynamic' "$SCRIPT"
+grep -q 'WireGuard endpoint configuration will be retried' "$SCRIPT"
 grep -q 'An unavailable family must retain only the blackhole route' "$SCRIPT"
 grep -Fq 'if [[ -z "$dev" || -z "$addr" ]]; then' "$SCRIPT"
 grep -Fq 'OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"' "$SCRIPT"
@@ -99,4 +103,5 @@ grep -q 'systemctl start singbox-H-egress.timer' "$SCRIPT"
 jq -e '.endpoints[] | select(.tag == "wg-endpoint") | .domain_resolver.server == "wg-bootstrap" and .domain_resolver.strategy == "prefer_ipv4"' "$ROOT/tests/fixtures/singbox-H-smoke.json" >/dev/null
 jq -e 'all(.outbounds[]; .tag != "direct" or (.domain_resolver | not))' "$ROOT/tests/fixtures/singbox-H-smoke.json" >/dev/null
 
+bash "$ROOT/tests/test-singbox-H-egress-runtime.sh"
 printf 'singbox-H static regression checks passed (version %s)\n' "$version"
