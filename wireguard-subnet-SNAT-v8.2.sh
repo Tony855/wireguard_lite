@@ -821,7 +821,7 @@ restore_nft_table_snapshot() {
     }
     rollback_batch=$(mktemp "${STATE_DIR}/nft-rollback.XXXXXX") || return 1
     {
-        printf '%s\\n' 'delete table ip wg_subnet'
+        printf '%s\n' 'delete table ip wg_subnet'
         cat "$snapshot"
     } > "$rollback_batch" || {
         rm -f "$rollback_batch"
@@ -895,14 +895,14 @@ reconcile_impl() {
     fi
     if ! apply_nft_batch "$batch"; then
         rm -f "$batch" "$nft_snapshot"
-        printf '%s\\n' "nftables transaction validation/application failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        printf '%s\n' "nftables transaction validation/application failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
         err "nftables 事务验证或应用失败；内核事务失败时保留事务前规则，请检查 nftables 错误"
         return 1
     fi
     rm -f "$batch"
 
     if ! remove_legacy_iptables_rules; then
-        printf '%s\\n' "legacy iptables runtime cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
+        printf '%s\n' "legacy iptables runtime cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
         if restore_nft_table_snapshot "$nft_snapshot" "$nft_table_existed"; then
             rm -f "$nft_snapshot"
             err "旧版 iptables 清理失败；已回滚本次 nftables 变更，旧防火墙状态已保留"
@@ -929,7 +929,7 @@ record_reconcile_failure() {
     marker="${state_dir}/reconcile_failed"
     # Preserve the detailed failure reason written by reconcile_impl.
     [ -f "$marker" ] && return 0
-    printf '%s\\n' "reconcile command failed before a detailed failure reason was recorded; inspect wg-subnet-reconcile.service journal" > "$marker"
+    printf '%s\n' "reconcile command failed before a detailed failure reason was recorded; inspect wg-subnet-reconcile.service journal" > "$marker"
 }
 
 reconcile_cli() {
