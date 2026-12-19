@@ -151,6 +151,16 @@ prepare_egress(){
        printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|$gw6|$dev6|$addr6"
      fi
    done
+   if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
+     # Keep WireGuard peer UDP sockets outside the tunnel and separate from client marks.
+     mark=$((MARK_BASE+PORT_COUNT)); table=$((TABLE_BASE+PORT_COUNT)); prio=$((PRIORITY_BASE+PORT_COUNT))
+     if [[ "$want4" == true ]]; then
+       printf 'OWNED+=(%q)\\n' "4|$mark|$table|$prio|$gw4|$dev4|${a4[0]}"
+     fi
+     if [[ "$want6" == true ]]; then
+       printf 'OWNED+=(%q)\\n' "6|$mark|$table|$prio|$gw6|$dev6|${a6[0]}"
+     fi
+   fi
    cat <<'EGRESS_RUNTIME'
 cleanup_file(){
  local file="$1" family mark table prio gw dev addr
@@ -466,7 +476,7 @@ PY
  read -r -p "Persistent keepalive seconds [25]: " keepalive; keepalive="${keepalive:-25}"
  [[ "$keepalive" =~ ^[0-9]+$ ]] && ((10#$keepalive<=65535)) || die "Invalid WireGuard keepalive interval."
  keepalive=$((10#$keepalive))
- local mark="$MARK_BASE" addr4="" addr6=""
+ local mark=$((MARK_BASE + PORT_COUNT)) addr4="" addr6=""
  if [[ "${EGRESS_WANT4:-false}" == true ]]; then
    local -a a4=(); collect_addresses 4 "$EGRESS_IPV4" "$DEV4" a4; addr4="${a4[0]}"
  fi
@@ -493,9 +503,6 @@ PY
 create_config(){
  local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6 wireguard_endpoint=""
  local -a inbounds=() outbounds=() rules=() endpoints=() a4=() a6=()
- read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard) [direct]: " OUTBOUND_TYPE
- OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
- case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported outbound protocol."; esac
  local outbound_template
  if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
    wireguard_endpoint=$(build_wireguard_endpoint)
@@ -688,6 +695,9 @@ main(){
  PORT_COUNT=$((10#$PORT_COUNT))
  ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "Port count must be 1..100."
  ((START_PORT + PORT_COUNT - 1 <= 65535)) || die "Port range exceeds 65535."
+ read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard) [direct]: " OUTBOUND_TYPE
+ OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
+ case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported outbound protocol.";; esac
  if command -v ss >/dev/null 2>&1; then
    for ((i=0;i<PORT_COUNT;i++)); do
      if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((START_PORT+i)) is already in use."; fi
