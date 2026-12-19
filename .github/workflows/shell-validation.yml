@@ -9,7 +9,6 @@ on:
       - '.github/workflows/shell-validation.yml'
   push:
     branches:
-      - main
       - 'refactor/**'
     paths:
       - '**.sh'
