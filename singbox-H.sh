@@ -386,7 +386,7 @@ PY
 create_config(){
  local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6 wireguard_endpoint=""
  local -a inbounds=() outbounds=() rules=() endpoints=() a4=() a6=()
- read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls) [direct]: " OUTBOUND_TYPE
+ read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard) [direct]: " OUTBOUND_TYPE
  OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
  case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported outbound protocol."; esac
  local outbound_template
@@ -394,6 +394,7 @@ create_config(){
    wireguard_endpoint=$(build_wireguard_endpoint)
    endpoints+=("$wireguard_endpoint")
    outbound_template=$(jq -n '{type:"direct",tag:"wg-peer-egress"}')
+   outbounds+=("$outbound_template")
  else
    outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
  fi
