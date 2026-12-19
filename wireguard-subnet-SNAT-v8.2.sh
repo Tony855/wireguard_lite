@@ -2535,7 +2535,7 @@ EOF
         local c
         read -rp "选择 [0-16]: " c || { info "再见"; exit 0; }
         case "$c" in
-            1)  install_dependencies ;;
+            1)  with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_dependencies ;;
             2)  check_dependencies && \
                 with_lock "$LOCK_TIMEOUT_INTERACTIVE" create_interface_impl ;;
             3)  check_dependencies && \
