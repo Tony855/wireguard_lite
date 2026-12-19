@@ -88,6 +88,9 @@ grep -q 'route replace default .*metric 100 proto 99 table' "$SCRIPT"
 grep -q 'retaining blackhole fail-closed route' "$SCRIPT"
 grep -q 'route del default metric 100 proto 99 table' "$SCRIPT"
 grep -q 'singbox-H-egress.timer' "$SCRIPT"
+grep -q 'diagnose_wireguard(){' "$SCRIPT"
+grep -q 'not a handshake success check' "$SCRIPT"
+grep -q 'Recent WireGuard/network log events' "$SCRIPT"
 grep -q 'OnUnitActiveSec=30s' "$SCRIPT"
 grep -q 'OnBootSec=15s' "$SCRIPT"
 grep -q 'snapshot_managed_file "$EGRESS_TIMER" egress-timer' "$SCRIPT"
@@ -104,4 +107,5 @@ jq -e '.endpoints[] | select(.tag == "wg-endpoint") | .domain_resolver.server ==
 jq -e 'all(.outbounds[]; .tag != "direct" or (.domain_resolver | not))' "$ROOT/tests/fixtures/singbox-H-smoke.json" >/dev/null
 
 bash "$ROOT/tests/test-singbox-H-egress-runtime.sh"
+bash "$ROOT/tests/test-singbox-H-status.sh"
 printf 'singbox-H static regression checks passed (version %s)\n' "$version"
