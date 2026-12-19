@@ -165,8 +165,8 @@ prepare_egress(){
    done
    printf '}\n'
    printf 'case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac\n'
- } >"$EGRESS_SCRIPT"
- chmod 0750 "$EGRESS_SCRIPT"
+ } >"$EGRESS_SCRIPT.new"
+ chmod 0750 "$EGRESS_SCRIPT.new"
  cat >"$EGRESS_SERVICE" <<EOF
 [Unit]
 Description=sing-box-H dual-stack per-port policy routing
@@ -364,7 +364,7 @@ uninstall(){
  systemctl disable --now singbox-H.service 2>/dev/null || true
  systemctl disable --now sing-box-H-egress.service 2>/dev/null || true
  [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
- rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_SCRIPT" "$BIN"
+ rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
  rm -rf "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
  systemctl daemon-reload
  log INFO "singbox-H removed; Mihomo files/services were not touched."
@@ -412,6 +412,7 @@ main(){
  CONFIG_FILE="${CONFIG_DIR}/config.json"
  chmod 0600 "$CONFIG_FILE"
  systemctl stop singbox-H.service 2>/dev/null || true
+ mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
  systemctl enable sing-box-H-egress.service
  systemctl restart sing-box-H-egress.service
  write_service
