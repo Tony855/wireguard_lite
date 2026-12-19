@@ -2241,6 +2241,41 @@ restore_uninstall_interfaces() {
     return 0
 }
 
+# Stage owned files/directories by rename so a later failure can restore them.
+stage_uninstall_path() {
+    local path="$1" backup_dir="$2" index="$3"
+    local -n _staged_paths="$4" _staged_slots="$5"
+    [ -e "$path" ] || [ -L "$path" ] || return 0
+    if ! mv -- "$path" "${backup_dir}/item.${index}"; then
+        err "无法暂存卸载资源，未继续删除: $path"
+        return 1
+    fi
+    _staged_paths+=("$path")
+    _staged_slots+=("${backup_dir}/item.${index}")
+}
+
+restore_staged_uninstall_paths() {
+    local -n _paths="$1" _slots="$2"
+    local i failed=0
+    for ((i=${#_paths[@]}-1; i>=0; i--)); do
+        if [ -e "${_slots[i]}" ] || [ -L "${_slots[i]}" ]; then
+            mkdir -p "$(dirname "${_paths[i]}")" || { failed=1; continue; }
+            mv -- "${_slots[i]}" "${_paths[i]}" || failed=1
+        fi
+    done
+    [ "$failed" -eq 0 ]
+}
+
+restore_uninstall_services() {
+    local timer_active="$1" timer_enabled="$2" service_active="$3" service_enabled="$4" failed=0
+    systemctl daemon-reload >/dev/null 2>&1 || failed=1
+    if [ "$timer_enabled" = enabled ]; then systemctl enable "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; else systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; fi
+    if [ "$service_enabled" = enabled ]; then systemctl enable "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; else systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; fi
+    if [ "$service_active" = active ]; then systemctl start "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; else systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 || failed=1; fi
+    if [ "$timer_active" = active ]; then systemctl start "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; else systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 || failed=1; fi
+    [ "$failed" -eq 0 ]
+}
+
 uninstall_all_impl() {
     read -rp "确认完全卸载？将删除本脚本登记的 WireGuard 接口、配置和 nftables 专属规则 (y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
@@ -2299,11 +2334,18 @@ uninstall_all_impl() {
 
 
 
-    uninstall_persistence_service || {
-        err "无法安全移除自愈服务，保留接口配置和防火墙规则"
+    local timer_active=inactive timer_enabled=disabled service_active=inactive service_enabled=disabled
+    systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null && timer_active=active
+    systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null && timer_enabled=enabled
+    systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null && service_active=active
+    systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null && service_enabled=enabled
+    if ! systemctl stop "$SVC_NAME.timer" "$SVC_NAME.service" >/dev/null 2>&1 ||
+       ! systemctl disable "$SVC_NAME.timer" "$SVC_NAME.service" >/dev/null 2>&1; then
+        err "无法停止或禁用自愈服务，保留配置"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
-    }
+    fi
     remove_legacy_iptables_rules || {
         err "旧版专属 iptables 链清理失败，保留 nftables 和接口配置以便重试"
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
@@ -2327,49 +2369,71 @@ uninstall_all_impl() {
         }
     fi
 
-    for iface in "${interfaces[@]}"; do
-        [ -n "$iface" ] || continue
-        rm -f "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json" || {
-            err "删除接口配置或映射失败，保留所有权状态以便重试: $iface"
-            return 1
-        }
-        rm -rf "${CLIENT_DIR}/${iface}" || {
-            err "删除接口客户端目录失败，保留所有权状态以便重试: $iface"
-            return 1
-        }
-    done
-    if [ -f "${STATE_DIR}/public_ip_pool_owned" ]; then
-        rm -f "$PUBLIC_IP_FILE" || {
-            err "删除本脚本创建的公网 IP 池失败，保留状态目录以便重试"
-            return 1
-        }
-    else
-        warn "公网 IP 池没有本脚本创建凭据，保留用户文件: $PUBLIC_IP_FILE"
-    fi
-    if [ -f "$SYSCTL_FILE" ]; then
-        if grep -q "^# Managed-By: wg-subnet$" "$SYSCTL_FILE"; then
-            rm -f "$SYSCTL_FILE" || {
-                err "删除本脚本 sysctl 配置失败，保留状态目录以便重试"
-                return 1
-            }
-        else
-            warn "sysctl 文件不属于本脚本，保留: $SYSCTL_FILE"
-        fi
-    fi
-    if [ -f "$SELF_INSTALL_PATH" ] && grep -q "^# WireGuard Subnet SNAT" "$SELF_INSTALL_PATH"; then
-        rm -f "$SELF_INSTALL_PATH" || {
-            err "删除本脚本安装文件失败，保留状态目录以便重试"
-            return 1
-        }
-    else
-        warn "安装路径不存在或不属于本脚本，未删除: $SELF_INSTALL_PATH"
-    fi
-    rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9] || warn "部分日志文件未能删除"
-    rm -rf "$STATE_DIR" || {
-        err "删除本脚本状态目录失败；接口配置已清理，请修复权限后重试"
+    # Stage every owned persistent resource before committing any deletion.
+    # The staging directory lives inside STATE_DIR and survives until commit.
+    local uninstall_stage stage_index=0 stage_failed=0
+    local staged_paths=() staged_slots=() stage_path
+    uninstall_stage=$(mktemp -d "${STATE_DIR}/uninstall-transaction.XXXXXX") || {
+        err "无法创建卸载事务暂存目录，保留所有配置"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
     }
-    rmdir "$CLIENT_DIR" 2>/dev/null || true
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        for stage_path in "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json" "${CLIENT_DIR}/${iface}"; do
+            stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots || { stage_failed=1; break; }
+            stage_index=$((stage_index + 1))
+        done
+        [ "$stage_failed" -eq 0 ] || break
+    done
+    if [ "$stage_failed" -eq 0 ] && [ -f "${STATE_DIR}/public_ip_pool_owned" ]; then
+        stage_uninstall_path "$PUBLIC_IP_FILE" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_index=$((stage_index + 1))
+    elif [ "$stage_failed" -eq 0 ]; then
+        warn "公网 IP 池没有本脚本创建凭据，保留用户文件: $PUBLIC_IP_FILE"
+    fi
+    if [ "$stage_failed" -eq 0 ] && [ -f "$SYSCTL_FILE" ] && grep -q "^# Managed-By: wg-subnet$" "$SYSCTL_FILE"; then
+        stage_uninstall_path "$SYSCTL_FILE" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_index=$((stage_index + 1))
+    elif [ "$stage_failed" -eq 0 ] && [ -f "$SYSCTL_FILE" ]; then
+        warn "sysctl 文件不属于本脚本，保留: $SYSCTL_FILE"
+    fi
+    if [ "$stage_failed" -eq 0 ] && [ -f "$SELF_INSTALL_PATH" ] && grep -q "^# WireGuard Subnet SNAT" "$SELF_INSTALL_PATH"; then
+        stage_uninstall_path "$SELF_INSTALL_PATH" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_index=$((stage_index + 1))
+    elif [ "$stage_failed" -eq 0 ]; then
+        warn "安装路径不存在或不属于本脚本，未删除: $SELF_INSTALL_PATH"
+    fi
+    for stage_path in "$SVC_FILE" "$TIMER_FILE"; do
+        [ "$stage_failed" -eq 0 ] || break
+        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_index=$((stage_index + 1))
+    done
+    if [ "$stage_failed" -ne 0 ]; then
+        restore_staged_uninstall_paths staged_paths staged_slots || err "严重：卸载文件回滚不完整，暂存目录: $uninstall_stage"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || err "自愈服务状态恢复失败"
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        rm -rf "$uninstall_stage" 2>/dev/null || true
+        err "卸载资源暂存失败；已回滚此前暂存的配置文件"
+        return 1
+    fi
+    systemctl daemon-reload || {
+        restore_staged_uninstall_paths staged_paths staged_slots || err "严重：文件回滚不完整，暂存目录: $uninstall_stage"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        rm -rf "$uninstall_stage" 2>/dev/null || true
+        err "systemd daemon-reload 失败，已回滚卸载文件暂存"
+        return 1
+    }
+    rm -rf "$uninstall_stage" || {
+        err "卸载暂存目录提交失败，保留暂存目录以便人工恢复: $uninstall_stage"
+        return 1
+    }
+    rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9] || warn "部分日志文件未能删除"
+    # Keep STATE_DIR itself; it may contain the active lock inode or unrelated
+    # operator data. Remove only known script-owned transient state files.
+    rm -f "${STATE_DIR}/reserved_ip" "${STATE_DIR}/public_ip_pool_owned" "${STATE_DIR}/last_reconcile" "${STATE_DIR}/reconcile_failed"
     ok "本脚本资源卸载完成；未删除 /etc/wireguard、其他 WireGuard 配置、全局防火墙规则或共享依赖"
     warn "没有卸载 nftables、wireguard-tools、jq 等共享系统软件包；运行时 ip_forward 保持当前值，避免影响其他转发服务"
 }
