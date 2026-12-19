@@ -961,7 +961,8 @@ _list_available_public_ips() {
     local reserved=""
     [ -f "$reserved_file" ] && reserved=$(cat "$reserved_file" 2>/dev/null || echo "")
 
-    local -A used=() ip
+    local -A used=()
+    local ip
     while IFS= read -r ip; do
         [ -n "$ip" ] && used["$ip"]=1
     done < <(_list_used_public_ips "$config_root")
