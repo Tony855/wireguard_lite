@@ -232,7 +232,7 @@ build_inbound(){
      ;;
    trojan|anytls)
      password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
-     obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg p "$password" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{password:$p}]}')
+     obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
      ;;
    shadowsocks)
      read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"
@@ -243,9 +243,9 @@ build_inbound(){
      read -r -p "UUID (blank=random; TUIC uses UUID): " uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
      password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
      if [[ "$type" == hysteria2 ]]; then
-       obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg p "$password" --argjson port "$port" '{type:"hysteria2",tag:$tag,listen:$listen,listen_port:$port,users:[{password:$p}]}')
+       obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:"hysteria2",tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
      else
-       obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg u "$uuid" --arg p "$password" --argjson port "$port" '{type:"tuic",tag:$tag,listen:$listen,listen_port:$port,users:[{uuid:$u,password:$p}],congestion_control:"bbr"}')
+       obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg u "$uuid" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:"tuic",tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,uuid:$u,password:$p}],congestion_control:"bbr",zero_rtt_handshake:false}')
      fi ;;
    *) die "Unsupported inbound protocol: $type";;
  esac
