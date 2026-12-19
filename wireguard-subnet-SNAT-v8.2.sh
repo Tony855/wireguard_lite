@@ -2368,22 +2368,26 @@ uninstall_all_impl() {
     done
     remove_legacy_iptables_rules || {
         err "旧版专属 iptables 链清理失败，保留 nftables 和接口配置以便重试"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
     }
     cleanup_legacy_iptables_persistence || {
         err "旧版 rules.v4 清理失败，保留 nftables 和接口配置以便重试"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
     }
     if nft list table ip wg_subnet >/dev/null 2>&1; then
         nft_table_ownership_valid || {
             err "nftables 表包含非本脚本对象或规则，拒绝删除并保留接口配置"
+            restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
             restore_uninstall_interfaces interfaces interface_active interface_enabled || true
             return 1
         }
         nft delete table ip wg_subnet || {
             err "无法删除本脚本 nftables 表，接口配置仍保留；请修复后重试"
+            restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
             restore_uninstall_interfaces interfaces interface_active interface_enabled || true
             return 1
         }
@@ -2400,7 +2404,12 @@ uninstall_all_impl() {
         return 1
     }
     uninstall_manifest="${uninstall_stage}/manifest"
-    : > "$uninstall_manifest" || { rm -rf "$uninstall_stage"; return 1; }
+    : > "$uninstall_manifest" || {
+        rm -rf "$uninstall_stage" 2>/dev/null || true
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        return 1
+    }
     for iface in "${interfaces[@]}"; do
         [ -n "$iface" ] || continue
         for stage_path in "${CONFIG_DIR}/${iface}.conf" "${CONFIG_DIR}/route_mappings_${iface}.json" "${CLIENT_DIR}/${iface}"; do
@@ -2454,7 +2463,10 @@ uninstall_all_impl() {
         return 1
     }
     rm -rf "$uninstall_stage" || {
-        err "卸载暂存目录提交失败，保留暂存目录以便人工恢复: $uninstall_stage"
+        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：暂存清理失败且文件回滚不完整，恢复目录: $uninstall_stage"
+        restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
+        err "卸载暂存目录提交失败；已尝试恢复文件和服务状态，残留目录: $uninstall_stage"
         return 1
     }
     rm -f "$LOG_FILE" "${LOG_FILE}".[1-9] "${LOG_FILE}".[1-9][0-9] || warn "部分日志文件未能删除"
