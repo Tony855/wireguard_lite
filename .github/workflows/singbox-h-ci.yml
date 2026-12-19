@@ -54,7 +54,11 @@ jobs:
       - name: Validate protocol config schema with sing-box
         run: |
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/singbox-H-key.pem -out /tmp/singbox-H-cert.pem -subj '/CN=example.com' -days 1 >/dev/null 2>&1
-          "$RUNNER_TEMP/sing-box-bin" check -c tests/fixtures/singbox-H-smoke.json
+          for strategy in prefer_ipv4 ipv4_only ipv6_only; do
+            fixture="$RUNNER_TEMP/singbox-H-$strategy.json"
+            jq --arg strategy "$strategy" '(.endpoints[] | select(.tag == "wg-endpoint") | .domain_resolver.strategy) = $strategy' tests/fixtures/singbox-H-smoke.json > "$fixture"
+            "$RUNNER_TEMP/sing-box-bin" check -c "$fixture"
+          done
       - name: Verify legacy Mihomo script is unchanged
         run: |
           git fetch origin main --depth=1
