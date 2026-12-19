@@ -1407,13 +1407,17 @@ restart_interface_impl() {
     fi
 
     info "重启接口 $iface..."
-    systemctl stop "wg-quick@${iface}" 2>/dev/null || true
-    sleep 1
-    if iface_link_exists "$iface"; then
-        ip link delete "$iface" 2>/dev/null || true
-    fi
+    # Do not hide a failed systemd stop or delete a live link behind a
+    # best-effort fallback. Verify the service and device are both down first.
+    stop_managed_interface "$iface" || {
+        err "接口未能安全停止，取消重启并保留现有配置: $iface"
+        return 1
+    }
 
-    start_interface_impl "$iface" || { err "启动失败"; return 1; }
+    start_interface_impl "$iface" || {
+        err "接口启动失败；配置和所有权记录保持不变，需检查 systemd/journal: $iface"
+        return 1
+    }
     reconcile_impl 1 || {
         err "接口已启动，但 nftables 规则同步失败"
         return 1
