@@ -305,6 +305,41 @@ unset -f sync
 rm -rf "$atomic_fixture"
 pass "atomic JSON and text writes preserve originals on rename/data-sync failure"
 
+# A directory-sync failure happens after rename: the caller must restore the
+# prior mapping durably and retain its backup if restoration cannot be synced.
+mapping_tx_fixture=$(mktemp -d)
+mapping_tx_file="$mapping_tx_fixture/route_mappings_wg0.json"
+mapping_tx_backup="$mapping_tx_fixture/mapping.backup"
+printf '%s\n' '{"before":"preserved"}' > "$mapping_tx_file"
+cp -p "$mapping_tx_file" "$mapping_tx_backup"
+mapping_sync_fail_once=1
+sync() {
+    if [[ "$1" == "-f" && "$mapping_sync_fail_once" -eq 1 ]]; then
+        mapping_sync_fail_once=0
+        return 1
+    fi
+    command sync "$@"
+}
+if atomic_jq "$mapping_tx_file" --arg value "after" '.state = $value'; then
+    fail "atomic_jq ignored directory-sync failure after rename"
+fi
+[[ "$(jq -r '.state' "$mapping_tx_file")" == "after" ]] ||
+    fail "directory-sync failure fixture did not exercise post-rename state"
+restore_mapping_backup "$mapping_tx_backup" "$mapping_tx_file" ||
+    fail "mapping snapshot was not durably restored after post-rename sync failure"
+[[ "$(cat "$mapping_tx_file")" == '{"before":"preserved"}' && ! -e "$mapping_tx_backup" ]] ||
+    fail "mapping rollback did not restore original content and retire backup"
+unset -f sync
+rm -rf "$mapping_tx_fixture"
+add_body=$(sed -n '/^add_downstream_impl() {/,/^}/p' "$script")
+delete_body=$(sed -n '/^delete_downstream_impl() {/,/^}/p' "$script")
+grep -Fq 'restore_mapping_backup "$backup" "$mf"' <<< "$add_body" ||
+    fail "add-downstream transaction does not use durable snapshot restoration"
+[[ "$(grep -Fc 'restore_mapping_backup "$backup" "$mf"' <<< "$delete_body")" -ge 3 ]] ||
+    fail "delete-downstream failure paths do not use durable snapshot restoration"
+pass "SNAT mapping transactions recover post-rename sync failures with durable backups"
+
+
 # Ownership checks must prevent delete operations from touching unrelated
 # WireGuard configurations while retaining manifest and legacy-map discovery.
 ownership_config=$(mktemp -d)
