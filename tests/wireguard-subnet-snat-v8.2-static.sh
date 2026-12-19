@@ -1112,11 +1112,11 @@ transaction_root=$(mktemp -d)
 transaction_stage=$(mktemp -d "$transaction_root/stage.XXXXXX")
 transaction_file="$transaction_root/interface.conf"
 printf '%s\\n' 'preserve-me' > "$transaction_file"
-transaction_paths=()
-transaction_slots=()
-stage_uninstall_path "$transaction_file" "$transaction_stage" 0 transaction_paths transaction_slots || fail "owned config staging failed"
+transaction_manifest="$transaction_stage/manifest"
+: > "$transaction_manifest"
+stage_uninstall_path "$transaction_file" "$transaction_stage" 0 "$transaction_manifest" || fail "owned config staging failed"
 [[ ! -e "$transaction_file" && -f "$transaction_stage/item.0" ]] || fail "staging did not atomically move the original file"
-restore_staged_uninstall_paths transaction_paths transaction_slots || fail "staged config rollback failed"
+restore_staged_uninstall_paths "$transaction_manifest" || fail "staged config rollback failed"
 [[ -f "$transaction_file" && "$(cat "$transaction_file")" == preserve-me ]] || fail "staged config rollback did not restore exact file contents"
 rm -rf "$transaction_root"
 pass "uninstall staged-file rollback restores original path and contents"
