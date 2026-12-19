@@ -987,26 +987,49 @@ show_remaining_public_ips() {
 #-------------------------------------------------------------------------------
 # 公网 IP 检测
 #-------------------------------------------------------------------------------
-detect_public_ips() {
-    info "仅检测服务器网卡实际持有的全局 IPv4 地址..."
-    local cands=() ip
-    while IFS= read -r ip; do
-        [ -n "$ip" ] || continue
-        validate_ip "$ip" || continue
-        is_private_ip "$ip" && continue
-        cands+=("$ip")
-    done < <(ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1)
+# Enumerate addresses that the kernel considers local to this host.
+# Besides interface addresses, this includes routed /32 addresses installed
+# as explicit local routes (commonly used for provider-routed additional IPs).
+# Do not inspect arbitrary main-table routes: their destinations may be remote.
+_public_ip_candidates() {
+    {
+        ip -4 addr show scope global 2>/dev/null |
+            awk '/inet / { sub(/\\/.*/, "", $2); print $2 }'
+        ip -4 route show table local type local 2>/dev/null |
+            awk '$1 == "local" { print $2 }'
+    } | while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        validate_ip "$candidate" >/dev/null 2>&1 || continue
+        is_private_ip "$candidate" && continue
+        printf '%s\\n' "$candidate"
+    done | sort -u
+}
 
-    if [ "${#cands[@]}" -eq 0 ]; then
-        err "未发现服务器网卡持有的公网 IPv4。请人工核实上游路由后写入 $PUBLIC_IP_FILE"
+detect_public_ips() {
+    info "检测服务器本机持有及内核 local 路由登记的全局 IPv4 地址..."
+    # Never replace an existing operator-managed pool, especially when mapping
+    # JSON already references addresses from it.
+    if [ -e "$PUBLIC_IP_FILE" ]; then
+        err "公网 IP 池文件已存在，自动检测不会覆盖: $PUBLIC_IP_FILE"
         return 1
     fi
 
-    printf '%s\n' "${cands[@]}" | sort -u | atomic_write_stdin "$PUBLIC_IP_FILE" || return 1
-    [ -f "$RESERVED_IP_FILE" ] || \
-        head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE" || return 1
+    local candidates
+    candidates=$(_public_ip_candidates) || return 1
+    if [ -z "$candidates" ]; then
+        err "未发现服务器本机公网 IPv4（含 local 路由）。请核实上游路由后手动写入 $PUBLIC_IP_FILE"
+        return 1
+    fi
 
-    ok "已记录服务器网卡实际持有的公网 IPv4:"
+    printf '%s\\n' "$candidates" | atomic_write_stdin "$PUBLIC_IP_FILE" || return 1
+    if [ ! -e "$RESERVED_IP_FILE" ]; then
+        head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE" || {
+            rm -f "$PUBLIC_IP_FILE"
+            return 1
+        }
+    fi
+
+    ok "已记录服务器本机公网 IPv4（接口地址及 local 路由）:"
     sed 's/^/  - /' "$PUBLIC_IP_FILE"
 }
 
