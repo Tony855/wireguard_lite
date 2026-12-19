@@ -1105,3 +1105,43 @@ grep -Fq 'systemctl start "wg-quick@${iface}"' <<< "$restore_body" || fail "roll
 grep -Fq 'systemctl stop "wg-quick@${iface}"' <<< "$restore_body" || fail "rollback cannot preserve previously inactive interfaces"
 grep -Fq 'reconcile_impl 1' <<< "$restore_body" || fail "rollback does not rebuild the owned firewall table from persisted mappings"
 pass "uninstall abort restores exact per-interface active/enabled states and reconciles owned firewall rules"
+
+# Uninstall file transaction: staging uses same-filesystem rename and can restore
+# the exact original path tree when a later commit stage fails.
+transaction_root=$(mktemp -d)
+transaction_stage=$(mktemp -d "$transaction_root/stage.XXXXXX")
+transaction_file="$transaction_root/interface.conf"
+printf '%s\\n' 'preserve-me' > "$transaction_file"
+transaction_paths=()
+transaction_slots=()
+stage_uninstall_path "$transaction_file" "$transaction_stage" 0 transaction_paths transaction_slots || fail "owned config staging failed"
+[[ ! -e "$transaction_file" && -f "$transaction_stage/item.0" ]] || fail "staging did not atomically move the original file"
+restore_staged_uninstall_paths transaction_paths transaction_slots || fail "staged config rollback failed"
+[[ -f "$transaction_file" && "$(cat "$transaction_file")" == preserve-me ]] || fail "staged config rollback did not restore exact file contents"
+rm -rf "$transaction_root"
+pass "uninstall staged-file rollback restores original path and contents"
+
+uninstall_transaction_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
+stage_helper_body=$(sed -n '/^stage_uninstall_path() {/,/^}/p' "$script")
+restore_files_body=$(sed -n '/^restore_staged_uninstall_paths() {/,/^}/p' "$script")
+restore_units_body=$(sed -n '/^restore_uninstall_services() {/,/^}/p' "$script")
+[[ -n "$uninstall_transaction_body" && -n "$stage_helper_body" && -n "$restore_files_body" && -n "$restore_units_body" ]] || fail "uninstall transaction helpers missing"
+grep -Fq 'mktemp -d "${STATE_DIR}/uninstall-transaction.XXXXXX"' <<< "$uninstall_transaction_body" || fail "uninstall transaction staging directory missing"
+grep -Fq '"${CONFIG_DIR}/${iface}.conf"' <<< "$uninstall_transaction_body" || fail "interface config is not staged"
+grep -Fq '"${CONFIG_DIR}/route_mappings_${iface}.json"' <<< "$uninstall_transaction_body" || fail "mapping JSON is not staged"
+grep -Fq '"${CLIENT_DIR}/${iface}"' <<< "$uninstall_transaction_body" || fail "client directory is not staged"
+grep -Fq '"$PUBLIC_IP_FILE"' <<< "$uninstall_transaction_body" || fail "owned public IP pool is not staged"
+grep -Fq '"$SYSCTL_FILE"' <<< "$uninstall_transaction_body" || fail "owned sysctl file is not staged"
+grep -Fq '"$SELF_INSTALL_PATH"' <<< "$uninstall_transaction_body" || fail "installed script is not staged"
+grep -Fq '"$SVC_FILE"' <<< "$uninstall_transaction_body" || fail "systemd service unit is not staged"
+grep -Fq '"$TIMER_FILE"' <<< "$uninstall_transaction_body" || fail "systemd timer unit is not staged"
+grep -Fq 'restore_staged_uninstall_paths staged_paths staged_slots' <<< "$uninstall_transaction_body" || fail "uninstall failure paths do not restore staged files"
+grep -Fq 'systemctl daemon-reload' <<< "$uninstall_transaction_body" || fail "systemd cache is not reloaded after staging"
+grep -Fq 'restore_uninstall_services' <<< "$uninstall_transaction_body" || fail "systemd active/enabled state rollback missing"
+grep -Fq 'rm -rf "$uninstall_stage"' <<< "$uninstall_transaction_body" || fail "successful uninstall does not commit staged backup removal"
+if grep -Eq 'rm -f "${CONFIG_DIR}/${iface}\.conf"|rm -rf "${CLIENT_DIR}/${iface}"' <<< "$uninstall_transaction_body"; then
+    fail "uninstall still directly deletes per-interface files outside transaction staging"
+fi
+grep -Fq 'if [ -f "${STATE_DIR}/public_ip_pool_owned" ]' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
+grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
+pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
