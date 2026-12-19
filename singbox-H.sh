@@ -1,0 +1,427 @@
+#!/usr/bin/env bash
+# sing-box dual-stack multi-protocol server manager
+# New standalone implementation. Does not modify or manage Mihomo files/services.
+set -Eeuo pipefail
+IFS=$'\n\t'
+
+VERSION="1.0.0"
+BIN="/usr/local/bin/singbox-H"
+CONFIG_DIR="/etc/singbox-H"
+CONFIG_FILE="${CONFIG_DIR}/config.json"
+SERVICE="/etc/systemd/system/singbox-H.service"
+EGRESS_SCRIPT="/usr/local/libexec/singbox-H-egress"
+EGRESS_SERVICE="/etc/systemd/system/singbox-H-egress.service"
+STATE_DIR="/var/lib/singbox-H"
+LOG_DIR="/var/log/singbox-H"
+MARK_BASE=5898240
+TABLE_BASE=59000
+PRIORITY_BASE=19000
+SINGBOX_REPO="SagerNet/sing-box"
+SINGBOX_VERSION="${SINGBOX_VERSION:-}"
+EGRESS_MODE="${EGRESS_MODE:-auto}" # auto|ipv4|ipv6|dual
+EGRESS_IPV4="${EGRESS_IPV4:-}"
+EGRESS_IPV6="${EGRESS_IPV6:-}"
+PUBLIC_IPV4="${PUBLIC_IPV4:-}"
+
+log(){ printf '[%s] %s\n' "$1" "$2"; }
+die(){ log ERROR "$*"; exit 1; }
+need(){ command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"; }
+root(){ (( EUID == 0 )) || die "Run as root."; }
+valid_port(){ [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1>=1 && 10#$1<=65535)); }
+valid_ipv4(){ python3 - "$1" <<'PY'
+import ipaddress,sys
+try:
+ a=ipaddress.ip_address(sys.argv[1]); raise SystemExit(0 if a.version==4 and a.is_global else 1)
+except ValueError: raise SystemExit(1)
+PY
+}
+valid_ipv6(){ python3 - "$1" <<'PY'
+import ipaddress,sys
+try:
+ a=ipaddress.ip_address(sys.argv[1]); raise SystemExit(0 if a.version==6 and a.is_global else 1)
+except ValueError: raise SystemExit(1)
+PY
+}
+json_escape(){ jq -Rn --arg v "$1" '$v'; }
+
+detect_default(){
+ local family="$1" line
+ if [[ "$family" == 4 ]]; then line=$(ip -4 route show default | head -n1)
+ else line=$(ip -6 route show default | head -n1); fi
+ [[ -n "$line" ]] || return 1
+ DEFAULT_DEV=$(awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}' <<<"$line")
+ DEFAULT_GW=$(awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1);exit}}' <<<"$line")
+ [[ "$DEFAULT_DEV" =~ ^[a-zA-Z0-9_.:-]+$ ]] || return 1
+}
+collect_addresses(){
+ local family="$1" manual="$2" dev="$3" addr
+ local -n output="$4"
+ output=()
+ if [[ -n "$manual" ]]; then
+   IFS=',' read -r -a raw <<<"$manual"
+   for addr in "${raw[@]}"; do
+     addr="${addr//[[:space:]]/}"
+     if [[ "$family" == 4 ]] && valid_ipv4 "$addr"; then
+       ip -o -4 addr show dev "$dev" | awk -v a="$addr" '{split($4,x,"/"); if(x[1]==a) found=1} END{exit !found}' || die "IPv4 address $addr is not assigned to $dev."
+       output+=("$addr")
+     elif [[ "$family" == 6 ]] && valid_ipv6 "$addr"; then
+       ip -o -6 addr show dev "$dev" | awk -v a="$addr" '{split($4,x,"/"); if(x[1]==a) found=1} END{exit !found}' || die "IPv6 address $addr is not assigned to $dev."
+       output+=("$addr")
+     else die "Invalid/non-global IPv$family egress address: $addr"; fi
+   done
+ else
+   if [[ "$family" == 4 ]]; then
+     while read -r addr; do addr="${addr%%/*}"; valid_ipv4 "$addr" && output+=("$addr"); done < <(ip -o -4 addr show dev "$dev" scope global | awk '{print $4}')
+   else
+     while read -r addr; do addr="${addr%%/*}"; [[ "$addr" == *:* ]] && valid_ipv6 "$addr" && output+=("$addr"); done < <(ip -o -6 addr show dev "$dev" scope global | awk '!/temporary|deprecated|tentative/{print $4}')
+   fi
+ fi
+ (("${#output[@]}" > 0))
+}
+detect_public(){
+ local v
+ for v in https://api.ipify.org https://ipv4.icanhazip.com; do
+   if v=$(curl -4fsS --connect-timeout 3 --max-time 6 "$v" 2>/dev/null) && valid_ipv4 "$v"; then printf '%s' "$v"; return; fi
+ done
+ return 1
+}
+install_dependencies(){
+ if command -v apt-get >/dev/null 2>&1; then
+   apt-get update
+   DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq iproute2 ca-certificates python3
+ elif command -v dnf >/dev/null 2>&1; then
+   dnf install -y curl jq iproute ca-certificates python3
+ elif command -v yum >/dev/null 2>&1; then
+   yum install -y curl jq iproute ca-certificates python3
+ else die "Unsupported package manager; install curl jq iproute2 python3 manually."; fi
+}
+install_singbox(){
+ local arch asset url tmp version
+ case "$(uname -m)" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) die "Unsupported CPU architecture: $(uname -m)";; esac
+ version="${SINGBOX_VERSION:-$(curl -fsSL https://api.github.com/repos/$SINGBOX_REPO/releases/latest | jq -r .tag_name)}"
+ [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Unable to resolve a valid sing-box release version."
+ version="${version#v}"
+ asset="sing-box-${version}-linux-${arch}.tar.gz"
+ release_json=$(curl -fsSL "https://api.github.com/repos/$SINGBOX_REPO/releases/tags/v$version") || die "Unable to read release metadata."
+ expected_sha=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$release_json")
+ [[ "$expected_sha" =~ ^sha256:[a-f0-9]{64}$ ]] || die "Release SHA-256 metadata is missing for $asset."
+ url="https://github.com/$SINGBOX_REPO/releases/download/v$version/$asset"
+ tmp=$(mktemp -d)
+  curl -fL --retry 3 "$url" -o "$tmp/sing-box.tar.gz"
+ printf "%s  %s\\n" "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null || die "sing-box archive checksum mismatch."
+ tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"
+ local extracted
+ extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
+ [[ -n "$extracted" ]] || die "sing-box executable not found in release archive."
+ install -m 0755 "$extracted" "$BIN"
+ rm -rf "$tmp"
+ "$BIN" version
+}
+validate_mode(){
+ case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual."; esac
+}
+prepare_egress(){
+ local want4=false want6=false i mark table prio addr4 addr6 dev4="" gw4="" dev6="" gw6=""
+ local -a a4=() a6=()
+ case "$EGRESS_MODE" in ipv4) want4=true;; ipv6) want6=true;; dual) want4=true; want6=true;; auto) want4=true; want6=true;; esac
+ if detect_default 4; then dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; else want4=false; fi
+ if detect_default 6; then dev6="$DEFAULT_DEV"; gw6="$DEFAULT_GW"; else want6=false; fi
+ [[ "$EGRESS_MODE" != ipv4 && "$EGRESS_MODE" != ipv6 && "$EGRESS_MODE" != dual ]] || {
+   [[ "$EGRESS_MODE" != ipv4 || -n "$dev4" ]] || die "IPv4 default route is unavailable."
+   [[ "$EGRESS_MODE" != ipv6 || -n "$dev6" ]] || die "IPv6 default route is unavailable."
+   [[ "$EGRESS_MODE" != dual || ( -n "$dev4" && -n "$dev6" ) ]] || die "Dual-stack mode requires both default routes."
+ }
+ if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || { if [[ "$EGRESS_MODE" == auto ]]; then want4=false; else die "No usable IPv4 egress addresses."; fi; }; fi
+ if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || { if [[ "$EGRESS_MODE" == auto ]]; then want6=false; else die "No usable IPv6 egress addresses."; fi; }; fi
+ [[ "$want4" == true || "$want6" == true ]] || die "Auto mode found no usable egress address."
+ mkdir -p "$(dirname "$EGRESS_SCRIPT")" "$STATE_DIR"
+ chmod 0755 "$(dirname "$EGRESS_SCRIPT")"
+ {
+   printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
+   printf 'cleanup(){\n'
+   for ((i=0;i<100;i++)); do
+     mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
+     printf 'ip -4 rule del priority %s fwmark %s lookup %s protocol 99 2>/dev/null || true\n' "$prio" "$mark" "$table"
+     printf 'ip -4 route flush table %s proto 99 2>/dev/null || true\n' "$table"
+     printf 'ip -6 rule del priority %s fwmark %s lookup %s protocol 99 2>/dev/null || true\n' "$prio" "$mark" "$table"
+     printf 'ip -6 route flush table %s proto 99 2>/dev/null || true\n' "$table"
+   done
+   printf '}\n'
+   printf 'apply(){\n cleanup\n'
+   for ((i=0;i<PORT_COUNT;i++)); do
+     mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
+     if [[ "$want4" == true ]]; then
+       addr4="${a4[$((i % ${#a4[@]}))]}"
+       printf 'ip -4 route replace blackhole default proto 99 table %s\n' "$table"
+       printf 'ip -4 rule add priority %s fwmark %s lookup %s protocol 99\n' "$prio" "$mark" "$table"
+       printf 'ip -4 route replace default %sdev %s src %s proto 99 table %s\n' "${gw4:+via $gw4 }" "$dev4" "$addr4" "$table"
+     fi
+     if [[ "$want6" == true ]]; then
+       addr6="${a6[$((i % ${#a6[@]}))]}"
+       printf 'ip -6 route replace blackhole default proto 99 table %s\n' "$table"
+       printf 'ip -6 rule add priority %s fwmark %s lookup %s protocol 99\n' "$prio" "$mark" "$table"
+       printf 'ip -6 route replace default %sdev %s src %s proto 99 table %s\n' "${gw6:+via $gw6 }" "$dev6" "$addr6" "$table"
+     fi
+   done
+   printf '}\n'
+   printf 'case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac\n'
+ } >"$EGRESS_SCRIPT.new"
+ chmod 0750 "$EGRESS_SCRIPT.new"
+ cat >"$EGRESS_SERVICE" <<EOF
+[Unit]
+Description=sing-box-H dual-stack per-port policy routing
+After=network-online.target
+Wants=network-online.target
+Before=singbox-H.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$EGRESS_SCRIPT
+ExecStop=$EGRESS_SCRIPT cleanup
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ systemctl daemon-reload
+ EGRESS_WANT4="$want4" EGRESS_WANT6="$want6"
+}
+write_service(){
+ cat >"$SERVICE" <<EOF
+[Unit]
+Description=singbox-H multi-protocol proxy service
+After=network-online.target sing-box-H-egress.service
+Wants=network-online.target
+Requires=sing-box-H-egress.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=$BIN run -c $CONFIG_FILE
+ExecReload=/bin/kill -HUP \$MAINPID
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$CONFIG_DIR $LOG_DIR $STATE_DIR
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ systemctl daemon-reload
+}
+prompt_secret(){ local prompt="$1" value; read -r -s -p "$prompt" value; echo >&2; printf '%s' "$value"; }
+build_inbound(){
+ local type="$1" port="$2" tag="in-$2" listen="${LISTEN_ADDRESS:-::}" username password uuid method ws cert key
+ local obj
+ valid_port "$port" || die "Invalid port: $port"
+ case "$type" in
+   mixed|socks|http)
+     read -r -p "Enable authentication? [Y/n]: " answer
+     if [[ ! "$answer" =~ ^[Nn]$ ]]; then
+       read -r -p "Username: " username; password=$(prompt_secret "Password: ")
+       [[ -n "$username" && -n "$password" ]] || die "Username/password cannot be empty."
+       obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --argjson port "$port" --arg u "$username" --arg p "$password" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{username:$u,password:$p}]}')
+     else
+       obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port}')
+     fi ;;
+   vmess|vless)
+     read -r -p "UUID (blank=random): " uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
+     read -r -p "WebSocket path (blank=none): " ws
+     obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg uuid "$uuid" --arg name "user-$port" --arg ws "$ws" --argjson port "$port" '
+       {type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[(if $type=="vmess" then {name:$name,uuid:$uuid,alterId:0} else {name:$name,uuid:$uuid} end)]} +
+       (if $ws=="" then {} else {transport:{type:"ws",path:(if ($ws|startswith("/")) then $ws else "/"+$ws end)}} end)')
+     ;;
+   trojan|anytls)
+     password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
+     obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
+     ;;
+   shadowsocks)
+     read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"
+     password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
+     obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg method "$method" --arg p "$password" --argjson port "$port" '{type:"shadowsocks",tag:$tag,listen:$listen,listen_port:$port,method:$method,password:$p}')
+     ;;
+   hysteria2|tuic)
+     read -r -p "UUID (blank=random; TUIC uses UUID): " uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
+     password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
+     if [[ "$type" == hysteria2 ]]; then
+       obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:"hysteria2",tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
+     else
+       obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg u "$uuid" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:"tuic",tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,uuid:$u,password:$p}],congestion_control:"bbr",zero_rtt_handshake:false}')
+     fi ;;
+   *) die "Unsupported inbound protocol: $type";;
+ esac
+ # TLS server protocols require explicit certificate and key; never generate insecure defaults.
+ case "$type" in trojan|vless|hysteria2|tuic|anytls)
+   read -r -p "TLS certificate file: " cert
+   read -r -p "TLS private key file: " key
+   [[ -r "$cert" && -r "$key" ]] || die "Certificate/key must exist and be readable."
+   obj=$(jq --arg cert "$cert" --arg key "$key" '. + {tls:{enabled:true,certificate_path:$cert,key_path:$key}}' <<<"$obj")
+   ;;
+ esac
+ printf '%s' "$obj"
+}
+build_outbound_template(){
+ local type="$1" server port user pass uuid method sni tls_choice ws flow obj
+ if [[ "$type" == direct ]]; then jq -n '{type:"direct",tag:"outbound-template"}'; return; fi
+ read -r -p "Upstream server (IP or hostname): " server
+ [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid upstream server address."
+ read -r -p "Upstream server port: " port; valid_port "$port" || die "Invalid upstream port."; port=$((10#$port))
+ case "$type" in
+   socks|http)
+     obj=$(jq -n --arg type "$type" --arg server "$server" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port}')
+     read -r -p "Enable upstream authentication? [y/N]: " tls_choice
+     if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "Username: " user; pass=$(prompt_secret "Password: "); [[ -n "$user" && -n "$pass" ]] || die "Credentials cannot be empty."; obj=$(jq --arg u "$user" --arg p "$pass" '. + {username:$u,password:$p}' <<<"$obj"); fi
+     if [[ "$type" == http ]]; then read -r -p "Use TLS for HTTPS proxy? [y/N]: " tls_choice; if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi; fi ;;
+   shadowsocks)
+     read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"; pass=$(prompt_secret "Shadowsocks password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
+     obj=$(jq -n --arg server "$server" --arg method "$method" --arg p "$pass" --argjson port "$port" '{type:"shadowsocks",tag:"outbound-template",server:$server,server_port:$port,method:$method,password:$p}') ;;
+   vmess|vless)
+     read -r -p "UUID: " uuid; [[ -n "$uuid" ]] || die "UUID cannot be empty."
+     obj=$(jq -n --arg type "$type" --arg server "$server" --arg uuid "$uuid" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid}')
+     if [[ "$type" == vmess ]]; then obj=$(jq '. + {security:"auto",alter_id:0}' <<<"$obj"); fi
+     read -r -p "Enable TLS? [Y/n]: " tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
+     read -r -p "WebSocket path (blank=TCP): " ws; if [[ -n "$ws" ]]; then [[ "$ws" == /* ]] || ws="/$ws"; obj=$(jq --arg ws "$ws" '. + {transport:{type:"ws",path:$ws}}' <<<"$obj"); fi
+       if [[ -n "$flow" ]]; then
+         [[ "$flow" == xtls-rprx-vision ]] || die "Unsupported VLESS flow."
+         jq -e '.tls.enabled == true' <<<"$obj" >/dev/null || die "VLESS Vision flow requires TLS."
+         obj=$(jq --arg flow "$flow" '. + {flow:$flow}' <<<"$obj")
+       fi ;;
+   trojan|hysteria2|tuic|anytls)
+     pass=$(prompt_secret "Upstream password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
+     if [[ "$type" == tuic ]]; then read -r -p "Upstream UUID: " uuid; [[ -n "$uuid" ]] || die "TUIC UUID cannot be empty."; obj=$(jq -n --arg server "$server" --arg uuid "$uuid" --arg p "$pass" --argjson port "$port" '{type:"tuic",tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid,password:$p}')
+     elif [[ "$type" == hysteria2 ]]; then obj=$(jq -n --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:"hysteria2",tag:"outbound-template",server:$server,server_port:$port,password:$p}')
+     else obj=$(jq -n --arg type "$type" --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,password:$p}'); fi
+     read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj") ;;
+   *) die "Unsupported upstream protocol: $type" ;;
+ esac
+ printf "%s" "$obj"
+}
+
+create_config(){
+ local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6
+ local -a inbounds=() outbounds=() rules=() a4=() a6=()
+ read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls) [direct]: " OUTBOUND_TYPE
+ OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
+ case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported outbound protocol."; esac
+ local outbound_template
+ outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
+ for ((i=0;i<count;i++)); do
+   obj=$(build_inbound "$type" "$((10#$port+i))")
+   inbounds+=("$obj")
+   tag="in-$((10#$port+i))"; mark=$((MARK_BASE+i))
+   outbound=$(jq --arg tag "out-$((10#$port+i))" --argjson mark "$mark" '.tag=$tag | . + {routing_mark:$mark}' <<<"$outbound_template")
+   if [[ "${EGRESS_WANT4:-false}" == true ]]; then
+     collect_addresses 4 "$EGRESS_IPV4" "$DEV4" a4
+     addr4="${a4[$((i % ${#a4[@]}))]}"
+     outbound=$(jq --arg addr "$addr4" '. + {inet4_bind_address:$addr}' <<<"$outbound")
+   fi
+   if [[ "${EGRESS_WANT6:-false}" == true ]]; then
+     collect_addresses 6 "$EGRESS_IPV6" "$DEV6" a6
+     addr6="${a6[$((i % ${#a6[@]}))]}"
+     outbound=$(jq --arg addr "$addr6" '. + {inet6_bind_address:$addr}' <<<"$outbound")
+   fi
+   outbounds+=("$outbound")
+   if [[ "${EGRESS_WANT4:-false}" != true ]]; then
+     rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:4,action:"reject"}')")
+   fi
+   if [[ "${EGRESS_WANT6:-false}" != true ]]; then
+     rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:6,action:"reject"}')")
+   fi
+   rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],action:"route",outbound:$out}')")
+ done
+ jq -n --argjson inbounds "$(printf '%s\n' "${inbounds[@]}" | jq -s .)" \
+   --argjson outbounds "$(printf '%s\n' "${outbounds[@]}" | jq -s .)" \
+   --argjson rules "$(printf '%s\n' "${rules[@]}" | jq -s .)" \
+   '{log:{level:"info",timestamp:true},inbounds:$inbounds,outbounds:($outbounds + [{type:"block",tag:"block"}]),route:{rules:$rules,final:"block",auto_detect_interface:false}}' >"$CONFIG_FILE"
+ chmod 0600 "$CONFIG_FILE"
+ "$BIN" check -c "$CONFIG_FILE" || die "sing-box config validation failed; previous config remains backed up."
+}
+backup_config(){
+ if [[ -f "$CONFIG_FILE" ]]; then
+   cp -a "$CONFIG_FILE" "$CONFIG_FILE.bak.$(date +%Y%m%d%H%M%S)"
+ fi
+}
+install_service(){
+ install_dependencies
+ need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl
+ mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+ chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
+ [[ -x "$BIN" ]] || install_singbox
+}
+status(){
+ "$BIN" version 2>/dev/null || true
+ systemctl --no-pager --full status singbox-H.service || true
+ systemctl --no-pager --full status sing-box-H-egress.service || true
+ ip -4 rule show | grep -E 'fwmark 0x5a' || true
+ ip -6 rule show | grep -E 'fwmark 0x5a' || true
+}
+uninstall(){
+ read -r -p "Type YES to remove only singbox-H managed files/services: " answer
+ [[ "$answer" == YES ]] || return 1
+ systemctl disable --now singbox-H.service 2>/dev/null || true
+ systemctl disable --now sing-box-H-egress.service 2>/dev/null || true
+ [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
+ rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
+ rm -rf "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+ systemctl daemon-reload
+ log INFO "singbox-H removed; Mihomo files/services were not touched."
+}
+main(){
+ case "${1:-}" in
+   --version) echo "$VERSION"; return;;
+ esac
+ root
+ case "${1:-}" in
+   --version) echo "$VERSION"; return;;
+   status) status; return;;
+   uninstall) uninstall; return;;
+ esac
+ validate_mode
+ install_service
+ if [[ "${1:-}" == install ]]; then log INFO "sing-box installed. Run without arguments to configure."; return; fi
+ read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls): " INBOUND_TYPE
+ case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported inbound protocol."; esac
+ read -r -p "First listen port: " START_PORT; valid_port "$START_PORT" || die "Invalid port."
+ START_PORT=$((10#$START_PORT))
+ read -r -p "Number of consecutive ports [1]: " PORT_COUNT; PORT_COUNT="${PORT_COUNT:-1}"
+ [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] || die "Port count must be numeric."
+ PORT_COUNT=$((10#$PORT_COUNT))
+ ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "Port count must be 1..100."
+ ((START_PORT + PORT_COUNT - 1 <= 65535)) || die "Port range exceeds 65535."
+ if command -v ss >/dev/null 2>&1; then
+   for ((i=0;i<PORT_COUNT;i++)); do
+     if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((START_PORT+i)) is already in use."; fi
+   done
+ fi
+ read -r -p "Public IPv4 address for client sharing (blank=auto): " PUBLIC_IPV4
+ if [[ -z "$PUBLIC_IPV4" ]]; then PUBLIC_IPV4=$(detect_public || true); fi
+ [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "Invalid public IPv4 address."
+ backup_config
+ # Keep the active config untouched until the candidate has passed sing-box check.
+ local temp_config="$CONFIG_FILE.new"
+ CONFIG_FILE="$temp_config"
+ prepare_egress
+ # Preserve device choices for outbound binding.
+ detect_default 4 && DEV4="$DEFAULT_DEV" || DEV4=""
+ detect_default 6 && DEV6="$DEFAULT_DEV" || DEV6=""
+ create_config
+ mv "$temp_config" "$CONFIG_FILE"
+ CONFIG_FILE="${CONFIG_DIR}/config.json"
+ chmod 0600 "$CONFIG_FILE"
+ systemctl stop singbox-H.service 2>/dev/null || true
+ mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
+ systemctl enable sing-box-H-egress.service
+ systemctl restart sing-box-H-egress.service
+ write_service
+ systemctl enable singbox-H.service
+ systemctl restart singbox-H.service
+ systemctl is-active --quiet singbox-H.service || die "sing-box failed to start; inspect journalctl -u singbox-H."
+ log INFO "sing-box is active. Config: $CONFIG_FILE"
+ log INFO "Inbound type: $INBOUND_TYPE; outbound type: $OUTBOUND_TYPE."
+ log INFO "Client IPv4 endpoint: ${PUBLIC_IPV4:-not detected}; ports: $START_PORT-$((START_PORT+PORT_COUNT-1))."
+ log INFO "Egress mode: $EGRESS_MODE; each listener has a dedicated mark/table."
+}
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
