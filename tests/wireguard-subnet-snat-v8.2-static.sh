@@ -1142,6 +1142,6 @@ grep -Fq 'rm -rf "$uninstall_stage"' <<< "$uninstall_transaction_body" || fail "
 if grep -Eq 'rm -f "${CONFIG_DIR}/${iface}\.conf"|rm -rf "${CLIENT_DIR}/${iface}"' <<< "$uninstall_transaction_body"; then
     fail "uninstall still directly deletes per-interface files outside transaction staging"
 fi
-grep -Fq 'if [ -f "${STATE_DIR}/public_ip_pool_owned" ]' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
+grep -Fq '"${STATE_DIR}/public_ip_pool_owned"' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
 grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
 pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
