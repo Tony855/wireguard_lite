@@ -1172,11 +1172,30 @@ init_resources() {
     chmod 700 "$STATE_DIR" 2>/dev/null || true
 
     if [ ! -f "$PUBLIC_IP_FILE" ]; then
-        detect_public_ips || return 1
-        atomic_write_str "${STATE_DIR}/public_ip_pool_owned" "created-by-wg-subnet" || {
-            err "无法记录公网 IP 池文件所有权"
+        # Discovery creates both files as one logical initialization. If the
+        # ownership marker cannot be committed, remove only files that were
+        # absent before this attempt; never delete a pre-existing reserved IP.
+        local reserved_preexisting=0
+        [ -e "$RESERVED_IP_FILE" ] && reserved_preexisting=1
+        if ! detect_public_ips; then
+            rm -f -- "$PUBLIC_IP_FILE"
+            if [ "$reserved_preexisting" -eq 0 ]; then
+                rm -f -- "$RESERVED_IP_FILE"
+            fi
+            sync -f "$CONFIG_DIR" 2>/dev/null || true
+            sync -f "$STATE_DIR" 2>/dev/null || true
             return 1
-        }
+        fi
+        if ! atomic_write_str "${STATE_DIR}/public_ip_pool_owned" "created-by-wg-subnet"; then
+            err "无法记录公网 IP 池文件所有权；回滚本次生成的地址池"
+            rm -f -- "$PUBLIC_IP_FILE" || err "无法回滚本次生成的公网 IP 池文件"
+            if [ "$reserved_preexisting" -eq 0 ]; then
+                rm -f -- "$RESERVED_IP_FILE" || err "无法回滚本次生成的服务器保留地址"
+            fi
+            sync -f "$CONFIG_DIR" 2>/dev/null || true
+            sync -f "$STATE_DIR" 2>/dev/null || true
+            return 1
+        fi
     fi
     [ -s "$PUBLIC_IP_FILE" ] || { err "公网 IP 池为空: $PUBLIC_IP_FILE"; return 1; }
     local pool_ip
