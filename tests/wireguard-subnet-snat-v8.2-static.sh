@@ -26,7 +26,7 @@ source "$script"
     activate_persistence_service wg-subnet-test || exit 1
     expected_calls='daemon-reload start wg-subnet-test.service enable wg-subnet-test.service enable wg-subnet-test.timer restart wg-subnet-test.timer'
     [[ "${mock_calls[*]}" == "$expected_calls" ]] || {
-        printf 'unexpected systemd activation order: %s\\n' "${mock_calls[*]}" >&2
+        printf 'unexpected systemd activation order: %s\n' "${mock_calls[*]}" >&2
         exit 1
     }
 
@@ -37,7 +37,7 @@ source "$script"
         exit 1
     fi
     [[ "${mock_calls[*]}" == 'daemon-reload start wg-subnet-test.service' ]] || {
-        printf 'timer/service enabled after failed first reconcile: %s\\n' "${mock_calls[*]}" >&2
+        printf 'timer/service enabled after failed first reconcile: %s\n' "${mock_calls[*]}" >&2
         exit 1
     }
 
@@ -61,7 +61,7 @@ source "$script"
 failure_marker_dir=$(mktemp -d)
 record_reconcile_failure "$failure_marker_dir" || fail "reconcile failure marker was not created"
 grep -Fq 'reconcile command failed before a detailed failure reason was recorded' "$failure_marker_dir/reconcile_failed" || fail "generic reconcile failure marker content missing"
-printf '%s\\n' 'nftables transaction validation/application failed' > "$failure_marker_dir/reconcile_failed"
+printf '%s\n' 'nftables transaction validation/application failed' > "$failure_marker_dir/reconcile_failed"
 record_reconcile_failure "$failure_marker_dir" || fail "existing reconcile failure marker handling failed"
 grep -Fq 'nftables transaction validation/application failed' "$failure_marker_dir/reconcile_failed" || fail "detailed reconcile failure reason was overwritten"
 rm -rf "$failure_marker_dir"
@@ -682,13 +682,13 @@ grep -Fq 'systemctl is-enabled --quiet "$service_unit"' <<< "$persistence_uninst
     err() { :; }
     # A never-installed unit returns errors from stop/disable but is not active/enabled.
     if ! uninstall_persistence_service; then
-        printf 'missing-unit cleanup failed; calls: %s\\n' "${mock_calls[*]}" >&2
+        printf 'missing-unit cleanup failed; calls: %s\n' "${mock_calls[*]}" >&2
         exit 1
     fi
     mock_mode=active
     mock_rm_called=0
     if uninstall_persistence_service; then
-        printf 'active-unit cleanup unexpectedly succeeded; calls: %s\\n' "${mock_calls[*]}" >&2
+        printf 'active-unit cleanup unexpectedly succeeded; calls: %s\n' "${mock_calls[*]}" >&2
         exit 1
     fi
     [ "$mock_rm_called" -eq 0 ] || { printf 'systemd files removed while timer active\\n' >&2; exit 1; }
@@ -744,7 +744,7 @@ grep -Fq 'nft_chain_definition_valid postrouting "$postrouting_chain_dump"' <<< 
 grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
 grep -Fq '发现已移除的 DNAT 或 DNS 拦截规则' <<< "$health_body" || fail "health check does not detect forbidden DNAT or DNS interception rules"
 grep -Fq 'nft_chain_rules_match_expected "$chain" "$expected_batch"' <<< "$health_body" || fail "health check does not compare generated and kernel rule sequences"
-grep -Fq "printf '%s\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
+grep -Fq "printf '%s\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
 grep -Fq "printf '%s\n' \"nftables transaction validation/application failed\"" "$script" || fail "reconcile failure marker write missing"
 pass "nftables base-chain, stale-WAN and failure-marker health checks"
 
@@ -783,7 +783,7 @@ rollback_line=$(grep -n 'restore_nft_table_snapshot "$nft_snapshot" "$nft_table_
 snapshot_fn=$(sed -n '/^snapshot_nft_table() {/,/^}/p' "$script")
 restore_fn=$(sed -n '/^restore_nft_table_snapshot() {/,/^}/p' "$script")
 grep -Fq 'nft list table ip wg_subnet > "$snapshot"' <<< "$snapshot_fn" || fail "pre-migration nftables table snapshot missing"
-grep -Fq "printf '%s\\n' 'delete table ip wg_subnet'" <<< "$restore_fn" || fail "atomic nftables table replacement missing during rollback"
+grep -Fq "printf '%s\n' 'delete table ip wg_subnet'" <<< "$restore_fn" || fail "atomic nftables table replacement missing during rollback"
 grep -Fq 'nft -c -f "$rollback_batch"' <<< "$restore_fn" || fail "rollback batch is not validated before application"
 grep -Fq 'nft -f "$rollback_batch"' <<< "$restore_fn" || fail "rollback batch is not applied"
 grep -Fq '快照保留在 $nft_snapshot' <<< "$reconcile_body" || fail "failed rollback does not preserve and report recovery snapshot"
@@ -1156,9 +1156,9 @@ EOF
         esac
     }
     discovered=$(_public_ip_candidates) || exit 1
-    expected=$(printf '%s\\n' 1.1.1.1 8.8.8.8 9.9.9.9)
+    expected=$(printf '%s\n' 1.1.1.1 8.8.8.8 9.9.9.9)
     [[ "$discovered" == "$expected" ]] || {
-        printf 'unexpected local public-IP candidates: %s\\n' "$discovered" >&2
+        printf 'unexpected local public-IP candidates: %s\n' "$discovered" >&2
         exit 1
     }
 ) || fail "public IP discovery includes routed local addresses and filters non-public/duplicate entries"
@@ -1166,7 +1166,7 @@ EOF
 discovery_fixture=$(mktemp -d)
 discovery_pool="$discovery_fixture/public_ips.txt"
 discovery_reserved="$discovery_fixture/reserved_ip"
-printf '%s\\n' 203.0.113.77 > "$discovery_pool"
+printf '%s\n' 203.0.113.77 > "$discovery_pool"
 if detect_public_ips "$discovery_pool" "$discovery_reserved" >/dev/null 2>&1; then
     fail "public IP detection overwrote an existing operator-managed pool"
 fi
