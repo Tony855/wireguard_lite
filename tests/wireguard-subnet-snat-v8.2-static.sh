@@ -704,7 +704,9 @@ reconcile_cli_body=$(sed -n '/^reconcile_cli() {/,/^}/p' "$script")
 grep -Fq 'record_reconcile_failure "$STATE_DIR"' <<< "$reconcile_cli_body" || fail "reconcile CLI does not record preflight/lock failures"
 pass "systemd boot ordering and reconcile failure marker wiring"
 
-grep -Fq 'uninstall_persistence_service ||' <<< "$uninstall_body" || fail "full uninstall ignores systemd cleanup failure"
+grep -Fq 'systemctl is-active --quiet "$SVC_NAME.timer"' <<< "$uninstall_body" || fail "full uninstall does not stop/track the persistence timer"
+grep -Fq 'systemctl is-enabled --quiet "$SVC_NAME.service"' <<< "$uninstall_body" || fail "full uninstall does not preserve persistence service enablement state"
+grep -Fq 'restore_uninstall_services' <<< "$uninstall_body" || fail "full uninstall does not roll back persistence service state"
 legacy_cleanup_line=$(grep -n 'remove_legacy_iptables_rules' <<< "$uninstall_body" | head -n1 | cut -d: -f1)
 nft_delete_line=$(grep -n 'nft delete table ip wg_subnet' <<< "$uninstall_body" | cut -d: -f1)
 [[ -n "$legacy_cleanup_line" && -n "$nft_delete_line" ]] || fail "full uninstall cleanup order is incomplete"
@@ -713,12 +715,10 @@ pass "interface deletion ordering and scoped full uninstall"
 
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$uninstall_body" || fail "uninstall may delete a user-supplied public IP pool"
-grep -Fq '删除接口配置或映射失败，保留所有权状态以便重试' <<< "$uninstall_body" || fail "uninstall ignores interface config/mapping deletion failures"
-grep -Fq '删除接口客户端目录失败，保留所有权状态以便重试' <<< "$uninstall_body" || fail "uninstall ignores client directory deletion failures"
-grep -Fq '删除本脚本创建的公网 IP 池失败' <<< "$uninstall_body" || fail "uninstall ignores owned public IP pool deletion failures"
-grep -Fq '删除本脚本 sysctl 配置失败' <<< "$uninstall_body" || fail "uninstall ignores owned sysctl deletion failures"
-grep -Fq '删除本脚本安装文件失败' <<< "$uninstall_body" || fail "uninstall ignores installed script deletion failures"
-grep -Fq '删除本脚本状态目录失败' <<< "$uninstall_body" || fail "uninstall ignores state directory deletion failures"
+grep -Fq 'stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest"' <<< "$uninstall_body" || fail "uninstall does not stage persistent file deletions"
+grep -Fq 'restore_staged_uninstall_paths "$uninstall_manifest"' <<< "$uninstall_body" || fail "uninstall does not restore staged files on failure"
+grep -Fq 'local uninstall_manifest stage_path' <<< "$uninstall_body" || fail "uninstall transaction manifest is missing"
+grep -Fq 'Keep STATE_DIR itself' <<< "$uninstall_body" || fail "uninstall recursively removes the state directory and may remove the active lock inode"
 init_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$init_body" || fail "newly generated public IP pool ownership is not recorded"
 grep -Fq '# Managed-By: wg-subnet' "$script" || fail "new WireGuard configs lack ownership marker"
@@ -1105,3 +1105,43 @@ grep -Fq 'systemctl start "wg-quick@${iface}"' <<< "$restore_body" || fail "roll
 grep -Fq 'systemctl stop "wg-quick@${iface}"' <<< "$restore_body" || fail "rollback cannot preserve previously inactive interfaces"
 grep -Fq 'reconcile_impl 1' <<< "$restore_body" || fail "rollback does not rebuild the owned firewall table from persisted mappings"
 pass "uninstall abort restores exact per-interface active/enabled states and reconciles owned firewall rules"
+
+# Uninstall file transaction: staging uses same-filesystem rename and can restore
+# the exact original path tree when a later commit stage fails.
+transaction_root=$(mktemp -d)
+transaction_stage=$(mktemp -d "$transaction_root/stage.XXXXXX")
+transaction_file="$transaction_root/interface.conf"
+printf '%s' 'preserve-me' > "$transaction_file"
+transaction_manifest="$transaction_stage/manifest"
+: > "$transaction_manifest"
+stage_uninstall_path "$transaction_file" "$transaction_stage" 0 "$transaction_manifest" || fail "owned config staging failed"
+[[ ! -e "$transaction_file" && -f "$transaction_stage/item.0" ]] || fail "staging did not atomically move the original file"
+restore_staged_uninstall_paths "$transaction_manifest" || fail "staged config rollback failed"
+[[ -f "$transaction_file" && "$(cat "$transaction_file")" == preserve-me ]] || fail "staged config rollback did not restore exact file contents"
+rm -rf "$transaction_root"
+pass "uninstall staged-file rollback restores original path and contents"
+
+uninstall_transaction_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
+stage_helper_body=$(sed -n '/^stage_uninstall_path() {/,/^}/p' "$script")
+restore_files_body=$(sed -n '/^restore_staged_uninstall_paths() {/,/^}/p' "$script")
+restore_units_body=$(sed -n '/^restore_uninstall_services() {/,/^}/p' "$script")
+[[ -n "$uninstall_transaction_body" && -n "$stage_helper_body" && -n "$restore_files_body" && -n "$restore_units_body" ]] || fail "uninstall transaction helpers missing"
+grep -Fq 'mktemp -d "${STATE_DIR}/uninstall-transaction.XXXXXX"' <<< "$uninstall_transaction_body" || fail "uninstall transaction staging directory missing"
+grep -Fq '"${CONFIG_DIR}/${iface}.conf"' <<< "$uninstall_transaction_body" || fail "interface config is not staged"
+grep -Fq '"${CONFIG_DIR}/route_mappings_${iface}.json"' <<< "$uninstall_transaction_body" || fail "mapping JSON is not staged"
+grep -Fq '"${CLIENT_DIR}/${iface}"' <<< "$uninstall_transaction_body" || fail "client directory is not staged"
+grep -Fq '"$PUBLIC_IP_FILE"' <<< "$uninstall_transaction_body" || fail "owned public IP pool is not staged"
+grep -Fq '"$SYSCTL_FILE"' <<< "$uninstall_transaction_body" || fail "owned sysctl file is not staged"
+grep -Fq '"$SELF_INSTALL_PATH"' <<< "$uninstall_transaction_body" || fail "installed script is not staged"
+grep -Fq '"$SVC_FILE"' <<< "$uninstall_transaction_body" || fail "systemd service unit is not staged"
+grep -Fq '"$TIMER_FILE"' <<< "$uninstall_transaction_body" || fail "systemd timer unit is not staged"
+grep -Fq 'restore_staged_uninstall_paths "$uninstall_manifest"' <<< "$uninstall_transaction_body" || fail "uninstall failure paths do not restore staged files"
+grep -Fq 'systemctl daemon-reload' <<< "$uninstall_transaction_body" || fail "systemd cache is not reloaded after staging"
+grep -Fq 'restore_uninstall_services' <<< "$uninstall_transaction_body" || fail "systemd active/enabled state rollback missing"
+grep -Fq 'rm -rf "$uninstall_stage"' <<< "$uninstall_transaction_body" || fail "successful uninstall does not commit staged backup removal"
+if grep -Eq 'rm -f "${CONFIG_DIR}/${iface}\.conf"|rm -rf "${CLIENT_DIR}/${iface}"' <<< "$uninstall_transaction_body"; then
+    fail "uninstall still directly deletes per-interface files outside transaction staging"
+fi
+grep -Fq '"${STATE_DIR}/public_ip_pool_owned"' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
+grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
+pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
