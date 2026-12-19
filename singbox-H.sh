@@ -735,6 +735,7 @@ begin_transaction(){
  snapshot_managed_file "$EGRESS_SERVICE" egress-service
  snapshot_managed_file "$EGRESS_TIMER" egress-timer
  snapshot_managed_file "$SERVICE" service
+ snapshot_managed_file "$STATE_DIR/egress-owned.tsv" egress-owned
  systemctl is-active --quiet singbox-H.service && echo active >"$TRANSACTION_DIR/main.active" || :
  systemctl is-active --quiet singbox-H-egress.service && echo active >"$TRANSACTION_DIR/egress.active" || :
  systemctl is-active --quiet singbox-H-egress.timer && echo active >"$TRANSACTION_DIR/timer.active" || :
@@ -767,6 +768,9 @@ rollback_transaction(){
  set +e
  systemctl stop singbox-H-egress.timer >/dev/null 2>&1
  systemctl stop singbox-H.service >/dev/null 2>&1
+ # Remove routes created by the failed candidate before restoring prior ownership.
+ if [[ -x "$EGRESS_SCRIPT" ]]; then "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :; fi
+ restore_managed_file egress-owned "$STATE_DIR/egress-owned.tsv"
  restore_managed_file config "${CONFIG_DIR}/config.json"
  rm -f "${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
  restore_managed_file egress-script "$EGRESS_SCRIPT"
