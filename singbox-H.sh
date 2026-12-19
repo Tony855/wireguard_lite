@@ -812,9 +812,9 @@ install_service(){
 }
 diagnose_wireguard(){
  local family mark table prio gw dev addr role mark_hex
- printf '\\nWireGuard Endpoint diagnostics (not a handshake success check):\\n'
+ printf '\nWireGuard Endpoint diagnostics (not a handshake success check):\n'
  if [[ -s "$CONFIG_FILE" ]] && command -v jq >/dev/null 2>&1; then
-   jq -r '.endpoints[]? | select(.tag=="wg-endpoint") | "  Endpoint: " + .tag + "\\n  Peer: " + ((.peers[0].address // "<unset>")|tostring) + ":" + ((.peers[0].port // 0)|tostring) + "\\n  Resolver strategy: " + (.domain_resolver.strategy // "not configured")' "$CONFIG_FILE" || true
+   jq -r '.endpoints[]? | select(.tag=="wg-endpoint") | "  Endpoint: " + .tag + "\n  Peer: " + ((.peers[0].address // "<unset>")|tostring) + ":" + ((.peers[0].port // 0)|tostring) + "\n  Resolver strategy: " + (.domain_resolver.strategy // "not configured")' "$CONFIG_FILE" || true
  else
    echo "  Endpoint config unavailable."
  fi
@@ -822,7 +822,7 @@ diagnose_wireguard(){
    while IFS='|' read -r family mark table prio gw dev addr role; do
      [[ "$role" == dynamic ]] || continue
      mark_hex=$(printf '0x%x' "$mark")
-     printf '  IPv%s Endpoint policy (mark=%s table=%s priority=%s):\\n' "$family" "$mark" "$table" "$prio"
+     printf '  IPv%s Endpoint policy (mark=%s table=%s priority=%s):\n' "$family" "$mark" "$table" "$prio"
      ip -"$family" rule show | grep -E "fwmark ($mark|$mark_hex)(/|[[:space:]])" || echo "    policy rule missing"
      ip -"$family" route show table "$table" || echo "    route table unavailable"
    done <"$STATE_DIR/egress-owned.tsv"
@@ -830,7 +830,7 @@ diagnose_wireguard(){
    echo "  Dynamic Endpoint ownership state unavailable."
  fi
  if command -v journalctl >/dev/null 2>&1; then
-   printf '  Recent WireGuard/network log events (last 40 matching lines):\\n'
+   printf '  Recent WireGuard/network log events (last 40 matching lines):\n'
    journalctl -u singbox-H.service -n 200 --no-pager 2>/dev/null | grep -Ei 'wireguard|handshake|endpoint|network is unreachable|no route|failed to send|sendmsg|udp' | tail -n 40 || true
  fi
 }
