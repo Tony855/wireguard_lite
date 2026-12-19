@@ -127,8 +127,9 @@ prepare_egress(){
    [[ "$EGRESS_MODE" != ipv6 || -n "$dev6" ]] || die "IPv6 default route is unavailable."
    [[ "$EGRESS_MODE" != dual || ( -n "$dev4" && -n "$dev6" ) ]] || die "Dual-stack mode requires both default routes."
  }
- if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || die "No usable IPv4 egress addresses."; fi
- if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || die "No usable IPv6 egress addresses."; fi
+ if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || { if [[ "$EGRESS_MODE" == auto ]]; then want4=false; else die "No usable IPv4 egress addresses."; fi; }; fi
+ if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || { if [[ "$EGRESS_MODE" == auto ]]; then want6=false; else die "No usable IPv6 egress addresses."; fi; }; fi
+ [[ "$want4" == true || "$want6" == true ]] || die "Auto mode found no usable egress address."
  mkdir -p "$(dirname "$EGRESS_SCRIPT")" "$STATE_DIR"
  chmod 0755 "$(dirname "$EGRESS_SCRIPT")"
  {
@@ -151,17 +152,19 @@ prepare_egress(){
      mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
      if [[ "$want4" == true ]]; then
        addr4="${a4[$((i % ${#a4[@]}))]}"
+       printf 'ip -4 route replace blackhole default table %s 2>/dev/null || true\n' "$table"
        printf 'ip -4 route replace default %sdev %s src %s table %s\n' "${gw4:+via $gw4 }" "$dev4" "$addr4" "$table"
        printf 'ip -4 rule add priority %s fwmark %s lookup %s\n' "$prio" "$mark" "$table"
      fi
      if [[ "$want6" == true ]]; then
        addr6="${a6[$((i % ${#a6[@]}))]}"
+       printf 'ip -6 route replace blackhole default table %s 2>/dev/null || true\n' "$table"
        printf 'ip -6 route replace default %sdev %s src %s table %s\n' "${gw6:+via $gw6 }" "$dev6" "$addr6" "$table"
        printf 'ip -6 rule add priority %s fwmark %s lookup %s\n' "$prio" "$mark" "$table"
      fi
    done
    printf '}\n'
-   printf 'apply\n'
+   printf 'case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac\n'
  } >"$EGRESS_SCRIPT"
  chmod 0750 "$EGRESS_SCRIPT"
  cat >"$EGRESS_SERVICE" <<EOF
@@ -319,6 +322,9 @@ uninstall(){
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 main(){
+ case "${1:-}" in
+   --version) echo "$VERSION"; return;;
+ esac
  root
  case "${1:-}" in
    --version) echo "$VERSION"; return;;
