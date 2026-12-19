@@ -1,0 +1,39 @@
+name: singbox-H validation
+
+on:
+  pull_request:
+    paths:
+      - 'singbox-H.sh'
+      - 'tests/check-singbox-H.sh'
+      - '.github/workflows/singbox-h-ci.yml'
+  push:
+    branches:
+      - 'refactor/**'
+    paths:
+      - 'singbox-H.sh'
+      - 'tests/check-singbox-H.sh'
+      - '.github/workflows/singbox-h-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  singbox-h-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck jq
+      - name: Bash syntax
+        run: bash -n singbox-H.sh tests/check-singbox-H.sh
+      - name: ShellCheck
+        run: shellcheck --severity=error singbox-H.sh tests/check-singbox-H.sh
+      - name: Static regression checks
+        run: bash tests/check-singbox-H.sh
+      - name: Verify legacy Mihomo script is unchanged
+        run: |
+          git fetch origin main --depth=1
+          git diff --exit-code FETCH_HEAD...HEAD -- mihomoH-ipv6.sh
