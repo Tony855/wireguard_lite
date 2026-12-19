@@ -470,7 +470,7 @@ stop_managed_interface() {
 # 读取接口的 ListenPort
 iface_listen_port() {
     local root="${2:-$CONFIG_DIR}"
-    awk -F'=' '/^ListenPort/ {gsub(/ /,"",$2); print $2}' \
+            awk '/inet / { print $2 }' | cut -d/ -f1
         "${root}/$1.conf" 2>/dev/null | head -1
 }
 
