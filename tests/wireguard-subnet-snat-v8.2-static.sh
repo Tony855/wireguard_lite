@@ -1132,8 +1132,8 @@ rm -rf "$pool_consistency_root"
 rm -f "$pool_consistency_pool" "$pool_consistency_reserved"
 pass "SNAT pool edits, reserved address, duplicate mappings and mapping rollback remain consistent"
 
-// Public IP discovery includes explicit kernel-local routed /32s, but never
-// arbitrary routes, gateways, non-public ranges, or duplicate candidates.
+# Public IP discovery includes explicit kernel-local routed /32s, but never
+# arbitrary routes, gateways, non-public ranges, or duplicate candidates.
 (
     ip() {
         case "$*" in
@@ -1156,7 +1156,26 @@ EOF
         esac
     }
     discovered=$(_public_ip_candidates) || exit 1
-    [[ "$discovered" == 
+    expected=$(printf '%s\\n' 1.1.1.1 8.8.8.8 9.9.9.9)
+    [[ "$discovered" == "$expected" ]] || {
+        printf 'unexpected local public-IP candidates: %s\\n' "$discovered" >&2
+        exit 1
+    }
+) || fail "public IP discovery includes routed local addresses and filters non-public/duplicate entries"
+
+discovery_fixture=$(mktemp -d)
+discovery_pool="$discovery_fixture/public_ips.txt"
+discovery_reserved="$discovery_fixture/reserved_ip"
+PUBLIC_IP_FILE="$discovery_pool"
+RESERVED_IP_FILE="$discovery_reserved"
+printf '%s\\n' 203.0.113.77 > "$discovery_pool"
+if detect_public_ips >/dev/null 2>&1; then
+    fail "public IP detection overwrote an existing operator-managed pool"
+fi
+[[ "$(cat "$discovery_pool")" == 203.0.113.77 ]] || fail "existing public IP pool was modified by detection"
+rm -rf "$discovery_fixture"
+pass "public IP discovery preserves existing pool and reserved/mapped state"
+
 
 # An unavailable WAN must abort reconcile before even creating owned nftables chains.
 wanless_config=$CONFIG_DIR
@@ -1227,26 +1246,6 @@ fi
 grep -Fq '"${STATE_DIR}/public_ip_pool_owned"' <<< "$uninstall_transaction_body" || fail "public IP pool ownership guard missing"
 grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
 pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
-9.9.9.9\\n1.1.1.1\\n8.8.8.8' ]] || {
-        printf 'unexpected local public-IP candidates: %s\\n' "$discovered" >&2
-        exit 1
-    }
-) || fail "public IP discovery includes routed local addresses and filters non-public/duplicate entries"
-
-discovery_fixture=$(mktemp -d)
-discovery_pool="$discovery_fixture/public_ips.txt"
-discovery_reserved="$discovery_fixture/reserved_ip"
-PUBLIC_IP_FILE="$discovery_pool"
-RESERVED_IP_FILE="$discovery_reserved"
-printf '%s\\n' 203.0.113.77 > "$discovery_pool"
-if detect_public_ips >/dev/null 2>&1; then
-    fail "public IP detection overwrote an existing operator-managed pool"
-fi
-[[ "$(cat "$discovery_pool")" == 203.0.113.77 ]] || fail "existing public IP pool was modified by detection"
-rm -rf "$discovery_fixture"
-pass "public IP discovery preserves existing pool and reserved/mapped state"
-
-
 # An unavailable WAN must abort reconcile before even creating owned nftables chains.
 wanless_config=$CONFIG_DIR
 wanless_state=$STATE_DIR
