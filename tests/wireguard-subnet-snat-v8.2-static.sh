@@ -310,7 +310,7 @@ pass "atomic JSON and text writes preserve originals on rename/data-sync failure
 mapping_tx_fixture=$(mktemp -d)
 mapping_tx_file="$mapping_tx_fixture/route_mappings_wg0.json"
 mapping_tx_backup="$mapping_tx_fixture/mapping.backup"
-printf '%s\\n' '{"before":"preserved"}' > "$mapping_tx_file"
+printf '%s\n' '{"before":"preserved"}' > "$mapping_tx_file"
 cp -p "$mapping_tx_file" "$mapping_tx_backup"
 mapping_sync_fail_once=1
 sync() {
