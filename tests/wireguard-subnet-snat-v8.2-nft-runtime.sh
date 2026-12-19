@@ -67,3 +67,32 @@ for chain in input forward postrouting; do
     nft_chain_rules_match_expected "$chain" "$batch" || fail "kernel read-back differs from generated $chain rule sequence"
 done
 pass "generated nftables batch parses, loads into kernel, and exactly matches ordered read-back rules"
+
+# Exercise the exact rollback helper with a real kernel nftables table. A
+# failed legacy cleanup must restore the pre-migration table, not leave the
+# newly applied rules active alongside the legacy backend.
+snapshot=$(mktemp)
+existed=$(snapshot_nft_table "$snapshot") || fail "pre-migration table snapshot failed"
+[[ "$existed" == present && -s "$snapshot" ]] || fail "existing nftables table was not snapshotted"
+nft flush chain ip wg_subnet forward || fail "unable to stage changed ruleset for rollback test"
+nft add rule ip wg_subnet forward ip saddr 203.0.113.77 drop || fail "unable to add rollback sentinel rule"
+restore_nft_table_snapshot "$snapshot" "$existed" || fail "nftables snapshot restore failed"
+restored=$(nft list table ip wg_subnet) || fail "restored nftables table cannot be read"
+grep -Fq 'ip saddr 192.168.88.2' <<< "$restored" || fail "pre-migration mapped forwarding rule was not restored"
+if grep -Fq '203.0.113.77' <<< "$restored"; then
+    fail "temporary post-migration sentinel survived rollback"
+fi
+rm -f "$snapshot"
+pass "nftables rollback restores the exact pre-migration rules and removes staged changes"
+
+# If no owned table existed before migration, rollback removes the table
+# created by ensure_nftables rather than leaving an empty/new ruleset behind.
+nft delete table ip wg_subnet || fail "unable to prepare absent-table rollback test"
+ensure_nftables || fail "unable to create temporary owned nftables table"
+empty_snapshot=$(mktemp)
+restore_nft_table_snapshot "$empty_snapshot" absent || fail "rollback did not remove newly created nftables table"
+rm -f "$empty_snapshot"
+if nft list table ip wg_subnet >/dev/null 2>&1; then
+    fail "newly created nftables table survived absent-state rollback"
+fi
+pass "nftables rollback removes a table that did not exist before migration"

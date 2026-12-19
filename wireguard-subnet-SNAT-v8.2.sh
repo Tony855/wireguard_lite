@@ -789,6 +789,51 @@ apply_nft_batch() {
     nft -f "$batch" || return 1
 }
 
+# Snapshot the owned nftables table before migration. If legacy iptables
+# cleanup fails after the nft transaction commits, restore this exact state.
+snapshot_nft_table() {
+    local snapshot="$1"
+    if nft list table ip wg_subnet >/dev/null 2>&1; then
+        nft_table_ownership_valid || {
+            err "nftables 表所有权预检失败，拒绝创建迁移快照"
+            return 1
+        }
+        nft list table ip wg_subnet > "$snapshot" || {
+            err "无法保存 nftables 迁移前快照"
+            return 1
+        }
+        printf '%s' present
+    else
+        : > "$snapshot" || return 1
+        printf '%s' absent
+    fi
+}
+
+restore_nft_table_snapshot() {
+    local snapshot="$1" existed="$2" rollback_batch
+    if [ "$existed" = absent ]; then
+        nft delete table ip wg_subnet
+        return $?
+    fi
+    [ -s "$snapshot" ] || {
+        err "nftables 回滚快照为空，拒绝执行恢复"
+        return 1
+    }
+    rollback_batch=$(mktemp "${snapshot}.rollback.XXXXXX") || return 1
+    {
+        printf '%s\n' 'delete table ip wg_subnet'
+        cat "$snapshot"
+    } > "$rollback_batch" || {
+        rm -f "$rollback_batch"
+        return 1
+    }
+    if ! nft -c -f "$rollback_batch" || ! nft -f "$rollback_batch"; then
+        rm -f "$rollback_batch"
+        return 1
+    fi
+    rm -f "$rollback_batch"
+}
+
 reconcile_impl() {
     local quiet="${1:-0}"
     command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
@@ -825,28 +870,48 @@ reconcile_impl() {
         return 1
     }
 
-    ensure_nftables || { err "初始化 nftables 专属表/链失败"; return 1; }
     mkdir -p "$STATE_DIR" || return 1
+    local nft_snapshot nft_table_existed
+    nft_snapshot=$(mktemp "${STATE_DIR}/nft-before-migration.XXXXXX") || return 1
+    nft_table_existed=$(snapshot_nft_table "$nft_snapshot") || {
+        rm -f "$nft_snapshot"
+        return 1
+    }
+
+    ensure_nftables || {
+        rm -f "$nft_snapshot"
+        err "初始化 nftables 专属表/链失败"
+        return 1
+    }
     local batch
-    batch=$(mktemp "${STATE_DIR}/nft-reconcile.XXXXXX") || return 1
+    batch=$(mktemp "${STATE_DIR}/nft-reconcile.XXXXXX") || {
+        rm -f "$nft_snapshot"
+        return 1
+    }
     if ! build_nft_batch "$batch" "$wan"; then
-        rm -f "$batch"
+        rm -f "$batch" "$nft_snapshot"
         err "生成 nftables 规则事务失败，保留当前活动规则"
         return 1
     fi
     if ! apply_nft_batch "$batch"; then
-        rm -f "$batch"
+        rm -f "$batch" "$nft_snapshot"
         printf '%s\n' "nftables transaction validation/application failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
         err "nftables 事务验证或应用失败；内核事务失败时保留事务前规则，请检查 nftables 错误"
         return 1
     fi
     rm -f "$batch"
 
-    remove_legacy_iptables_rules || {
+    if ! remove_legacy_iptables_rules; then
         printf '%s\n' "legacy iptables runtime cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
-        err "nftables 已应用，但旧版专属 iptables 链清理失败"
+        if restore_nft_table_snapshot "$nft_snapshot" "$nft_table_existed"; then
+            rm -f "$nft_snapshot"
+            err "旧版 iptables 清理失败；已回滚本次 nftables 变更，旧防火墙状态已保留"
+        else
+            err "严重：旧版 iptables 清理失败且 nftables 回滚失败；快照保留在 $nft_snapshot，请立即检查并恢复防火墙"
+        fi
         return 1
-    }
+    fi
+    rm -f "$nft_snapshot"
     cleanup_legacy_iptables_persistence || {
         printf '%s\n' "legacy iptables persistence cleanup failed" > "${STATE_DIR}/reconcile_failed" 2>/dev/null || true
         err "旧版 rules.v4 中的专属链清理失败，保留原文件并报告错误"
@@ -864,7 +929,7 @@ record_reconcile_failure() {
     marker="${state_dir}/reconcile_failed"
     # Preserve the detailed failure reason written by reconcile_impl.
     [ -f "$marker" ] && return 0
-    printf '%s\\n' "reconcile command failed before a detailed failure reason was recorded; inspect wg-subnet-reconcile.service journal" > "$marker"
+    printf '%s\n' "reconcile command failed before a detailed failure reason was recorded; inspect wg-subnet-reconcile.service journal" > "$marker"
 }
 
 reconcile_cli() {
