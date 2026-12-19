@@ -879,6 +879,15 @@ grep -Fq 'nft -f "$rollback_batch"' <<< "$restore_fn" || fail "rollback batch is
 grep -Fq '快照保留在 $nft_snapshot' <<< "$reconcile_body" || fail "failed rollback does not preserve and report recovery snapshot"
 pass "legacy iptables cleanup failure rolls nftables back to the pre-migration snapshot"
 
+# Setup, render and apply failures must all restore the exact pre-reconcile snapshot.
+rollback_helper=$(sed -n '/^rollback_reconcile_nft_state() {/,/^}/p' "$script")
+grep -Fq 'restore_nft_table_snapshot "$snapshot" "$existed"' <<< "$rollback_helper" || fail "reconcile setup rollback helper missing snapshot restore"
+grep -Fq 'rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "初始化 nftables 专属表/链失败"' <<< "$reconcile_body" || fail "ensure_nftables failure does not restore pre-state"
+grep -Fq 'rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "生成 nftables 规则事务失败"' <<< "$reconcile_body" || fail "batch generation failure does not restore pre-state"
+grep -Fq 'rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "nftables 事务验证或应用失败"' <<< "$reconcile_body" || fail "nft transaction failure does not restore pre-state"
+grep -Fq 'if nft list table ip wg_subnet >/dev/null 2>&1; then' <<< "$restore_fn" || fail "absent-table rollback is not idempotent"
+pass "all reconcile setup/render/apply failures restore pre-state and preserve failed-recovery snapshots"
+
 # Ambiguous same-name chains are not proof of ownership: leave the
 # persisted firewall file byte-for-byte intact and fail closed.
 ambiguous_rules_file=$(mktemp)
