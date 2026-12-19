@@ -156,19 +156,59 @@ prepare_egress(){
      # Keep WireGuard peer UDP sockets outside the tunnel and separate from client marks.
      mark=$((MARK_BASE+PORT_COUNT)); table=$((TABLE_BASE+PORT_COUNT)); prio=$((PRIORITY_BASE+PORT_COUNT))
      if [[ "$want4" == true ]]; then
-       printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|$gw4|$dev4|${a4[0]}"
+       printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|$gw4|$dev4|${a4[0]}|dynamic"
      else
        # Keep the endpoint mark fail-closed for IPv4 even when no IPv4 source exists.
-       printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|||"
+       printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio||||dynamic"
      fi
      if [[ "$want6" == true ]]; then
-       printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|$gw6|$dev6|${a6[0]}"
+       printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|$gw6|$dev6|${a6[0]}|dynamic"
      else
        # Keep the endpoint mark fail-closed for IPv6 even when no IPv6 source exists.
-       printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|||"
+       printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio||||dynamic"
      fi
    fi
+   printf 'CONFIG_FILE=%q\n' "$CONFIG_FILE"
+   printf 'SINGBOX_BIN=%q\n' "$BIN"
    cat <<'EGRESS_RUNTIME'
+discover_default(){
+ local family="$1" line dev gw addr
+ CURRENT_GW="" CURRENT_DEV="" CURRENT_ADDR=""
+ case "$family" in 4) line=$(ip -4 route show default | head -n1);; 6) line=$(ip -6 route show default | head -n1);; *) return 2;; esac
+ [[ -n "$line" ]] || return 1
+ dev=$(awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}' <<<"$line")
+ gw=$(awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1);exit}}' <<<"$line")
+ [[ "$dev" =~ ^[a-zA-Z0-9_.:-]+$ ]] || return 1
+ if [[ "$family" == 4 ]]; then addr=$(ip -o -4 addr show dev "$dev" scope global | awk '{print $4}' | cut -d/ -f1 | head -n1)
+ else addr=$(ip -o -6 addr show dev "$dev" scope global | awk '!/temporary|deprecated|tentative/{print $4}' | cut -d/ -f1 | head -n1); fi
+ [[ -n "$addr" ]] || return 1
+ CURRENT_GW="$gw" CURRENT_DEV="$dev" CURRENT_ADDR="$addr"
+}
+sync_wireguard_config(){
+ local family4=false family6=false strategy tmp backup
+ [[ -s "$CONFIG_FILE" && -x "$SINGBOX_BIN" ]] || return 0
+ while IFS='|' read -r family mark table prio gw dev addr role; do
+   [[ "$role" == dynamic && -n "$dev" && -n "$addr" ]] || continue
+   [[ "$family" == 4 ]] && family4=true
+   [[ "$family" == 6 ]] && family6=true
+ done <"$OWNED_FILE"
+ if [[ "$family4" == true && "$family6" == true ]]; then strategy=prefer_ipv4
+ elif [[ "$family4" == true ]]; then strategy=ipv4_only
+ elif [[ "$family6" == true ]]; then strategy=ipv6_only
+ else return 0; fi
+ tmp=$(mktemp "${CONFIG_FILE}.runtime.XXXXXX")
+ backup="${CONFIG_FILE}.runtime.rollback"
+ if ! jq --arg strategy "$strategy" 'if any(.endpoints[]?; .tag=="wg-endpoint" and (.domain_resolver? != null)) then (.endpoints[] | select(.tag=="wg-endpoint" and (.domain_resolver? != null)) | .domain_resolver.strategy) = $strategy else . end' "$CONFIG_FILE" >"$tmp"; then rm -f "$tmp"; return 1; fi
+ if cmp -s "$CONFIG_FILE" "$tmp"; then rm -f "$tmp"; return 0; fi
+ if ! "$SINGBOX_BIN" check -c "$tmp"; then echo "WireGuard runtime config validation failed; keeping previous config." >&2; rm -f "$tmp"; return 1; fi
+ cp -a "$CONFIG_FILE" "$backup"
+ chmod --reference="$CONFIG_FILE" "$tmp" 2>/dev/null || chmod 0600 "$tmp"
+ mv -f "$tmp" "$CONFIG_FILE"
+ if systemctl is-active --quiet singbox-H.service; then
+   if ! systemctl restart singbox-H.service; then mv -f "$backup" "$CONFIG_FILE"; systemctl restart singbox-H.service || :; rm -f "$backup"; echo "WireGuard runtime restart failed; restored previous config." >&2; return 1; fi
+ fi
+ rm -f "$backup"
+}
 cleanup_file(){
  local file="$1" family mark table prio gw dev addr
  [[ -f "$file" ]] || return 0
@@ -230,7 +270,7 @@ restore_file(){
  done <"$file"
 }
 apply(){
- local entry family mark table prio gw dev addr tmp old_file obsolete route_line
+ local entry family mark table prio gw dev addr role tmp old_file obsolete route_line resolved
  tmp="${OWNED_FILE}.new"
  old_file="${OWNED_FILE}.rollback"
  obsolete="${OWNED_FILE}.obsolete"
@@ -250,11 +290,17 @@ apply(){
    cleanup_file "$tmp"
    restore_file "$old_file"
    if [[ -f "$old_file" ]]; then mv -f "$old_file" "$OWNED_FILE"; else rm -f "$OWNED_FILE"; fi
-   rm -f "$tmp" "$obsolete"
+   rm -f "$tmp" "$tmp.resolved" "$obsolete"
    exit "$rc"
  }
  trap on_error ERR
- while IFS='|' read -r family mark table prio gw dev addr; do
+ resolved="${tmp}.resolved"
+ : >"$resolved"
+ while IFS='|' read -r family mark table prio gw dev addr role; do
+   if [[ "$role" == dynamic ]]; then
+     if discover_default "$family"; then gw="$CURRENT_GW" dev="$CURRENT_DEV" addr="$CURRENT_ADDR"; else gw="" dev="" addr=""; fi
+   fi
+   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
    # Install the fail-closed route and policy rule before attempting the live path.
    # A failed IPv4 route must not roll back a healthy IPv6 path (or vice versa).
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
@@ -283,6 +329,7 @@ apply(){
      fi
    fi
  done <"$tmp"
+ mv -f "$resolved" "$tmp"
  : >"$obsolete"
  if [[ -f "$old_file" ]]; then
    while IFS='|' read -r family mark table prio gw dev addr; do
@@ -292,9 +339,12 @@ apply(){
  cleanup_file "$obsolete"
  mv -f "$tmp" "$OWNED_FILE"
  rm -f "$old_file" "$obsolete"
+ sync_wireguard_config || echo "WireGuard endpoint configuration will be retried on the next egress timer run." >&2
  trap - ERR
 }
-case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac
+if [[ "${SINGBOX_EGRESS_LIBRARY_ONLY:-0}" != 1 ]]; then
+ case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac
+fi
 EGRESS_RUNTIME
  } >"$EGRESS_SCRIPT.new"
  chmod 0750 "$EGRESS_SCRIPT.new"
