@@ -744,7 +744,7 @@ grep -Fq 'nft_chain_definition_valid postrouting "$postrouting_chain_dump"' <<< 
 grep -Fq '发现旧 WAN 或非当前 WAN 的脚本托管规则' <<< "$health_body" || fail "health check does not detect stale WAN rules"
 grep -Fq '发现已移除的 DNAT 或 DNS 拦截规则' <<< "$health_body" || fail "health check does not detect forbidden DNAT or DNS interception rules"
 grep -Fq 'nft_chain_rules_match_expected "$chain" "$expected_batch"' <<< "$health_body" || fail "health check does not compare generated and kernel rule sequences"
-grep -Fq "printf '%s\\\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
+grep -Fq "printf '%s\\n' \"nftables transaction validation/application failed\"" "$script" && fail "reconcile failure marker contains a literal escaped newline"
 grep -Fq "printf '%s\n' \"nftables transaction validation/application failed\"" "$script" || fail "reconcile failure marker write missing"
 pass "nftables base-chain, stale-WAN and failure-marker health checks"
 
@@ -1166,10 +1166,8 @@ EOF
 discovery_fixture=$(mktemp -d)
 discovery_pool="$discovery_fixture/public_ips.txt"
 discovery_reserved="$discovery_fixture/reserved_ip"
-PUBLIC_IP_FILE="$discovery_pool"
-RESERVED_IP_FILE="$discovery_reserved"
 printf '%s\\n' 203.0.113.77 > "$discovery_pool"
-if detect_public_ips >/dev/null 2>&1; then
+if detect_public_ips "$discovery_pool" "$discovery_reserved" >/dev/null 2>&1; then
     fail "public IP detection overwrote an existing operator-managed pool"
 fi
 [[ "$(cat "$discovery_pool")" == 203.0.113.77 ]] || fail "existing public IP pool was modified by detection"
