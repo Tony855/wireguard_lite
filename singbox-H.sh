@@ -157,9 +157,15 @@ prepare_egress(){
      mark=$((MARK_BASE+PORT_COUNT)); table=$((TABLE_BASE+PORT_COUNT)); prio=$((PRIORITY_BASE+PORT_COUNT))
      if [[ "$want4" == true ]]; then
        printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|$gw4|$dev4|${a4[0]}"
+     else
+       # Keep the endpoint mark fail-closed for IPv4 even when no IPv4 source exists.
+       printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|||"
      fi
      if [[ "$want6" == true ]]; then
        printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|$gw6|$dev6|${a6[0]}"
+     else
+       # Keep the endpoint mark fail-closed for IPv6 even when no IPv6 source exists.
+       printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|||"
      fi
    fi
    cat <<'EGRESS_RUNTIME'
@@ -211,7 +217,9 @@ restore_file(){
    [[ "$family" == 4 || "$family" == 6 ]] || continue
    mark_hex=$(printf '0x%x' "$mark")
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
-   if [[ -n "$gw" ]]; then
+   if [[ -z "$dev" || -z "$addr" ]]; then
+     ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+   elif [[ -n "$gw" ]]; then
      ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"
    else
      ip -"$family" route replace default dev "$dev" src "$addr" metric 100 proto 99 table "$table"
@@ -252,6 +260,12 @@ apply(){
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
    if ! is_owned_resource "$old_file" "$family" "$mark" "$table" "$prio"; then
      ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
+   fi
+   # An unavailable family must retain only the blackhole route; never fall through to main.
+   if [[ -z "$dev" || -z "$addr" ]]; then
+     ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+     echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
+     continue
    fi
    # Avoid periodic route churn: refresh only when the managed working path differs.
    route_line=$(ip -"$family" route show table "$table" | grep -E '^default ' | grep -v '^default blackhole ' | head -n1 || :)
