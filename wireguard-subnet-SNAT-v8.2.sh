@@ -602,40 +602,47 @@ ensure_nftables() {
 # Render the complete owned ruleset. nft -f applies this file as one kernel
 # transaction: a failed flush/add batch leaves the previous active rules intact.
 build_nft_batch() {
-    local output="$1" wan="$2" config_root="${3:-$CONFIG_DIR}"
+    local output="$1" wan="$2" config_root="${3:-$CONFIG_DIR}" state_root="${4:-$STATE_DIR}"
     local mf iface port dip pub
+    local -a managed_ifaces=()
     validate_nft_ifname "$wan" || return 1
+    mapfile -t managed_ifaces < <(list_managed_interfaces "$config_root" "$state_root")
     {
         printf '%s\n' \
             'flush chain ip wg_subnet forward' \
             'flush chain ip wg_subnet input' \
             'flush chain ip wg_subnet postrouting'
-        for mf in "$config_root"/route_mappings_*.json; do
-            [ -f "$mf" ] || continue
-            iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
+        for iface in "${managed_ifaces[@]}"; do
+            [ -n "$iface" ] || continue
             validate_iface "$iface" || return 1
             validate_nft_ifname "$iface" || return 1
+            mf=$(mapping_file "$iface")
             port=$(iface_listen_port "$iface" "$config_root")
             if [ -n "$port" ]; then
                 validate_port "$port" || return 1
                 printf 'add rule ip wg_subnet input iifname "%s" udp dport %s accept comment "wg-subnet-managed"\n' "$wan" "$port"
             fi
-            while IFS=$'\t' read -r dip pub; do
-                [ -n "$dip" ] && [ -n "$pub" ] || continue
-                validate_ip "$dip" || return 1
-                validate_ip "$pub" || return 1
-                # Only mapped downstream sources may be forwarded from WG;
-                # conntrack return traffic is scoped to that same mapped host.
-                printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip saddr %s accept comment "wg-subnet-managed"\n' "$iface" "$wan" "$dip"
-                printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip daddr %s ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface" "$dip"
-                printf 'add rule ip wg_subnet postrouting iifname "%s" ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$iface" "$dip" "$wan" "$pub"
-            done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf" 2>/dev/null)
+            # Missing mapping JSON is a zero-mapping interface, not permission
+            # to forward arbitrary client traffic without per-client SNAT.
+            if [ -f "$mf" ]; then
+                jq -e 'type == "object"' "$mf" >/dev/null 2>&1 || {
+                    err "映射文件格式无效，拒绝生成宽松转发规则: $mf"
+                    return 1
+                }
+                while IFS=$'\t' read -r dip pub; do
+                    [ -n "$dip" ] && [ -n "$pub" ] || continue
+                    validate_ip "$dip" || return 1
+                    validate_ip "$pub" || return 1
+                    printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip saddr %s accept comment "wg-subnet-managed"\n' "$iface" "$wan" "$dip"
+                    printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" ip daddr %s ct state established,related accept comment "wg-subnet-managed"\n' "$wan" "$iface" "$dip"
+                    printf 'add rule ip wg_subnet postrouting iifname "%s" ip saddr %s oifname "%s" snat to %s comment "wg-subnet-managed"\n' "$iface" "$dip" "$wan" "$pub"
+                done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$mf")
+            fi
             printf 'add rule ip wg_subnet forward iifname "%s" drop comment "wg-subnet-managed"\n' "$iface"
             printf 'add rule ip wg_subnet forward iifname "%s" oifname "%s" drop comment "wg-subnet-managed"\n' "$wan" "$iface"
         done
     } > "$output"
 }
-
 # One-time migration cleanup: remove only the old, script-owned iptables
 # chains and their exact jump hooks. Never flush a built-in chain or ruleset.
 cleanup_legacy_iptables_persistence() {
@@ -871,6 +878,27 @@ rollback_reconcile_nft_state() {
     return 1
 }
 
+reconcile_managed_interfaces_preflight() {
+    local iface preflight_port mf
+    while IFS= read -r iface; do
+        [ -n "$iface" ] || continue
+        validate_iface "$iface" || { err "受管接口名无效: $iface"; return 1; }
+        conf_exists "$iface" || { err "受管接口配置缺失，拒绝放宽转发策略: $iface"; return 1; }
+        validate_nft_ifname "$iface" || return 1
+        preflight_port=$(iface_listen_port "$iface")
+        if [ -n "$preflight_port" ]; then
+            validate_port "$preflight_port" || return 1
+        fi
+        mf=$(mapping_file "$iface")
+        if [ -e "$mf" ]; then
+            jq -e 'type == "object"' "$mf" >/dev/null 2>&1 || {
+                err "映射文件格式无效: $mf"
+                return 1
+            }
+        fi
+    done < <(list_managed_interfaces "$CONFIG_DIR" "$STATE_DIR")
+}
+
 reconcile_impl() {
     local quiet="${1:-0}"
     command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
@@ -885,18 +913,7 @@ reconcile_impl() {
     fi
     validate_nft_ifname "$wan" || return 1
 
-    local mf iface preflight_port
-    for mf in "$CONFIG_DIR"/route_mappings_*.json; do
-        [ -f "$mf" ] || continue
-        iface=$(basename "$mf" | sed 's/^route_mappings_//; s/\.json$//')
-        validate_iface "$iface" || { err "映射文件接口名无效: $mf"; return 1; }
-        conf_exists "$iface" || { err "映射文件对应接口配置缺失: $iface"; return 1; }
-        validate_nft_ifname "$iface" || return 1
-        preflight_port=$(iface_listen_port "$iface")
-        if [ -n "$preflight_port" ]; then
-            validate_port "$preflight_port" || return 1
-        fi
-    done
+    reconcile_managed_interfaces_preflight || return 1
 
     legacy_iptables_cleanup_preflight || {
         err "旧版运行态 iptables 规则所有权预检失败，保留现有防火墙"
