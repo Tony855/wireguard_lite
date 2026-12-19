@@ -227,6 +227,7 @@ apply(){
  on_error(){
    local rc=$?
    trap - ERR
+   set +e
    cleanup_file "$tmp"
    restore_file "$old_file"
    if [[ -f "$old_file" ]]; then mv -f "$old_file" "$OWNED_FILE"; else rm -f "$OWNED_FILE"; fi
