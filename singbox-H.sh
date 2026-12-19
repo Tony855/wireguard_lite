@@ -609,19 +609,13 @@ PY
  read -r -p "Persistent keepalive seconds [25]: " keepalive; keepalive="${keepalive:-25}"
  [[ "$keepalive" =~ ^[0-9]+$ ]] && ((10#$keepalive<=65535)) || die "Invalid WireGuard keepalive interval."
  keepalive=$((10#$keepalive))
- local mark=$((MARK_BASE + PORT_COUNT)) addr4="" addr6=""
- if [[ "${EGRESS_WANT4:-false}" == true ]]; then
-   local -a a4=(); collect_addresses 4 "$EGRESS_IPV4" "$DEV4" a4; addr4="${a4[0]}"
- fi
- if [[ "${EGRESS_WANT6:-false}" == true ]]; then
-   local -a a6=(); collect_addresses 6 "$EGRESS_IPV6" "$DEV6" a6; addr6="${a6[0]}"
- fi
+ local mark=$((MARK_BASE + PORT_COUNT))
  jq -n --arg tag "$tag" --arg server "$server" --arg port "$port" \
    --arg private "$private_key" --arg public "$public_key" --arg psk "$psk" \
    --argjson addresses "$(printf '%s\n' "${addresses[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
    --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
    --argjson mtu "$mtu" --argjson keepalive "$keepalive" --argjson mark "$mark" \
-   --arg addr4 "$addr4" --arg addr6 "$addr6" --arg listen "$listen_port" \
+   --arg listen "$listen_port" \
    --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" --arg resolverStrategy "$resolver_strategy" \
    '{
       type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,
@@ -630,9 +624,7 @@ PY
     (if $psk=="" then {} else .peers[0].pre_shared_key=$psk end) +
     (if $listen=="" then {} else . + {listen_port:($listen|tonumber)} end) +
     {routing_mark:$mark} +
-   (if $needsBootstrap then {domain_resolver:{server:"wg-bootstrap",strategy:$resolverStrategy}} else {} end) +
-    (if $addr4=="" then {} else {inet4_bind_address:$addr4} end) +
-    (if $addr6=="" then {} else {inet6_bind_address:$addr6} end)'
+   (if $needsBootstrap then {domain_resolver:{server:"wg-bootstrap",strategy:$resolverStrategy}} else {} end)'
 }
 
 create_config(){
