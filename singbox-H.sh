@@ -431,7 +431,7 @@ build_outbound_template(){
 }
 
 build_wireguard_endpoint(){
- local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port
+ local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port address
  local -a addresses=() allowed=()
  read -r -p "WireGuard peer endpoint (blank for server-only peer): " server
  read -r -p "WireGuard peer UDP port (blank for server-only peer): " port
@@ -468,6 +468,7 @@ PY
  (("${#addresses[@]}" > 0)) || die "At least one WireGuard interface address is required."
  local has4=false has6=false
  for address in "${addresses[@]}"; do
+   address="${address//[[:space:]]/}"
    case "${address%%/*}" in
      *:*) has6=true ;;
      *) has4=true ;;
