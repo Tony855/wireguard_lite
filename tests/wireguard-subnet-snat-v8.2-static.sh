@@ -456,7 +456,7 @@ cp "$tmp_config/route_mappings_wg0.json" "$tmp_config/route_mappings_wg1.json" "
 rm -f "$delete_fixture/route_mappings_wg1.json"
 delete_batch=$(mktemp)
 build_nft_batch "$delete_batch" eth0 "$delete_fixture" || fail "remaining-interface batch failed after mapping removal"
-grep -Fq 'iifname "wg0" oifname "eth0" accept' "$delete_batch" || fail "removing wg1 also removed wg0 forwarding"
+grep -Fq 'iifname "wg0" oifname "eth0" ip saddr 192.168.88.2 accept' "$delete_batch" || fail "removing wg1 also removed wg0 mapped forwarding"
 grep -Fq 'ip saddr 192.168.88.2 oifname "eth0" snat to 8.8.8.8' "$delete_batch" || fail "removing wg1 also removed wg0 SNAT"
 if grep -Fq 'wg1' "$delete_batch" || grep -Fq '192.168.99.2' "$delete_batch"; then
     fail "deleted wg1 mapping remains in the replacement batch"
