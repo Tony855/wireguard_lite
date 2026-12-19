@@ -1,0 +1,35 @@
+{
+  "log": {"level": "info"},
+  "inbounds": [
+    {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 21080},
+    {"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": 21081, "users": [{"username": "user", "password": "pass"}]},
+    {"type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": 21082, "users": [{"username": "user", "password": "pass"}]},
+    {"type": "vmess", "tag": "vmess-in", "listen": "127.0.0.1", "listen_port": 21083, "users": [{"name": "user", "uuid": "bf000d23-0752-40b4-affe-68f7707a9661", "alterId": 0}]},
+    {"type": "vless", "tag": "vless-in", "listen": "127.0.0.1", "listen_port": 21084, "users": [{"name": "user", "uuid": "bf000d23-0752-40b4-affe-68f7707a9661"}], "tls": {"enabled": true, "certificate_path": "/tmp/singbox-H-cert.pem", "key_path": "/tmp/singbox-H-key.pem"}},
+    {"type": "shadowsocks", "tag": "ss-in", "listen": "127.0.0.1", "listen_port": 21085, "method": "aes-128-gcm", "password": "test-password"},
+    {"type": "trojan", "tag": "trojan-in", "listen": "127.0.0.1", "listen_port": 21086, "users": [{"name": "user", "password": "test-password"}], "tls": {"enabled": true, "certificate_path": "/tmp/singbox-H-cert.pem", "key_path": "/tmp/singbox-H-key.pem"}},
+    {"type": "hysteria2", "tag": "hysteria2-in", "listen": "127.0.0.1", "listen_port": 21087, "users": [{"name": "user", "password": "test-password"}], "tls": {"enabled": true, "certificate_path": "/tmp/singbox-H-cert.pem", "key_path": "/tmp/singbox-H-key.pem"}},
+    {"type": "tuic", "tag": "tuic-in", "listen": "127.0.0.1", "listen_port": 21088, "users": [{"name": "user", "uuid": "bf000d23-0752-40b4-affe-68f7707a9661", "password": "test-password"}], "congestion_control": "bbr", "zero_rtt_handshake": false, "tls": {"enabled": true, "certificate_path": "/tmp/singbox-H-cert.pem", "key_path": "/tmp/singbox-H-key.pem"}},
+    {"type": "anytls", "tag": "anytls-in", "listen": "127.0.0.1", "listen_port": 21089, "users": [{"name": "user", "password": "test-password"}], "tls": {"enabled": true, "certificate_path": "/tmp/singbox-H-cert.pem", "key_path": "/tmp/singbox-H-key.pem"}}
+  ],
+  "outbounds": [
+    {"type": "direct", "tag": "direct", "routing_mark": 5898240},
+    {"type": "socks", "tag": "socks-out", "server": "127.0.0.1", "server_port": 1080, "username": "user", "password": "pass"},
+    {"type": "http", "tag": "http-out", "server": "127.0.0.1", "server_port": 8080},
+    {"type": "shadowsocks", "tag": "ss-out", "server": "127.0.0.1", "server_port": 8388, "method": "aes-128-gcm", "password": "test-password"},
+    {"type": "vmess", "tag": "vmess-out", "server": "127.0.0.1", "server_port": 10001, "uuid": "bf000d23-0752-40b4-affe-68f7707a9661", "security": "auto", "alter_id": 0},
+    {"type": "vless", "tag": "vless-out", "server": "127.0.0.1", "server_port": 10002, "uuid": "bf000d23-0752-40b4-affe-68f7707a9661", "tls": {"enabled": true, "server_name": "example.com"}},
+    {"type": "trojan", "tag": "trojan-out", "server": "127.0.0.1", "server_port": 10003, "password": "test-password", "tls": {"enabled": true, "server_name": "example.com"}},
+    {"type": "hysteria2", "tag": "hysteria2-out", "server": "127.0.0.1", "server_port": 10004, "password": "test-password", "tls": {"enabled": true, "server_name": "example.com"}},
+    {"type": "tuic", "tag": "tuic-out", "server": "127.0.0.1", "server_port": 10005, "uuid": "bf000d23-0752-40b4-affe-68f7707a9661", "password": "test-password", "tls": {"enabled": true, "server_name": "example.com"}},
+    {"type": "anytls", "tag": "anytls-out", "server": "127.0.0.1", "server_port": 10006, "password": "test-password", "tls": {"enabled": true, "server_name": "example.com"}},
+    {"type": "block", "tag": "block"}
+  ],
+  "route": {
+    "rules": [
+      {"inbound": ["mixed-in"], "ip_version": 6, "action": "reject"},
+      {"inbound": ["mixed-in"], "action": "route", "outbound": "direct"}
+    ],
+    "final": "block"
+  }
+}
