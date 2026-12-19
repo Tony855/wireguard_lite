@@ -1090,3 +1090,18 @@ if reconcile_impl 1; then fail "reconcile succeeded without a WAN interface"; fi
 [[ "$mock_nft_invocations" -eq 0 ]] || fail "WAN-less reconcile invoked nft"
 unset -f validate_public_ip_state get_wan_iface ensure_nftables nft
 pass "WAN-unavailable reconcile exits before nftables mutation"
+
+# Full uninstall must snapshot each managed interface's exact service state
+# and restore it on every abort path before configuration files are removed.
+uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
+restore_body=$(sed -n '/^restore_uninstall_interfaces() {/,/^}/p' "$script")
+[[ -n "$uninstall_body" && -n "$restore_body" ]] || fail "transactional uninstall state recovery helpers missing"
+grep -Fq 'systemctl is-active --quiet "wg-quick@${iface}"' <<< "$uninstall_body" || fail "uninstall does not snapshot active state"
+grep -Fq 'systemctl is-enabled --quiet "wg-quick@${iface}"' <<< "$uninstall_body" || fail "uninstall does not snapshot enabled state"
+grep -Fq 'restore_uninstall_interfaces interfaces interface_active interface_enabled' <<< "$uninstall_body" || fail "uninstall abort paths do not restore interface states"
+grep -Fq 'systemctl enable "wg-quick@${iface}"' <<< "$restore_body" || fail "rollback cannot restore enabled interfaces"
+grep -Fq 'systemctl disable "wg-quick@${iface}"' <<< "$restore_body" || fail "rollback cannot preserve disabled interfaces"
+grep -Fq 'systemctl start "wg-quick@${iface}"' <<< "$restore_body" || fail "rollback cannot restore previously active interfaces"
+grep -Fq 'systemctl stop "wg-quick@${iface}"' <<< "$restore_body" || fail "rollback cannot preserve previously inactive interfaces"
+grep -Fq 'reconcile_impl 1' <<< "$restore_body" || fail "rollback does not rebuild the owned firewall table from persisted mappings"
+pass "uninstall abort restores exact per-interface active/enabled states and reconciles owned firewall rules"
