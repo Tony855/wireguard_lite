@@ -2211,14 +2211,54 @@ uninstall_persistence_service() {
 #-------------------------------------------------------------------------------
 # 完全卸载
 #-------------------------------------------------------------------------------
+# Restore the pre-uninstall service state if any later uninstall stage fails.
+# The arrays are indexed in the same order as the managed interface list.
+restore_uninstall_interfaces() {
+    local -n _ifaces="$1" _active="$2" _enabled="$3"
+    local i iface failed=0
+    for ((i=0; i<${#_ifaces[@]}; i++)); do
+        iface="${_ifaces[i]}"
+        [ -n "$iface" ] || continue
+        if [ "${_enabled[i]}" = enabled ]; then
+            systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        else
+            systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        fi
+        if [ "${_active[i]}" = active ]; then
+            systemctl start "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        else
+            systemctl stop "wg-quick@${iface}" >/dev/null 2>&1 || failed=1
+        fi
+    done
+    # Rebuild only this tool's dedicated nftables table from the still-present
+    # JSON source of truth; never flush the host's shared ruleset.
+    reconcile_impl 1 >/dev/null 2>&1 || failed=1
+    if [ "$failed" -ne 0 ]; then
+        err "卸载回滚未能完全恢复；请检查 wg-quick 服务状态及 nftables 专属表"
+        return 1
+    fi
+    warn "卸载阶段失败：已恢复各接口原有 active/enabled 状态，并重新协调专属规则"
+    return 0
+}
+
 uninstall_all_impl() {
     read -rp "确认完全卸载？将删除本脚本登记的 WireGuard 接口、配置和 nftables 专属规则 (y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
     info "开始卸载..."
     local iface
-    local interfaces=()
+    local interfaces=() interface_active=() interface_enabled=()
     mapfile -t interfaces < <(list_managed_interfaces "$CONFIG_DIR" "$STATE_DIR")
+
+    # Capture exact pre-operation service state before touching any interface.
+    local active_state enabled_state
+    for iface in "${interfaces[@]}"; do
+        [ -n "$iface" ] || continue
+        if systemctl is-active --quiet "wg-quick@${iface}" 2>/dev/null; then active_state=active; else active_state=inactive; fi
+        if systemctl is-enabled --quiet "wg-quick@${iface}" 2>/dev/null; then enabled_state=enabled; else enabled_state=disabled; fi
+        interface_active+=("$active_state")
+        interface_enabled+=("$enabled_state")
+    done
 
     if nft list table ip wg_subnet >/dev/null 2>&1; then
         nft_table_ownership_valid || {
@@ -2243,6 +2283,7 @@ uninstall_all_impl() {
         [ -n "$iface" ] || continue
         stop_managed_interface "$iface" || {
             err "接口 $iface 无法安全停止，停止卸载并保留配置"
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
             return 1
         }
     done
@@ -2251,6 +2292,7 @@ uninstall_all_impl() {
         [ -n "$iface" ] || continue
         systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || {
             err "无法禁用接口自启动，保留接口配置: $iface"
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
             return 1
         }
     done
@@ -2259,23 +2301,28 @@ uninstall_all_impl() {
 
     uninstall_persistence_service || {
         err "无法安全移除自愈服务，保留接口配置和防火墙规则"
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
     }
     remove_legacy_iptables_rules || {
         err "旧版专属 iptables 链清理失败，保留 nftables 和接口配置以便重试"
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
     }
     cleanup_legacy_iptables_persistence || {
         err "旧版 rules.v4 清理失败，保留 nftables 和接口配置以便重试"
+        restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         return 1
     }
     if nft list table ip wg_subnet >/dev/null 2>&1; then
         nft_table_ownership_valid || {
             err "nftables 表包含非本脚本对象或规则，拒绝删除并保留接口配置"
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
             return 1
         }
         nft delete table ip wg_subnet || {
             err "无法删除本脚本 nftables 表，接口配置仍保留；请修复后重试"
+            restore_uninstall_interfaces interfaces interface_active interface_enabled || true
             return 1
         }
     fi
