@@ -10,6 +10,49 @@ bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 source "$script"
 
+# Client names are single safe path components with an explicit 32-byte limit.
+validate_client_name "a" || fail "one-character client name rejected"
+validate_client_name "Client_01.test-2" || fail "safe client name rejected"
+validate_client_name "Abcdefghijklmnopqrstuvwxyz123456" || fail "32-character client name rejected"
+for invalid_name in "" ".hidden" "-leading" "bad/name" "bad name" "abcdefghijklmnopqrstuvwxyz1234567"; do
+    if validate_client_name "$invalid_name" >/dev/null 2>&1; then
+        fail "unsafe or oversized client name accepted: [$invalid_name]"
+    fi
+done
+pass "client names reject path separators, unsafe prefixes and values over 32 characters"
+
+# The managed INPUT chain cannot override another nftables base chain's drop.
+(
+    nft() {
+        [[ "$*" == "list ruleset" ]] || return 1
+        cat <<'EOF'
+table ip wg_subnet {
+    chain input {
+        type filter hook input priority filter; policy accept;
+    }
+}
+table inet firewalld {
+    chain input {
+        type filter hook input priority filter; policy drop;
+    }
+}
+table ip6 filter {
+    chain INPUT {
+        type filter hook input priority filter; policy drop;
+    }
+}
+EOF
+    }
+    discovered=$(nft_other_input_base_chains)
+    expected=$(printf '%s\n' 'inet firewalld/input' 'ip6 filter/INPUT')
+    [[ "$discovered" == "$expected" ]] || {
+        printf 'unexpected external INPUT base chains: %s\n' "$discovered" >&2
+        exit 1
+    }
+) || fail "external nftables INPUT base chains were not detected correctly"
+pass "external nftables INPUT base chains are detected without flagging the managed chain"
+
+
 # Systemd boot recovery: enable the timer only after the first reconcile succeeds.
 (
     mock_calls=()
@@ -245,8 +288,17 @@ fi
 [[ "$(cat "$atomic_file")" == '{"before":"preserved"}' ]] || fail "atomic_write_stdin damaged original file after rename failure"
 if compgen -G "\${atomic_file}.*" >/dev/null; then fail "atomic_write_stdin left a temporary file after rename failure"; fi
 unset -f mv
+sync() {
+    [[ "$1" == "-d" ]] && return 1
+    command sync "$@"
+}
+if atomic_write_str "$atomic_file" '{"changed":"no"}'; then
+    fail "atomic_write_stdin ignored a failed file-data durability barrier"
+fi
+[[ "$(cat "$atomic_file")" == '{"before":"preserved"}' ]] || fail "failed data sync changed the original file"
+unset -f sync
 rm -rf "$atomic_fixture"
-pass "atomic JSON and text write failures preserve original files and clean temporary files"
+pass "atomic JSON and text writes preserve originals on rename/data-sync failure"
 
 # Ownership checks must prevent delete operations from touching unrelated
 # WireGuard configurations while retaining manifest and legacy-map discovery.
@@ -797,6 +849,7 @@ cat > "$ambiguous_rules_file" <<'EOF'
 :FORWARD ACCEPT [0:0]
 :WG_FORWARD - [0:0]
 -A FORWARD -j WG_FORWARD
+-A INPUT -j WG_FORWARD
 -A WG_FORWARD -p tcp --dport 22 -j ACCEPT
 COMMIT
 EOF

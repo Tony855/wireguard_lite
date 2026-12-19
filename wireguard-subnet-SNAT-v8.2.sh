@@ -142,17 +142,19 @@ with_lock() {
 #-------------------------------------------------------------------------------
 atomic_write_stdin() {
     local target="$1"
-    local tmp
-    mkdir -p "$(dirname "$target")" 2>/dev/null || return 1
+    local tmp dir
+    dir=$(dirname "$target")
+    mkdir -p "$dir" 2>/dev/null || return 1
     tmp=$(mktemp "${target}.XXXXXX") || return 1
-    if cat > "$tmp"; then
-        chmod --reference="$target" "$tmp" 2>/dev/null || true
-        if ! mv -f "$tmp" "$target"; then
-            rm -f "$tmp"
-            return 1
-        fi
-    else
-        rm -f "$tmp"; return 1
+    if ! cat > "$tmp"; then rm -f "$tmp"; return 1; fi
+    chmod --reference="$target" "$tmp" 2>/dev/null || true
+    # Flush file data before rename; syncfs after rename flushes directory metadata.
+    if ! sync -d "$tmp"; then
+        rm -f "$tmp"; err "无法同步临时文件数据: $tmp"; return 1
+    fi
+    if ! mv -f "$tmp" "$target"; then rm -f "$tmp"; return 1; fi
+    if ! sync -f "$dir"; then
+        err "文件已原子替换，但目录持久化同步失败: $dir"; return 1
     fi
 }
 
@@ -164,20 +166,27 @@ atomic_jq() {
     local file="$1"; shift
     local tmp
     tmp=$(mktemp "${file}.XXXXXX") || return 1
-    if jq "$@" "$file" > "$tmp" 2>/dev/null; then
-        chmod --reference="$file" "$tmp" 2>/dev/null || true
-        if ! mv -f "$tmp" "$file"; then
-            rm -f "$tmp"
-            return 1
-        fi
-    else
-        rm -f "$tmp"; return 1
+    if ! jq "$@" "$file" > "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+    chmod --reference="$file" "$tmp" 2>/dev/null || true
+    if ! sync -d "$tmp"; then
+        rm -f "$tmp"; err "无法同步 JSON 临时文件数据: $tmp"; return 1
+    fi
+    if ! mv -f "$tmp" "$file"; then rm -f "$tmp"; return 1; fi
+    if ! sync -f "$(dirname "$file")"; then
+        err "JSON 已原子替换，但目录持久化同步失败: $(dirname "$file")"; return 1
     fi
 }
 
 #-------------------------------------------------------------------------------
 # 校验
 #-------------------------------------------------------------------------------
+validate_client_name() {
+    [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || {
+        err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"
+        return 1
+    }
+}
+
 validate_iface() {
     [[ "${1:-}" =~ ^[a-zA-Z0-9]{1,15}$ ]] || {
         err "接口名无效 (1-15 位字母数字)"; return 1
@@ -514,6 +523,21 @@ validate_nft_ifname() {
 # The table name is reserved for this script. Never flush or delete a same-named
 # table if it contains foreign objects, unexpected base-chain types, or rules
 # without the script ownership comment.
+# Other nftables input base chains can still drop packets after this
+# script's accept verdict. Report them instead of implying our chain overrides
+# firewall policy owned by another service.
+nft_other_input_base_chains() {
+    nft list ruleset 2>/dev/null | awk '
+        /^[[:space:]]*table[[:space:]]/ { table=$2 " " $3 }
+        /^[[:space:]]*chain[[:space:]]/ { chain=$2; in_chain=1; chain_table=table; next }
+        /^[[:space:]]*}/ { in_chain=0; next }
+        in_chain && /^[[:space:]]*type[[:space:]].*hook[[:space:]]+input([[:space:]]|$)/ {
+            if (!(chain_table == "ip wg_subnet" && chain == "input"))
+                print chain_table "/" chain
+        }
+    '
+}
+
 nft_chain_rules_are_owned() {
     local chain="$1" dump
     dump=$(nft list chain ip wg_subnet "$chain" 2>/dev/null) || return 1
@@ -650,6 +674,10 @@ cleanup_legacy_iptables_persistence() {
         /^-A FORWARD -j WG_FORWARD([[:space:]]|$)/ { if ($0 !~ /^-A FORWARD -j WG_FORWARD$/) bad=1 }
         /^-A PREROUTING -j WG_DNAT$/ { hooks["WG_DNAT"]++ }
         /^-A PREROUTING -j WG_DNAT([[:space:]]|$)/ { if ($0 !~ /^-A PREROUTING -j WG_DNAT$/) bad=1 }
+        # Any additional jump into an owned chain is a foreign dependency.
+        /^-A / && /-j WG_(FORWARD|SNAT|DNAT)([[:space:]]|$)/ {
+            if ($0 !~ /^-A (POSTROUTING -j WG_SNAT|FORWARD -j WG_FORWARD|PREROUTING -j WG_DNAT)$/) bad=1
+        }
         END {
             for (chain in declared) if (!rules[chain]) bad=1
             for (chain in rules) if (!declared[chain]) bad=1
@@ -1472,7 +1500,7 @@ add_client_impl() {
 
     local name
     read -rp "客户端名: " name || return 1
-    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || { err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"; return 1; }
+    validate_client_name "$name" || return 1
 
     # 同名文件检查 (避免覆盖用户已发出的配置)
     local cfile="${CLIENT_DIR}/${iface}/${name}.conf"
@@ -1914,6 +1942,12 @@ health_check_impl() {
     nft_chain_definition_valid postrouting "$postrouting_chain_dump" || {
         warn "nftables postrouting 的类型、Hook、Priority 或 Policy 不符合预期"; issues=$((issues + 1))
     }
+    local other_input_chains
+    other_input_chains=$(nft_other_input_base_chains || true)
+    if [ -n "$other_input_chains" ]; then
+        warn "检测到其他 nftables INPUT base chain: ${other_input_chains//$'\n'/, }；其他链的 drop 仍可阻断 WireGuard UDP 入站，需检查外部防火墙策略"
+        issues=$((issues + 1))
+    fi
     if [ -n "$wan" ]; then
         local managed_rules
         managed_rules=$(nft -a list table ip wg_subnet 2>/dev/null | grep 'comment "wg-subnet-managed"' || true)
