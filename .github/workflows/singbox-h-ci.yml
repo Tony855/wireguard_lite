@@ -31,7 +31,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck jq openssl
       - name: Bash syntax
-        run: bash -n singbox-H.sh tests/check-singbox-H.sh
+        run: bash -n singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh
       - name: ShellCheck
         run: shellcheck --severity=error singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh
       - name: Static regression checks
