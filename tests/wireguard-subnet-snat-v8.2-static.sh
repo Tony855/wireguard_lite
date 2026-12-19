@@ -684,6 +684,18 @@ grep -Fq '无法禁用接口自启动，保留接口配置并尝试恢复接口'
 disable_failure_block=$(sed -n '/systemctl disable "wg-quick@\${iface}" .*|| {/,/^    }/p' <<< "$delete_order")
 grep -Fq 'start_interface_impl "$iface"' <<< "$disable_failure_block" || fail "interface is not restarted when autostart disable fails"
 delete_restore_body=$(sed -n '/^restore_deleted_interface_files() {/,/^}/p' "$script")
+delete_state_body=$(sed -n '/^restore_deleted_interface_state() {/,/^}/p' "$script")
+[[ -n "$delete_state_body" ]] || fail "interface deletion state restore helper missing"
+grep -Fq 'systemctl enable "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot restore previously enabled interface"
+grep -Fq 'systemctl disable "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot preserve previously disabled interface"
+grep -Fq 'systemctl start "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot restore previously active interface"
+grep -Fq 'systemctl stop "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot preserve previously inactive interface"
+grep -Fq 'systemctl is-active "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback does not verify active state"
+grep -Fq 'systemctl is-enabled "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback does not verify enabled state"
+grep -Fq 'active_before=$(systemctl is-active "wg-quick@${iface}"' <<< "$delete_order" || fail "delete does not snapshot pre-operation active state"
+grep -Fq 'enabled_before=$(systemctl is-enabled "wg-quick@${iface}"' <<< "$delete_order" || fail "delete does not snapshot pre-operation enabled state"
+grep -Fq 'restore_deleted_interface_state "$iface" "$active_before" "$enabled_before"' <<< "$delete_order" || fail "delete abort paths do not restore exact original service state"
+pass "interface deletion rollback restores and verifies original active/enabled state"
 grep -Fq '恢复接口配置失败' <<< "$delete_restore_body" || fail "failed nftables reconcile does not restore staged interface config"
 [[ -n "$delete_restore_body" ]] || fail "transactional interface deletion restore helper missing"
 grep -Fq 'mv -- "$staged_mapping" "$mapping_file_path"' <<< "$delete_restore_body" || fail "rollback does not restore staged mapping with checked rename"
