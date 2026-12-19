@@ -95,4 +95,8 @@ grep -q 'systemctl start singbox-H-egress.timer' "$SCRIPT"
 ! grep -q 'route flush table' "$SCRIPT"
 ! grep -q 'for ((i=0;i<100;i++))' "$SCRIPT"
 
+# The hostname resolver belongs to the WireGuard Endpoint, never the proxy's direct outbound.
+jq -e '.endpoints[] | select(.tag == "wg-endpoint") | .domain_resolver.server == "wg-bootstrap" and .domain_resolver.strategy == "prefer_ipv4"' "$ROOT/tests/fixtures/singbox-H-smoke.json" >/dev/null
+jq -e 'all(.outbounds[]; .tag != "direct" or (.domain_resolver | not))' "$ROOT/tests/fixtures/singbox-H-smoke.json" >/dev/null
+
 printf 'singbox-H static regression checks passed (version %s)\n' "$version"
