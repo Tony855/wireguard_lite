@@ -5,14 +5,14 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 VERSION="1.0.0"
-BIN="/usr/local/bin/sing-box"
-CONFIG_DIR="/etc/sing-box"
+BIN="/usr/local/bin/singbox-H"
+CONFIG_DIR="/etc/singbox-H"
 CONFIG_FILE="${CONFIG_DIR}/config.json"
-SERVICE="/etc/systemd/system/sing-box.service"
+SERVICE="/etc/systemd/system/singbox-H.service"
 EGRESS_SCRIPT="/usr/local/libexec/singbox-H-egress"
 EGRESS_SERVICE="/etc/systemd/system/singbox-H-egress.service"
 STATE_DIR="/var/lib/singbox-H"
-LOG_DIR="/var/log/sing-box"
+LOG_DIR="/var/log/singbox-H"
 MARK_BASE=5898240
 TABLE_BASE=59000
 PRIORITY_BASE=19000
@@ -172,7 +172,7 @@ prepare_egress(){
 Description=sing-box-H dual-stack per-port policy routing
 After=network-online.target
 Wants=network-online.target
-Before=sing-box.service
+Before=singbox-H.service
 
 [Service]
 Type=oneshot
@@ -189,7 +189,7 @@ EOF
 write_service(){
  cat >"$SERVICE" <<EOF
 [Unit]
-Description=sing-box multi-protocol proxy service (singbox-H)
+Description=singbox-H multi-protocol proxy service
 After=network-online.target sing-box-H-egress.service
 Wants=network-online.target
 Requires=sing-box-H-egress.service
@@ -349,7 +349,7 @@ install_service(){
 }
 status(){
  "$BIN" version 2>/dev/null || true
- systemctl --no-pager --full status sing-box.service || true
+ systemctl --no-pager --full status singbox-H.service || true
  systemctl --no-pager --full status sing-box-H-egress.service || true
  ip -4 rule show | grep -E 'fwmark 0x5a' || true
  ip -6 rule show | grep -E 'fwmark 0x5a' || true
@@ -357,7 +357,7 @@ status(){
 uninstall(){
  read -r -p "Type YES to remove only singbox-H managed files/services: " answer
  [[ "$answer" == YES ]] || return 1
- systemctl disable --now sing-box.service 2>/dev/null || true
+ systemctl disable --now singbox-H.service 2>/dev/null || true
  systemctl disable --now sing-box-H-egress.service 2>/dev/null || true
  [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
  rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_SCRIPT" "$BIN"
@@ -381,12 +381,15 @@ main(){
  read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls): " INBOUND_TYPE
  case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported inbound protocol."; esac
  read -r -p "First listen port: " START_PORT; valid_port "$START_PORT" || die "Invalid port."
+ START_PORT=$((10#$START_PORT))
  read -r -p "Number of consecutive ports [1]: " PORT_COUNT; PORT_COUNT="${PORT_COUNT:-1}"
- [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] && ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "Port count must be 1..100."
- ((10#$START_PORT + PORT_COUNT - 1 <= 65535)) || die "Port range exceeds 65535."
+ [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] || die "Port count must be numeric."
+ PORT_COUNT=$((10#$PORT_COUNT))
+ ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "Port count must be 1..100."
+ ((START_PORT + PORT_COUNT - 1 <= 65535)) || die "Port range exceeds 65535."
  if command -v ss >/dev/null 2>&1; then
    for ((i=0;i<PORT_COUNT;i++)); do
-     if ss -H -lntu 2>/dev/null | awk -v p="$((10#$START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((10#$START_PORT+i)) is already in use."; fi
+     if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((START_PORT+i)) is already in use."; fi
    done
  fi
  read -r -p "Public IPv4 address for client sharing (blank=auto): " PUBLIC_IPV4
@@ -408,9 +411,9 @@ main(){
  systemctl enable sing-box-H-egress.service
  systemctl restart sing-box-H-egress.service
  write_service
- systemctl enable sing-box.service
- systemctl restart sing-box.service
- systemctl is-active --quiet sing-box.service || die "sing-box failed to start; inspect journalctl -u sing-box."
+ systemctl enable singbox-H.service
+ systemctl restart singbox-H.service
+ systemctl is-active --quiet singbox-H.service || die "sing-box failed to start; inspect journalctl -u singbox-H."
  log INFO "sing-box is active. Config: $CONFIG_FILE"
  log INFO "Inbound type: $INBOUND_TYPE; outbound type: $OUTBOUND_TYPE."
  log INFO "Egress mode: $EGRESS_MODE; each listener has a dedicated mark/table."
