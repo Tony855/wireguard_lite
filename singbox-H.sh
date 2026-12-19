@@ -431,7 +431,7 @@ build_outbound_template(){
 }
 
 build_wireguard_endpoint(){
- local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port
+ local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port address
  local -a addresses=() allowed=()
  read -r -p "WireGuard peer endpoint (blank for server-only peer): " server
  read -r -p "WireGuard peer UDP port (blank for server-only peer): " port
@@ -466,25 +466,44 @@ PY
  read -r -p "Local tunnel addresses (comma-separated CIDRs, e.g. 10.66.0.2/32,fd66::2/128): " local_address
  IFS=',' read -r -a addresses <<<"$local_address"
  (("${#addresses[@]}" > 0)) || die "At least one WireGuard interface address is required."
+ local has4=false has6=false
+ for address in "${addresses[@]}"; do
+   address="${address//[[:space:]]/}"
+   case "${address%%/*}" in
+     *:*) has6=true ;;
+     *) has4=true ;;
+   esac
+ done
  python3 - "${addresses[@]}" <<'PY'
 import ipaddress,sys
 try:
  for value in sys.argv[1:]: ipaddress.ip_interface(value.strip())
 except ValueError as e: raise SystemExit(f"Invalid WireGuard interface address: {e}")
 PY
- read -r -p "Peer AllowedIPs (comma-separated CIDRs) [0.0.0.0/0,::/0]: " allowed_ips
+ read -r -p "Peer AllowedIPs (comma-separated CIDRs; blank=default routes for configured address families): " allowed_ips
  if [[ -z "$allowed_ips" ]]; then
    if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" != wireguard ]]; then
      die "Server-side WireGuard requires explicit peer AllowedIPs (the client's tunnel IPs)."
    fi
-   allowed_ips="0.0.0.0/0,::/0"
+   allowed_ips=""
+   [[ "$has4" != true ]] || allowed_ips="0.0.0.0/0"
+   if [[ "$has6" == true ]]; then
+     [[ -z "$allowed_ips" ]] || allowed_ips+=","
+     allowed_ips+="::/0"
+   fi
  fi
  IFS=',' read -r -a allowed <<<"$allowed_ips"
- python3 - "${allowed[@]}" <<'PY'
+ python3 - "$has4" "$has6" "${allowed[@]}" <<'PY'
 import ipaddress,sys
+has4,has6=sys.argv[1:3]
 try:
- for value in sys.argv[1:]: ipaddress.ip_network(value.strip(),strict=False)
-except ValueError as e: raise SystemExit(f"Invalid WireGuard AllowedIPs prefix: {e}")
+ for value in sys.argv[3:]:
+  network=ipaddress.ip_network(value.strip(),strict=False)
+  if network.version==4 and has4!="true":
+   raise ValueError(f"IPv4 AllowedIPs {value} require an IPv4 local tunnel address")
+  if network.version==6 and has6!="true":
+   raise ValueError(f"IPv6 AllowedIPs {value} require an IPv6 local tunnel address")
+except ValueError as e: raise SystemExit(f"Invalid WireGuard AllowedIPs configuration: {e}")
 PY
  read -r -p "WireGuard listen UDP port (required for WireGuard inbound): " listen_port
  if [[ "$INBOUND_TYPE" == wireguard && -z "$listen_port" ]]; then die "WireGuard inbound requires a listen UDP port."; fi
