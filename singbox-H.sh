@@ -137,10 +137,10 @@ prepare_egress(){
    printf 'cleanup(){\n'
    for ((i=0;i<100;i++)); do
      mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
-     printf 'ip -4 rule del priority %s fwmark %s lookup %s 2>/dev/null || true\n' "$prio" "$mark" "$table"
-     printf 'ip -4 route flush table %s 2>/dev/null || true\n' "$table"
-     printf 'ip -6 rule del priority %s fwmark %s lookup %s 2>/dev/null || true\n' "$prio" "$mark" "$table"
-     printf 'ip -6 route flush table %s 2>/dev/null || true\n' "$table"
+     printf 'ip -4 rule del priority %s fwmark %s lookup %s protocol 99 2>/dev/null || true\n' "$prio" "$mark" "$table"
+     printf 'ip -4 route flush table %s proto 99 2>/dev/null || true\n' "$table"
+     printf 'ip -6 rule del priority %s fwmark %s lookup %s protocol 99 2>/dev/null || true\n' "$prio" "$mark" "$table"
+     printf 'ip -6 route flush table %s proto 99 2>/dev/null || true\n' "$table"
    done
    printf '}\n'
    printf 'apply(){\n'
@@ -148,15 +148,15 @@ prepare_egress(){
      mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
      if [[ "$want4" == true ]]; then
        addr4="${a4[$((i % ${#a4[@]}))]}"
-       printf 'ip -4 route replace blackhole default table %s\n' "$table"
-       printf 'ip -4 rule add priority %s fwmark %s lookup %s\n' "$prio" "$mark" "$table"
-       printf 'ip -4 route replace default %sdev %s src %s table %s\n' "${gw4:+via $gw4 }" "$dev4" "$addr4" "$table"
+       printf 'ip -4 route replace blackhole default proto 99 table %s\n' "$table"
+       printf 'ip -4 rule add priority %s fwmark %s lookup %s protocol 99\n' "$prio" "$mark" "$table"
+       printf 'ip -4 route replace default %sdev %s src %s proto 99 table %s\n' "${gw4:+via $gw4 }" "$dev4" "$addr4" "$table"
      fi
      if [[ "$want6" == true ]]; then
        addr6="${a6[$((i % ${#a6[@]}))]}"
-       printf 'ip -6 route replace blackhole default table %s\n' "$table"
-       printf 'ip -6 rule add priority %s fwmark %s lookup %s\n' "$prio" "$mark" "$table"
-       printf 'ip -6 route replace default %sdev %s src %s table %s\n' "${gw6:+via $gw6 }" "$dev6" "$addr6" "$table"
+       printf 'ip -6 route replace blackhole default proto 99 table %s\n' "$table"
+       printf 'ip -6 rule add priority %s fwmark %s lookup %s protocol 99\n' "$prio" "$mark" "$table"
+       printf 'ip -6 route replace default %sdev %s src %s proto 99 table %s\n' "${gw6:+via $gw6 }" "$dev6" "$addr6" "$table"
      fi
    done
    printf '}\n'
