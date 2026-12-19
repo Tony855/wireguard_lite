@@ -2244,23 +2244,27 @@ restore_uninstall_interfaces() {
 # Stage owned files/directories by rename so a later failure can restore them.
 stage_uninstall_path() {
     local path="$1" backup_dir="$2" index="$3"
-    local -n _staged_paths="$4" _staged_slots="$5"
+    local paths_name="$4" slots_name="$5"
+    local -n staged_paths_ref="$paths_name"
+    local -n staged_slots_ref="$slots_name"
     [ -e "$path" ] || [ -L "$path" ] || return 0
     if ! mv -- "$path" "${backup_dir}/item.${index}"; then
         err "无法暂存卸载资源，未继续删除: $path"
         return 1
     fi
-    _staged_paths+=("$path")
-    _staged_slots+=("${backup_dir}/item.${index}")
+    staged_paths_ref+=("$path")
+    staged_slots_ref+=("${backup_dir}/item.${index}")
 }
 
 restore_staged_uninstall_paths() {
-    local -n _paths="$1" _slots="$2"
+    local paths_name="$1" slots_name="$2"
+    local -n paths_ref="$paths_name"
+    local -n slots_ref="$slots_name"
     local i failed=0
-    for ((i=${#_paths[@]}-1; i>=0; i--)); do
-        if [ -e "${_slots[i]}" ] || [ -L "${_slots[i]}" ]; then
-            mkdir -p "$(dirname "${_paths[i]}")" || { failed=1; continue; }
-            mv -- "${_slots[i]}" "${_paths[i]}" || failed=1
+    for ((i=${#paths_ref[@]}-1; i>=0; i--)); do
+        if [ -e "${slots_ref[i]}" ] || [ -L "${slots_ref[i]}" ]; then
+            mkdir -p "$(dirname "${paths_ref[i]}")" || { failed=1; continue; }
+            mv -- "${slots_ref[i]}" "${paths_ref[i]}" || failed=1
         fi
     done
     [ "$failed" -eq 0 ]
