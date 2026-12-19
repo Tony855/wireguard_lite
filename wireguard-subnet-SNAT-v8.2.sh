@@ -1166,17 +1166,42 @@ validate_public_ip_state() {
     return 0
 }
 
+rollback_generated_public_ip_state() {
+    local pool_file="$1" reserved_file="$2" reserved_preexisting="$3"
+    local config_dir state_dir failed=0
+    config_dir=$(dirname "$pool_file")
+    state_dir=$(dirname "$reserved_file")
+    rm -f -- "$pool_file" || failed=1
+    if [ "$reserved_preexisting" -eq 0 ]; then
+        rm -f -- "$reserved_file" || failed=1
+    fi
+    sync -f "$config_dir" >/dev/null 2>&1 || failed=1
+    sync -f "$state_dir" >/dev/null 2>&1 || failed=1
+    [ "$failed" -eq 0 ]
+}
+
 init_resources() {
     mkdir -p "$CONFIG_DIR" "$CLIENT_DIR" "$STATE_DIR"
     chmod 700 "$CONFIG_DIR" 2>/dev/null || true
     chmod 700 "$STATE_DIR" 2>/dev/null || true
 
     if [ ! -f "$PUBLIC_IP_FILE" ]; then
-        detect_public_ips || return 1
-        atomic_write_str "${STATE_DIR}/public_ip_pool_owned" "created-by-wg-subnet" || {
-            err "无法记录公网 IP 池文件所有权"
+        # Discovery creates both files as one logical initialization. If the
+        # ownership marker cannot be committed, remove only files that were
+        # absent before this attempt; never delete a pre-existing reserved IP.
+        local reserved_preexisting=0
+        [ -e "$RESERVED_IP_FILE" ] && reserved_preexisting=1
+        if ! detect_public_ips; then
+            rollback_generated_public_ip_state "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" "$reserved_preexisting" ||
+                err "地址池初始化失败后的回滚未能完整持久化"
             return 1
-        }
+        fi
+        if ! atomic_write_str "${STATE_DIR}/public_ip_pool_owned" "created-by-wg-subnet"; then
+            err "无法记录公网 IP 池文件所有权；回滚本次生成的地址池"
+            rollback_generated_public_ip_state "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" "$reserved_preexisting" ||
+                err "地址池所有权记录失败后的回滚未能完整持久化"
+            return 1
+        fi
     fi
     [ -s "$PUBLIC_IP_FILE" ] || { err "公网 IP 池为空: $PUBLIC_IP_FILE"; return 1; }
     local pool_ip
