@@ -12,6 +12,8 @@ set -e
 case "$*" in
   "-4 route show default") cat "$MOCK_STATE/route4" 2>/dev/null || : ;;
   "-6 route show default") cat "$MOCK_STATE/route6" 2>/dev/null || : ;;
+  *" route del "*) printf '%s\\n' "$*" >>"$MOCK_STATE/deletions" ;;
+  *" rule del "*) printf '%s\\n' "$*" >>"$MOCK_STATE/deletions" ;;
   "-o -4 addr show dev "*)
     dev="$6"; cat "$MOCK_STATE/addr4_$dev" 2>/dev/null || : ;;
   "-o -6 addr show dev "*)
@@ -64,4 +66,20 @@ sync_wireguard_config
 printf '%s\n' '6|5898260|59020|19020|2001:db8:1::1|eth0|2001:db8:1::10|dynamic' >>"$OWNED_FILE"
 sync_wireguard_config
 [[ "$(jq -r '.endpoints[0].domain_resolver.strategy' "$CONFIG_FILE")" == prefer_ipv4 ]]
-printf '%s\n' 'WireGuard dynamic egress runtime simulation passed'
+# Cleanup must use all recorded route selectors, and incomplete dynamic
+# ownership records must never delete an arbitrary metric-100 default route.
+: >"$MOCK_STATE/deletions"
+cat >"$TMP/cleanup-owned.tsv" <<'OWNED'
+4|5898260|59020|19020|198.51.100.1|ens3|198.51.100.20|dynamic
+6|5898260|59020|19020||||dynamic
+OWNED
+cleanup_file "$TMP/cleanup-owned.tsv"
+grep -F -- '-4 route del default via 198.51.100.1 dev ens3 src 198.51.100.20 metric 100 proto 99 table 59020' "$MOCK_STATE/deletions" >/dev/null
+if grep -F -- '-6 route del default metric 100' "$MOCK_STATE/deletions" >/dev/null; then
+  echo "incomplete dynamic ownership record deleted an unqualified default route" >&2
+  exit 1
+fi
+grep -F -- '-4 route del blackhole default metric 32767 proto 99 table 59020' "$MOCK_STATE/deletions" >/dev/null
+grep -F -- '-4 rule del priority 19020 fwmark 5898260 lookup 59020 protocol 99' "$MOCK_STATE/deletions" >/dev/null
+
+printf '%s\\n' 'WireGuard dynamic egress runtime and exact-cleanup simulation passed'
