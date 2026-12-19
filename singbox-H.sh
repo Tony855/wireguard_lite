@@ -734,6 +734,12 @@ main(){
  read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard) [direct]: " OUTBOUND_TYPE
  OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
  case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported outbound protocol.";; esac
+ if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" == wireguard ]]; then
+   die "WireGuard cannot currently be selected for both inbound and outbound: one endpoint cannot safely represent two independent tunnel roles."
+ fi
+ if [[ "$INBOUND_TYPE" == wireguard && "$PORT_COUNT" -ne 1 ]]; then
+   die "WireGuard inbound provides one UDP listener; set the port count to 1."
+ fi
  if command -v ss >/dev/null 2>&1; then
    for ((i=0;i<PORT_COUNT;i++)); do
      if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((START_PORT+i)) is already in use."; fi
