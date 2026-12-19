@@ -300,18 +300,111 @@ build_outbound_template(){
  printf "%s" "$obj"
 }
 
+build_wireguard_endpoint(){
+ local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port
+ local -a addresses=() allowed=()
+ read -r -p "WireGuard peer endpoint (IP/hostname): " server
+ [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid WireGuard peer endpoint."
+ read -r -p "WireGuard peer UDP port: " port
+ valid_port "$port" || die "Invalid WireGuard peer port."
+ port=$((10#$port))
+ private_key=$(prompt_secret "Local WireGuard private key (base64): ")
+ public_key=$(prompt_secret "Peer WireGuard public key (base64): ")
+ [[ -n "$private_key" && -n "$public_key" ]] || die "WireGuard keys are required."
+ python3 - "$private_key" "$public_key" <<'PY'
+import base64,sys
+for value in sys.argv[1:]:
+ try:
+  if len(base64.b64decode(value,validate=True)) != 32: raise ValueError()
+ except Exception:
+  raise SystemExit("WireGuard keys must be valid base64-encoded 32-byte keys.")
+PY
+ psk=$(prompt_secret "Preshared key (blank=none): ")
+ if [[ -n "$psk" ]]; then
+   python3 - "$psk" <<'PY'
+import base64,sys
+try:
+ if len(base64.b64decode(sys.argv[1],validate=True)) != 32: raise ValueError()
+except Exception:
+ raise SystemExit("WireGuard preshared key must be a base64-encoded 32-byte key.")
+PY
+ fi
+ read -r -p "Local tunnel addresses (comma-separated CIDRs, e.g. 10.66.0.2/32,fd66::2/128): " local_address
+ IFS=',' read -r -a addresses <<<"$local_address"
+ (("${#addresses[@]}" > 0)) || die "At least one WireGuard interface address is required."
+ python3 - "${addresses[@]}" <<'PY'
+import ipaddress,sys
+try:
+ for value in sys.argv[1:]: ipaddress.ip_interface(value.strip())
+except ValueError as e: raise SystemExit(f"Invalid WireGuard interface address: {e}")
+PY
+ read -r -p "Peer AllowedIPs (comma-separated CIDRs) [0.0.0.0/0,::/0]: " allowed_ips
+ allowed_ips="${allowed_ips:-0.0.0.0/0,::/0}"
+ IFS=',' read -r -a allowed <<<"$allowed_ips"
+ python3 - "${allowed[@]}" <<'PY'
+import ipaddress,sys
+try:
+ for value in sys.argv[1:]: ipaddress.ip_network(value.strip(),strict=False)
+except ValueError as e: raise SystemExit(f"Invalid WireGuard AllowedIPs prefix: {e}")
+PY
+ read -r -p "WireGuard listen UDP port (blank=outbound-only): " listen_port
+ if [[ -n "$listen_port" ]]; then
+   valid_port "$listen_port" || die "Invalid WireGuard listen port."
+   listen_port=$((10#$listen_port))
+   if command -v ss >/dev/null 2>&1 && ss -H -lun 2>/dev/null | awk -v p="$listen_port" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "WireGuard listen UDP port is already in use."; fi
+ fi
+ read -r -p "WireGuard MTU [1408]: " mtu; mtu="${mtu:-1408}"
+ [[ "$mtu" =~ ^[0-9]+$ ]] && ((10#$mtu>=576 && 10#$mtu<=9000)) || die "WireGuard MTU must be 576..9000."
+ mtu=$((10#$mtu))
+ read -r -p "Persistent keepalive seconds [25]: " keepalive; keepalive="${keepalive:-25}"
+ [[ "$keepalive" =~ ^[0-9]+$ ]] && ((10#$keepalive<=65535)) || die "Invalid WireGuard keepalive interval."
+ keepalive=$((10#$keepalive))
+ local mark="$MARK_BASE" addr4="" addr6=""
+ if [[ "${EGRESS_WANT4:-false}" == true ]]; then
+   local -a a4=(); collect_addresses 4 "$EGRESS_IPV4" "$DEV4" a4; addr4="${a4[0]}"
+ fi
+ if [[ "${EGRESS_WANT6:-false}" == true ]]; then
+   local -a a6=(); collect_addresses 6 "$EGRESS_IPV6" "$DEV6" a6; addr6="${a6[0]}"
+ fi
+ jq -n --arg tag "$tag" --arg server "$server" --argjson port "$port" \
+   --arg private "$private_key" --arg public "$public_key" --arg psk "$psk" \
+   --argjson addresses "$(printf '%s\n' "${addresses[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
+   --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
+   --argjson mtu "$mtu" --argjson keepalive "$keepalive" --argjson mark "$mark" \
+   --arg addr4 "$addr4" --arg addr6 "$addr6" --arg listen "$listen_port" \
+   '{
+      type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,
+      peers:[{address:$server,port:$port,public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive}]
+    } +
+    (if $psk=="" then {} else .peers[0].pre_shared_key=$psk end) +
+    (if $listen=="" then {} else . + {listen_port:($listen|tonumber)} end) +
+    {routing_mark:$mark} +
+    (if $addr4=="" then {} else {inet4_bind_address:$addr4} end) +
+    (if $addr6=="" then {} else {inet6_bind_address:$addr6} end)'
+}
+
 create_config(){
- local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6
- local -a inbounds=() outbounds=() rules=() a4=() a6=()
+ local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6 wireguard_endpoint=""
+ local -a inbounds=() outbounds=() rules=() endpoints=() a4=() a6=()
  read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls) [direct]: " OUTBOUND_TYPE
  OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
- case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls) ;; *) die "Unsupported outbound protocol."; esac
+ case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported outbound protocol."; esac
  local outbound_template
- outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
+ if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+   wireguard_endpoint=$(build_wireguard_endpoint)
+   endpoints+=("$wireguard_endpoint")
+   outbound_template=$(jq -n '{type:"direct",tag:"wg-peer-egress"}')
+ else
+   outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
+ fi
  for ((i=0;i<count;i++)); do
    obj=$(build_inbound "$type" "$((10#$port+i))")
    inbounds+=("$obj")
    tag="in-$((10#$port+i))"; mark=$((MARK_BASE+i))
+   if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+     rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],action:"route",outbound:"wg-endpoint"}')")
+     continue
+   fi
    outbound=$(jq --arg tag "out-$((10#$port+i))" --argjson mark "$mark" '.tag=$tag | . + {routing_mark:$mark}' <<<"$outbound_template")
    if [[ "${EGRESS_WANT4:-false}" == true ]]; then
      collect_addresses 4 "$EGRESS_IPV4" "$DEV4" a4
@@ -332,10 +425,14 @@ create_config(){
    fi
    rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],action:"route",outbound:$out}')")
  done
+ if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+   rules+=("$(jq -n '{inbound:["wg-endpoint"],action:"route",outbound:"wg-peer-egress"}')")
+ fi
  jq -n --argjson inbounds "$(printf '%s\n' "${inbounds[@]}" | jq -s .)" \
    --argjson outbounds "$(printf '%s\n' "${outbounds[@]}" | jq -s .)" \
+   --argjson endpoints "$(printf '%s\n' "${endpoints[@]}" | jq -s .)" \
    --argjson rules "$(printf '%s\n' "${rules[@]}" | jq -s .)" \
-   '{log:{level:"info",timestamp:true},inbounds:$inbounds,outbounds:($outbounds + [{type:"block",tag:"block"}]),route:{rules:$rules,final:"block",auto_detect_interface:false}}' >"$CONFIG_FILE"
+   '{log:{level:"info",timestamp:true},inbounds:$inbounds,endpoints:$endpoints,outbounds:($outbounds + [{type:"block",tag:"block"}]),route:{rules:$rules,final:"block",auto_detect_interface:false}}' >"$CONFIG_FILE"
  chmod 0600 "$CONFIG_FILE"
  "$BIN" check -c "$CONFIG_FILE" || die "sing-box config validation failed; previous config remains backed up."
 }
