@@ -436,7 +436,22 @@ build_wireguard_endpoint(){
  read -r -p "WireGuard peer endpoint (blank for server-only peer): " server
  read -r -p "WireGuard peer UDP port (blank for server-only peer): " port
  if [[ -n "$server" || -n "$port" ]]; then
-   [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid WireGuard peer endpoint."
+   python3 - "$server" <<'PY'
+import ipaddress,re,sys
+value=sys.argv[1]
+try:
+ ipaddress.ip_address(value)
+except ValueError:
+ name=value[:-1] if value.endswith(".") else value
+ if len(name)>253 or not name or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",part) for part in name.split(".")):
+  raise SystemExit("WireGuard peer endpoint must be an IP address or valid DNS hostname.")
+PY
+   if python3 - "$server" <<'PY'
+import ipaddress,sys
+try: ipaddress.ip_address(sys.argv[1])
+except ValueError: raise SystemExit(1)
+PY
+   then :; else WIREGUARD_NEEDS_BOOTSTRAP_DNS=true; fi
    valid_port "$port" || die "Invalid WireGuard peer port."
    port=$((10#$port))
  elif [[ "$OUTBOUND_TYPE" == wireguard ]]; then
@@ -532,6 +547,7 @@ PY
    --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
    --argjson mtu "$mtu" --argjson keepalive "$keepalive" --argjson mark "$mark" \
    --arg addr4 "$addr4" --arg addr6 "$addr6" --arg listen "$listen_port" \
+   --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" \
    '{
       type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,
       peers:[({public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive} + (if $server=="" then {} else {address:$server,port:($port|tonumber)} end))]
@@ -539,6 +555,7 @@ PY
     (if $psk=="" then {} else .peers[0].pre_shared_key=$psk end) +
     (if $listen=="" then {} else . + {listen_port:($listen|tonumber)} end) +
     {routing_mark:$mark} +
+   (if $needsBootstrap then {domain_resolver:"wg-bootstrap"} else {} end) +
     (if $addr4=="" then {} else {inet4_bind_address:$addr4} end) +
     (if $addr6=="" then {} else {inet6_bind_address:$addr6} end)'
 }
@@ -547,6 +564,7 @@ create_config(){
  local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6 wireguard_endpoint=""
  local -a inbounds=() outbounds=() rules=() endpoints=() a4=() a6=()
  local outbound_template
+ WIREGUARD_NEEDS_BOOTSTRAP_DNS=false
  if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
    wireguard_endpoint=$(build_wireguard_endpoint)
    endpoints+=("$wireguard_endpoint")
@@ -605,7 +623,8 @@ create_config(){
    --argjson outbounds "$(printf '%s\n' "${outbounds[@]}" | jq -s .)" \
    --argjson endpoints "$(printf '%s\n' "${endpoints[@]}" | jq -s .)" \
    --argjson rules "$(printf '%s\n' "${rules[@]}" | jq -s .)" \
-   '{log:{level:"info",timestamp:true},inbounds:$inbounds,endpoints:$endpoints,outbounds:($outbounds + [{type:"block",tag:"block"}]),route:{rules:$rules,final:"block",auto_detect_interface:false}}' >"$CONFIG_FILE"
+   --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" \
+   '{log:{level:"info",timestamp:true},inbounds:$inbounds,endpoints:$endpoints,outbounds:($outbounds + [{type:"block",tag:"block"}]),route:{rules:$rules,final:"block",auto_detect_interface:false}} + (if $needsBootstrap then {dns:{servers:[{type:"local",tag:"wg-bootstrap",prefer_go:false}],final:"wg-bootstrap"}} else {} end)' >"$CONFIG_FILE"
  chmod 0600 "$CONFIG_FILE"
  "$BIN" check -c "$CONFIG_FILE" || die "sing-box config validation failed; previous config remains backed up."
 }
