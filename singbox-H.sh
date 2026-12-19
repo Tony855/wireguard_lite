@@ -158,8 +158,8 @@ cleanup_file(){
  while IFS='|' read -r family mark table prio gw dev addr; do
    [[ "$family" == 4 || "$family" == 6 ]] || continue
    ip -"$family" rule del priority "$prio" fwmark "$mark" lookup "$table" protocol 99 2>/dev/null || :
-   ip -"$family" route del default proto 99 table "$table" 2>/dev/null || :
-   ip -"$family" route del blackhole default proto 99 table "$table" 2>/dev/null || :
+   ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
+   ip -"$family" route del blackhole default metric 32767 proto 99 table "$table" 2>/dev/null || :
  done <"$file"
 }
 cleanup(){
@@ -168,18 +168,23 @@ cleanup(){
    rm -f "$OWNED_FILE"
  fi
 }
+is_owned_resource(){
+ local file="$1" family="$2" mark="$3" table="$4" prio="$5"
+ [[ -f "$file" ]] && awk -F'|' -v f="$family" -v m="$mark" -v t="$table" -v p="$prio" '$1==f && $2==m && $3==t && $4==p {found=1} END{exit !found}' "$file"
+}
 preflight(){
- local family="$1" mark="$2" table="$3" prio="$4" mark_hex
+ local family="$1" mark="$2" table="$3" prio="$4" old_file="$5" mark_hex
+ if is_owned_resource "$old_file" "$family" "$mark" "$table" "$prio"; then return 0; fi
  mark_hex=$(printf '0x%x' "$mark")
  if ip -"$family" rule show | awk -F: -v p="$prio" '$1+0==p {found=1} END{exit !found}'; then
    echo "Refusing to use occupied IPv$family rule priority $prio." >&2
    return 1
  fi
- if ip -"$family" rule show | grep -Eq "fwmark (${mark}|${mark_hex})(/|[[:space:]])"; then
+ if ip -"$family" rule show | grep -Eq "fwmark ($mark|$mark_hex)(/|[[:space:]])"; then
    echo "Refusing to use occupied IPv$family fwmark $mark." >&2
    return 1
  fi
- if ip -"$family" rule show | grep -Eq "lookup (${table})([[:space:]]|$)"; then
+ if ip -"$family" rule show | grep -Eq "lookup ($table)([[:space:]]|$)"; then
    echo "Refusing to use IPv$family routing table $table already referenced by a rule." >&2
    return 1
  fi
@@ -188,36 +193,67 @@ preflight(){
    return 1
  fi
 }
+restore_file(){
+ local file="$1" family mark table prio gw dev addr mark_hex
+ [[ -f "$file" ]] || return 0
+ while IFS='|' read -r family mark table prio gw dev addr; do
+   [[ "$family" == 4 || "$family" == 6 ]] || continue
+   mark_hex=$(printf '0x%x' "$mark")
+   ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
+   if [[ -n "$gw" ]]; then
+     ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"
+   else
+     ip -"$family" route replace default dev "$dev" src "$addr" metric 100 proto 99 table "$table"
+   fi
+   if ! ip -"$family" rule show | grep -Eq "fwmark ($mark|$mark_hex) lookup $table([[:space:]]|$)"; then
+     ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
+   fi
+ done <"$file"
+}
 apply(){
- local entry family mark table prio gw dev addr tmp
- cleanup
- tmp="${OWNED_FILE}.new"
+ local entry family mark table prio gw dev addr tmp old_file obsolete
+ tmp="\${OWNED_FILE}.new"
+ old_file="\${OWNED_FILE}.rollback"
+ obsolete="\${OWNED_FILE}.obsolete"
  mkdir -p "$(dirname "$OWNED_FILE")"
+ [[ -f "$OWNED_FILE" ]] && cp -a "$OWNED_FILE" "$old_file" || rm -f "$old_file"
  : >"$tmp"
- # Validate every resource before changing any route or rule.
- for entry in "${OWNED[@]}"; do
+ # Validate the complete desired set before changing any live resource.
+ for entry in "\${OWNED[@]}"; do
    IFS='|' read -r family mark table prio gw dev addr <<<"$entry"
-   preflight "$family" "$mark" "$table" "$prio"
+   preflight "$family" "$mark" "$table" "$prio" "$old_file"
    printf '%s\n' "$entry" >>"$tmp"
  done
  on_error(){
    local rc=$?
    trap - ERR
    cleanup_file "$tmp"
-   rm -f "$tmp"
+   restore_file "$old_file"
+   if [[ -f "$old_file" ]]; then mv -f "$old_file" "$OWNED_FILE"; else rm -f "$OWNED_FILE"; fi
+   rm -f "$tmp" "$obsolete"
    exit "$rc"
  }
  trap on_error ERR
  while IFS='|' read -r family mark table prio gw dev addr; do
-   ip -"$family" route replace blackhole default proto 99 table "$table"
+   ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
    if [[ -n "$gw" ]]; then
-     ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" proto 99 table "$table"
+     ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table"
    else
-     ip -"$family" route replace default dev "$dev" src "$addr" proto 99 table "$table"
+     ip -"$family" route replace default dev "$dev" src "$addr" metric 100 proto 99 table "$table"
    fi
-   ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
+   if ! is_owned_resource "$old_file" "$family" "$mark" "$table" "$prio"; then
+     ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
+   fi
  done <"$tmp"
+ : >"$obsolete"
+ if [[ -f "$old_file" ]]; then
+   while IFS= read -r entry; do
+     grep -Fxq -- "$entry" "$tmp" || printf '%s\n' "$entry" >>"$obsolete"
+   done <"$old_file"
+ fi
+ cleanup_file "$obsolete"
  mv -f "$tmp" "$OWNED_FILE"
+ rm -f "$old_file" "$obsolete"
  trap - ERR
 }
 case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac
