@@ -343,7 +343,12 @@ try:
 except ValueError as e: raise SystemExit(f"Invalid WireGuard interface address: {e}")
 PY
  read -r -p "Peer AllowedIPs (comma-separated CIDRs) [0.0.0.0/0,::/0]: " allowed_ips
- allowed_ips="${allowed_ips:-0.0.0.0/0,::/0}"
+ if [[ -z "$allowed_ips" ]]; then
+   if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" != wireguard ]]; then
+     die "Server-side WireGuard requires explicit peer AllowedIPs (the client's tunnel IPs)."
+   fi
+   allowed_ips="0.0.0.0/0,::/0"
+ fi
  IFS=',' read -r -a allowed <<<"$allowed_ips"
  python3 - "${allowed[@]}" <<'PY'
 import ipaddress,sys
@@ -431,13 +436,15 @@ create_config(){
      outbound=$(jq --arg addr "$addr6" '. + {inet6_bind_address:$addr}' <<<"$outbound")
    fi
    outbounds+=("$outbound")
-   if [[ "${EGRESS_WANT4:-false}" != true ]]; then
-     rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:4,action:"reject"}')")
+   if [[ "$INBOUND_TYPE" != wireguard ]]; then
+     if [[ "${EGRESS_WANT4:-false}" != true ]]; then
+       rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:4,action:"reject"}')")
+     fi
+     if [[ "${EGRESS_WANT6:-false}" != true ]]; then
+       rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:6,action:"reject"}')")
+     fi
+     rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],action:"route",outbound:$out}')")
    fi
-   if [[ "${EGRESS_WANT6:-false}" != true ]]; then
-     rules+=("$(jq -n --arg in "$tag" '{inbound:[$in],ip_version:6,action:"reject"}')")
-   fi
-   rules+=("$(jq -n --arg in "$tag" --arg out "out-$((10#$port+i))" '{inbound:[$in],action:"route",outbound:$out}')")
  done
  if [[ "$INBOUND_TYPE" == wireguard ]]; then
    if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
