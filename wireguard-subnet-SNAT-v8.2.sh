@@ -879,7 +879,7 @@ rollback_reconcile_nft_state() {
 }
 
 reconcile_managed_interfaces_preflight() {
-    local config_root="\${1:-$CONFIG_DIR}" state_root="\${2:-$STATE_DIR}"
+    local config_root="${1:-$CONFIG_DIR}" state_root="${2:-$STATE_DIR}"
     local iface preflight_port mf
     while IFS= read -r iface; do
         [ -n "$iface" ] || continue
@@ -893,7 +893,7 @@ reconcile_managed_interfaces_preflight() {
         if [ -n "$preflight_port" ]; then
             validate_port "$preflight_port" || return 1
         fi
-        mf="$config_root/route_mappings_\${iface}.json"
+        mf="$config_root/route_mappings_${iface}.json"
         if [ -e "$mf" ]; then
             jq -e 'type == "object"' "$mf" >/dev/null 2>&1 || {
                 err "映射文件格式无效: $mf"
