@@ -470,7 +470,7 @@ stop_managed_interface() {
 # 读取接口的 ListenPort
 iface_listen_port() {
     local root="${2:-$CONFIG_DIR}"
-            awk '/inet / { print $2 }' | cut -d/ -f1
+    awk -F'=' '/^ListenPort/ {gsub(/ /,"",$2); print $2}' \
         "${root}/$1.conf" 2>/dev/null | head -1
 }
 
@@ -994,7 +994,7 @@ show_remaining_public_ips() {
 _public_ip_candidates() {
     {
         ip -4 addr show scope global 2>/dev/null |
-            awk '/inet / { sub(/\\/.*/, "", $2); print $2 }'
+            awk '/inet / { print $2 }' | cut -d/ -f1
         ip -4 route show table local type local 2>/dev/null |
             awk '$1 == "local" { print $2 }'
     } | while IFS= read -r candidate; do
@@ -1003,6 +1003,7 @@ _public_ip_candidates() {
         is_private_ip "$candidate" && continue
         printf '%s\n' "$candidate"
     done | sort -u
+
 }
 
 detect_public_ips() {
