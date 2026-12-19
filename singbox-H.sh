@@ -407,7 +407,7 @@ main(){
  mv "$temp_config" "$CONFIG_FILE"
  CONFIG_FILE="${CONFIG_DIR}/config.json"
  chmod 0600 "$CONFIG_FILE"
- systemctl stop sing-box.service 2>/dev/null || true
+ systemctl stop singbox-H.service 2>/dev/null || true
  systemctl enable sing-box-H-egress.service
  systemctl restart sing-box-H-egress.service
  write_service
