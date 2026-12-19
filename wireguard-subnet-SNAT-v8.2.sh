@@ -1115,7 +1115,6 @@ start_interface_impl() {
     started=$SECONDS
     warn "启动阶段: systemd 未确认接口 active，尝试 wg-quick up"
     if wg-quick up "$iface" >/dev/null 2>&1; then
-        systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
         info "阶段完成: wg-quick up，耗时 $((SECONDS - started)) 秒"
         return 0
     fi
@@ -1373,7 +1372,7 @@ add_client_impl() {
 
     local name
     read -rp "客户端名: " name || return 1
-    [[ -n "$name" && ! "$name" =~ [/\\] ]] || { err "名称无效"; return 1; }
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || { err "客户端名仅允许 1-32 位字母、数字、点、下划线和连字符"; return 1; }
 
     # 同名文件检查 (避免覆盖用户已发出的配置)
     local cfile="${CLIENT_DIR}/${iface}/${name}.conf"
@@ -1438,7 +1437,7 @@ add_client_impl() {
     # 构建新配置
     local tmp_conf
     tmp_conf=$(mktemp "${CONFIG_DIR}/${iface}.conf.XXXXXX") || return 1
-    cp "${CONFIG_DIR}/${iface}.conf" "$tmp_conf"
+    cp "${CONFIG_DIR}/${iface}.conf" "$tmp_conf" || { rm -f "$tmp_conf"; err "复制接口配置失败"; return 1; }
 
     cat >> "$tmp_conf" <<EOF
 
@@ -2016,12 +2015,11 @@ activate_persistence_service() {
 install_persistence_service() {
     info "安装自愈服务..."
 
-    if [ ! -x "$SELF_INSTALL_PATH" ]; then
-        install_self || {
-            err "自安装失败, 无法安装自愈服务"
-            return 1
-        }
-    fi
+    # Always refresh the installed executable from the script currently run.
+    install_self || {
+        err "自安装/更新失败, 无法安装自愈服务"
+        return 1
+    }
 
     persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
         err "现有自愈 systemd unit 不属于本脚本，拒绝覆盖"
@@ -2309,8 +2307,8 @@ EOF
             11) check_dependencies && health_check_impl ;;
             12) show_firewall_status ;;
             13) check_dependencies && diagnose_impl ;;
-            14) install_persistence_service ;;
-            15) uninstall_persistence_service ;;
+            14) with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_persistence_service ;;
+            15) with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_persistence_service ;;
             16) check_dependencies && \
                 with_lock "$LOCK_TIMEOUT_INTERACTIVE" uninstall_all_impl ;;
             0)  info "再见"; exit 0 ;;
