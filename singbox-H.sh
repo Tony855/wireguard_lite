@@ -303,11 +303,15 @@ build_outbound_template(){
 build_wireguard_endpoint(){
  local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port
  local -a addresses=() allowed=()
- read -r -p "WireGuard peer endpoint (IP/hostname): " server
- [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid WireGuard peer endpoint."
- read -r -p "WireGuard peer UDP port: " port
- valid_port "$port" || die "Invalid WireGuard peer port."
- port=$((10#$port))
+ read -r -p "WireGuard peer endpoint (blank for server-only peer): " server
+ read -r -p "WireGuard peer UDP port (blank for server-only peer): " port
+ if [[ -n "$server" || -n "$port" ]]; then
+   [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid WireGuard peer endpoint."
+   valid_port "$port" || die "Invalid WireGuard peer port."
+   port=$((10#$port))
+ elif [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+   die "A peer endpoint and UDP port are required for WireGuard outbound."
+ fi
  private_key=$(prompt_secret "Local WireGuard private key (base64): ")
  public_key=$(prompt_secret "Peer WireGuard public key (base64): ")
  [[ -n "$private_key" && -n "$public_key" ]] || die "WireGuard keys are required."
@@ -347,10 +351,12 @@ try:
  for value in sys.argv[1:]: ipaddress.ip_network(value.strip(),strict=False)
 except ValueError as e: raise SystemExit(f"Invalid WireGuard AllowedIPs prefix: {e}")
 PY
- read -r -p "WireGuard listen UDP port (blank=outbound-only): " listen_port
+ read -r -p "WireGuard listen UDP port (required for WireGuard inbound): " listen_port
+ if [[ "$INBOUND_TYPE" == wireguard && -z "$listen_port" ]]; then die "WireGuard inbound requires a listen UDP port."; fi
  if [[ -n "$listen_port" ]]; then
    valid_port "$listen_port" || die "Invalid WireGuard listen port."
    listen_port=$((10#$listen_port))
+   if (( listen_port >= START_PORT && listen_port <= START_PORT + PORT_COUNT - 1 )); then die "WireGuard listen port overlaps the proxy listener port range."; fi
    if command -v ss >/dev/null 2>&1 && ss -H -lun 2>/dev/null | awk -v p="$listen_port" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "WireGuard listen UDP port is already in use."; fi
  fi
  read -r -p "WireGuard MTU [1408]: " mtu; mtu="${mtu:-1408}"
@@ -366,7 +372,7 @@ PY
  if [[ "${EGRESS_WANT6:-false}" == true ]]; then
    local -a a6=(); collect_addresses 6 "$EGRESS_IPV6" "$DEV6" a6; addr6="${a6[0]}"
  fi
- jq -n --arg tag "$tag" --arg server "$server" --argjson port "$port" \
+ jq -n --arg tag "$tag" --arg server "$server" --arg port "$port" \
    --arg private "$private_key" --arg public "$public_key" --arg psk "$psk" \
    --argjson addresses "$(printf '%s\n' "${addresses[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
    --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
@@ -374,7 +380,7 @@ PY
    --arg addr4 "$addr4" --arg addr6 "$addr6" --arg listen "$listen_port" \
    '{
       type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,
-      peers:[{address:$server,port:$port,public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive}]
+      peers:[({public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive} + (if $server=="" then {} else {address:$server,port:($port|tonumber)} end))]
     } +
     (if $psk=="" then {} else .peers[0].pre_shared_key=$psk end) +
     (if $listen=="" then {} else . + {listen_port:($listen|tonumber)} end) +
