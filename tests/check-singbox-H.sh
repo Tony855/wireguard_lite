@@ -40,5 +40,18 @@ grep -q 'restore_managed_file egress-service' "$SCRIPT"
 grep -q 'restore_managed_file service' "$SCRIPT"
 grep -q 'restore_unit_enablement' "$SCRIPT"
 grep -q 'commit_transaction' "$SCRIPT"
+# Egress cleanup must be limited to resources recorded by this installation.
+grep -q 'egress-owned.tsv' "$SCRIPT"
+grep -q 'OWNED+=(%q)' "$SCRIPT"
+grep -q 'cleanup_file' "$SCRIPT"
+grep -q 'preflight' "$SCRIPT"
+grep -q 'Refusing to use occupied IPv' "$SCRIPT"
+grep -q 'Refusing to use non-empty IPv' "$SCRIPT"
+grep -q 'rule del priority' "$SCRIPT"
+grep -q 'route del default proto 99 table' "$SCRIPT"
+grep -q 'route del blackhole default proto 99 table' "$SCRIPT"
+! grep -q 'route flush table' "$SCRIPT"
+! grep -q 'for ((i=0;i<100;i++))' "$SCRIPT"
+
 
 printf 'singbox-H static regression checks passed (version %s)\n' "$version"

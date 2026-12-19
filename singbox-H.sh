@@ -138,33 +138,90 @@ prepare_egress(){
  chmod 0755 "$(dirname "$EGRESS_SCRIPT")"
  {
    printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
-   printf 'cleanup(){\n'
-   for ((i=0;i<100;i++)); do
-     mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
-     printf 'ip -4 rule del priority %s fwmark %s lookup %s protocol 99 2>/dev/null || true\n' "$prio" "$mark" "$table"
-     printf 'ip -4 route flush table %s proto 99 2>/dev/null || true\n' "$table"
-     printf 'ip -6 rule del priority %s fwmark %s lookup %s protocol 99 2>/dev/null || true\n' "$prio" "$mark" "$table"
-     printf 'ip -6 route flush table %s proto 99 2>/dev/null || true\n' "$table"
-   done
-   printf '}\n'
-   printf 'apply(){\n cleanup\n'
+   printf 'OWNED_FILE=%q\n' "$STATE_DIR/egress-owned.tsv"
+   printf 'OWNED=()\n'
    for ((i=0;i<PORT_COUNT;i++)); do
      mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
      if [[ "$want4" == true ]]; then
        addr4="${a4[$((i % ${#a4[@]}))]}"
-       printf 'ip -4 route replace blackhole default proto 99 table %s\n' "$table"
-       printf 'ip -4 rule add priority %s fwmark %s lookup %s protocol 99\n' "$prio" "$mark" "$table"
-       printf 'ip -4 route replace default %sdev %s src %s proto 99 table %s\n' "${gw4:+via $gw4 }" "$dev4" "$addr4" "$table"
+       printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|$gw4|$dev4|$addr4"
      fi
      if [[ "$want6" == true ]]; then
        addr6="${a6[$((i % ${#a6[@]}))]}"
-       printf 'ip -6 route replace blackhole default proto 99 table %s\n' "$table"
-       printf 'ip -6 rule add priority %s fwmark %s lookup %s protocol 99\n' "$prio" "$mark" "$table"
-       printf 'ip -6 route replace default %sdev %s src %s proto 99 table %s\n' "${gw6:+via $gw6 }" "$dev6" "$addr6" "$table"
+       printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio|$gw6|$dev6|$addr6"
      fi
    done
-   printf '}\n'
-   printf 'case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac\n'
+   cat <<'EGRESS_RUNTIME'
+cleanup_file(){
+ local file="$1" family mark table prio gw dev addr
+ [[ -f "$file" ]] || return 0
+ while IFS='|' read -r family mark table prio gw dev addr; do
+   [[ "$family" == 4 || "$family" == 6 ]] || continue
+   ip -"$family" rule del priority "$prio" fwmark "$mark" lookup "$table" protocol 99 2>/dev/null || :
+   ip -"$family" route del default proto 99 table "$table" 2>/dev/null || :
+   ip -"$family" route del blackhole default proto 99 table "$table" 2>/dev/null || :
+ done <"$file"
+}
+cleanup(){
+ if [[ -f "$OWNED_FILE" ]]; then
+   cleanup_file "$OWNED_FILE"
+   rm -f "$OWNED_FILE"
+ fi
+}
+preflight(){
+ local family="$1" mark="$2" table="$3" prio="$4" mark_hex
+ mark_hex=$(printf '0x%x' "$mark")
+ if ip -"$family" rule show | awk -F: -v p="$prio" '$1+0==p {found=1} END{exit !found}'; then
+   echo "Refusing to use occupied IPv$family rule priority $prio." >&2
+   return 1
+ fi
+ if ip -"$family" rule show | grep -Eq "fwmark (${mark}|${mark_hex})(/|[[:space:]])"; then
+   echo "Refusing to use occupied IPv$family fwmark $mark." >&2
+   return 1
+ fi
+ if ip -"$family" rule show | grep -Eq "lookup (${table})([[:space:]]|$)"; then
+   echo "Refusing to use IPv$family routing table $table already referenced by a rule." >&2
+   return 1
+ fi
+ if ip -"$family" route show table "$table" | grep -q .; then
+   echo "Refusing to use non-empty IPv$family routing table $table." >&2
+   return 1
+ fi
+}
+apply(){
+ local entry family mark table prio gw dev addr tmp
+ cleanup
+ tmp="${OWNED_FILE}.new"
+ mkdir -p "$(dirname "$OWNED_FILE")"
+ : >"$tmp"
+ # Validate every resource before changing any route or rule.
+ for entry in "${OWNED[@]}"; do
+   IFS='|' read -r family mark table prio gw dev addr <<<"$entry"
+   preflight "$family" "$mark" "$table" "$prio"
+   printf '%s\n' "$entry" >>"$tmp"
+ done
+ on_error(){
+   local rc=$?
+   trap - ERR
+   cleanup_file "$tmp"
+   rm -f "$tmp"
+   exit "$rc"
+ }
+ trap on_error ERR
+ while IFS='|' read -r family mark table prio gw dev addr; do
+   ip -"$family" route replace blackhole default proto 99 table "$table"
+   if [[ -n "$gw" ]]; then
+     ip -"$family" route replace default via "$gw" dev "$dev" src "$addr" proto 99 table "$table"
+   else
+     ip -"$family" route replace default dev "$dev" src "$addr" proto 99 table "$table"
+   fi
+   ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
+ done <"$tmp"
+ mv -f "$tmp" "$OWNED_FILE"
+ trap - ERR
+}
+case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac
+EGRESS_RUNTIME
  } >"$EGRESS_SCRIPT.new"
  chmod 0750 "$EGRESS_SCRIPT.new"
  cat >"$EGRESS_SERVICE" <<EOF
