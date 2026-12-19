@@ -614,8 +614,10 @@ begin_transaction(){
  snapshot_managed_file "$SERVICE" service
  systemctl is-active --quiet singbox-H.service && echo active >"$TRANSACTION_DIR/main.active" || :
  systemctl is-active --quiet singbox-H-egress.service && echo active >"$TRANSACTION_DIR/egress.active" || :
+ systemctl is-active --quiet singbox-H-egress.timer && echo active >"$TRANSACTION_DIR/timer.active" || :
  systemctl is-enabled singbox-H.service >"$TRANSACTION_DIR/main.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/main.enabled"
  systemctl is-enabled singbox-H-egress.service >"$TRANSACTION_DIR/egress.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/egress.enabled"
+ systemctl is-enabled singbox-H-egress.timer >"$TRANSACTION_DIR/timer.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/timer.enabled"
  trap 'rollback_transaction $?' EXIT
 }
 restore_managed_file(){
@@ -640,6 +642,7 @@ rollback_transaction(){
  [[ -n "$TRANSACTION_DIR" && "$TRANSACTION_COMMITTED" != true && -d "$TRANSACTION_DIR" ]] || return 0
  trap - EXIT
  set +e
+ systemctl stop singbox-H-egress.timer >/dev/null 2>&1
  systemctl stop singbox-H.service >/dev/null 2>&1
  restore_managed_file config "${CONFIG_DIR}/config.json"
  rm -f "${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
@@ -649,7 +652,13 @@ rollback_transaction(){
  restore_managed_file service "$SERVICE"
  systemctl daemon-reload >/dev/null 2>&1
  restore_unit_enablement singbox-H-egress.service "$TRANSACTION_DIR/egress.enabled"
+ restore_unit_enablement singbox-H-egress.timer "$TRANSACTION_DIR/timer.enabled"
  restore_unit_enablement singbox-H.service "$TRANSACTION_DIR/main.enabled"
+ if [[ -f "$TRANSACTION_DIR/timer.active" ]]; then
+   systemctl start singbox-H-egress.timer >/dev/null 2>&1
+ else
+   systemctl stop singbox-H-egress.timer >/dev/null 2>&1
+ fi
  if [[ -f "$TRANSACTION_DIR/egress.active" ]]; then
    systemctl restart singbox-H-egress.service >/dev/null 2>&1
  else
