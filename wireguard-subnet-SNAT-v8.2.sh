@@ -2429,7 +2429,7 @@ uninstall_all_impl() {
     fi
     for stage_path in "$SVC_FILE" "$TIMER_FILE"; do
         [ "$stage_failed" -eq 0 ] || break
-        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" staged_paths staged_slots || stage_failed=1
+        stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest" || stage_failed=1
         stage_index=$((stage_index + 1))
     done
     for stage_path in "${STATE_DIR}/reserved_ip" "${STATE_DIR}/public_ip_pool_owned" "${STATE_DIR}/last_reconcile" "${STATE_DIR}/reconcile_failed"; do
@@ -2446,7 +2446,7 @@ uninstall_all_impl() {
         return 1
     fi
     systemctl daemon-reload || {
-        restore_staged_uninstall_paths staged_paths staged_slots || err "严重：文件回滚不完整，暂存目录: $uninstall_stage"
+        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：文件回滚不完整，暂存目录: $uninstall_stage"
         restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
         rm -rf "$uninstall_stage" 2>/dev/null || true
