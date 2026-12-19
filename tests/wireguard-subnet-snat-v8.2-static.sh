@@ -684,6 +684,14 @@ grep -Fq '无法禁用接口自启动，保留接口配置并尝试恢复接口'
 disable_failure_block=$(sed -n '/systemctl disable "wg-quick@\${iface}" .*|| {/,/^    }/p' <<< "$delete_order")
 grep -Fq 'start_interface_impl "$iface"' <<< "$disable_failure_block" || fail "interface is not restarted when autostart disable fails"
 grep -Fq '恢复接口配置失败' <<< "$delete_order" || fail "failed nftables reconcile does not restore staged interface config"
+delete_restore_body=$(sed -n '/^restore_deleted_interface_files() {/,/^}/p' "$script")
+[[ -n "$delete_restore_body" ]] || fail "transactional interface deletion restore helper missing"
+grep -Fq 'mv -- "$staged_mapping" "$mapping_file_path"' <<< "$delete_restore_body" || fail "rollback does not restore staged mapping with checked rename"
+grep -Fq 'mv -- "$staged_config" "${CONFIG_DIR}/${iface}.conf"' <<< "$delete_restore_body" || fail "rollback does not restore staged interface config with checked rename"
+grep -Fq 'restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"' <<< "$delete_order" || fail "failed reconcile does not use checked file restoration"
+grep -Fq '禁止启动缺少配置的接口' <<< "$delete_order" || fail "rollback failure may start an interface without restored config"
+if grep -Fq 'mv "$staged_mapping" "$mf" || true' <<< "$delete_order"; then fail "mapping restoration failure is still suppressed"; fi
+pass "interface deletion rollback checks both staged-file restores and fails closed before interface restart"
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 create_body=$(sed -n '/^create_interface_impl() {/,/^}/p' "$script")
 grep -Fq 'while true; do' <<< "$create_body" || fail "server tunnel IP prompt does not allow retry after invalid input"
