@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-ROOT="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT/singbox-H.sh"
-VALIDATOR="\${1:?usage: test-singbox-H-generated-config.sh /path/to/sing-box}"
+VALIDATOR="${1:?usage: test-singbox-H-generated-config.sh /path/to/sing-box}"
 [[ -x "$VALIDATOR" ]] || { echo "sing-box validator is not executable" >&2; exit 1; }
 
 source "$SCRIPT"
 tmp="$(mktemp -d)"
-trap 'status=$?; if (( status != 0 )); then printf "Generated-config test aborted: inbound=%s outbound=%s status=%s\n" "\${INBOUND_TYPE:-unset}" "\${OUTBOUND_TYPE:-unset}" "$status" >&2; fi; rm -rf "$tmp"' EXIT
+trap 'status=$?; if (( status != 0 )); then printf "Generated-config test aborted: inbound=%s outbound=%s status=%s\n" "${INBOUND_TYPE:-unset}" "${OUTBOUND_TYPE:-unset}" "$status" >&2; fi; rm -rf "$tmp"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout "$tmp/key.pem" -out "$tmp/cert.pem" \
   -subj '/CN=example.com' -days 1 >/dev/null 2>&1
