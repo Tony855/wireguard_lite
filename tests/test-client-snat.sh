@@ -41,3 +41,17 @@ if wg_client_snat_add_config "$CONF" 10.20.0.999 203.0.113.13 eth0 2>/dev/null; 
   echo "invalid client IPv4 accepted" >&2; exit 1
 fi
 echo "client SNAT lifecycle config tests passed"
+
+# Legacy configs without marker comments still expose the exact interface in PostDown.
+cat > "$CONF" <<'EOF'
+[Interface]
+Address = 10.20.0.1/24
+PostDown = iptables -t nat -D POSTROUTING -s 10.20.0.4/32 -o ens3 -j SNAT --to-source 203.0.113.14
+EOF
+[[ "$(wg_client_snat_find_iface "$CONF" 10.20.0.4 203.0.113.14)" == "ens3" ]]
+# Marker metadata takes precedence when present.
+cat >> "$CONF" <<'EOF'
+# WG_CLIENT_SNAT client=10.20.0.4 nat=203.0.113.14 iface=eth0
+PostDown = iptables -t nat -D POSTROUTING -s 10.20.0.4/32 -o eth0 -j SNAT --to-source 203.0.113.14
+EOF
+[[ "$(wg_client_snat_find_iface "$CONF" 10.20.0.4 203.0.113.14)" == "eth0" ]]
