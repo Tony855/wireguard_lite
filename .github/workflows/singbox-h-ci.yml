@@ -66,6 +66,18 @@ jobs:
             jq --arg strategy "$strategy" '(.endpoints[] | select(.tag == "wg-endpoint") | .domain_resolver.strategy) = $strategy' tests/fixtures/singbox-H-smoke.json > "$fixture"
             "$RUNNER_TEMP/sing-box-bin" check -c "$fixture"
           done
+          multi_peer_fixture="$RUNNER_TEMP/singbox-H-multi-peer.json"
+          jq '
+            (.endpoints[] | select(.tag == "wg-endpoint") | .peers[0].allowed_ips) = ["10.66.0.2/32", "fd66::2/128"] |
+            (.endpoints[] | select(.tag == "wg-endpoint") | .peers) += [{
+              address: "192.0.2.3",
+              port: 51822,
+              public_key: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+              allowed_ips: ["10.66.0.3/32", "fd66::3/128"],
+              persistent_keepalive_interval: 25
+            }]
+          ' tests/fixtures/singbox-H-smoke.json > "$multi_peer_fixture"
+          "$RUNNER_TEMP/sing-box-bin" check -c "$multi_peer_fixture"
       - name: Verify legacy Mihomo script is unchanged
         run: |
           git fetch origin main --depth=1
