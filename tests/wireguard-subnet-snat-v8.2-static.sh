@@ -268,6 +268,26 @@ persistence_unit_owned "$unit_fixture/legacy.timer" timer || fail "legacy timer 
 if persistence_unit_owned "$unit_fixture/legacy.timer" service; then fail "timer unit accepted as service"; fi
 rm -rf "$unit_fixture"
 pass "systemd unit ownership accepts managed/legacy units and rejects foreign units"
+# Unit snapshot restoration must atomically restore owned files or remove
+# files that did not exist before a failed first-time installation.
+unit_restore_fixture=$(mktemp -d)
+printf '%s\\n' 'old-service-unit' > "$unit_restore_fixture/backup.service"
+printf '%s\\n' 'new-service-unit' > "$unit_restore_fixture/current.service"
+restore_persistence_unit_snapshot "$unit_restore_fixture/current.service" "$unit_restore_fixture/backup.service" 1 || fail "existing service unit snapshot restore failed"
+grep -Fqx 'old-service-unit' "$unit_restore_fixture/current.service" || fail "old service unit snapshot was not restored"
+printf '%s\\n' 'new-timer-unit' > "$unit_restore_fixture/new.timer"
+restore_persistence_unit_snapshot "$unit_restore_fixture/new.timer" "$unit_restore_fixture/absent.timer" 0 || fail "new timer unit rollback failed"
+[ ! -e "$unit_restore_fixture/new.timer" ] || fail "new timer unit survived rollback despite no previous file"
+rm -rf "$unit_restore_fixture"
+pass "systemd unit snapshot restoration covers replacement and first-install rollback"
+
+install_service_transaction_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
+grep -Fq 'rollback_persistence_install' <<< "$install_service_transaction_body" || fail "systemd install transaction rollback helper is not used"
+grep -Fq 'previous.service' <<< "$install_service_transaction_body" || fail "systemd service unit snapshot missing"
+grep -Fq 'previous.timer' <<< "$install_service_transaction_body" || fail "systemd timer unit snapshot missing"
+grep -Fq 'sync -d "$stage_dir/$SVC_NAME.service"' <<< "$install_service_transaction_body" || fail "staged service unit is not synced before replacement"
+grep -Fq 'activate_persistence_service "$SVC_NAME" ||' <<< "$install_service_transaction_body" || fail "systemd install transaction does not gate commit on first reconcile"
+pass "systemd install/update stages both units and restores prior service state on failure"
 
 install_service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 activation_body=$(sed -n '/^activate_persistence_service() {/,/^}/p' "$script")
