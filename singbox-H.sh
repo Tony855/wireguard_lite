@@ -13,6 +13,7 @@ EGRESS_SCRIPT="/usr/local/libexec/singbox-H-egress"
 EGRESS_SERVICE="/etc/systemd/system/singbox-H-egress.service"
 EGRESS_TIMER="/etc/systemd/system/singbox-H-egress.timer"
 STATE_DIR="/var/lib/singbox-H"
+PROBE_STATE_FILE="${STATE_DIR}/egress-probe-state.tsv"
 LOG_DIR="/var/log/singbox-H"
 MARK_BASE=5898240
 TABLE_BASE=59000
@@ -23,6 +24,9 @@ EGRESS_MODE="${EGRESS_MODE:-auto}" # auto|ipv4|ipv6|dual
 EGRESS_IPV4="${EGRESS_IPV4:-}"
 EGRESS_IPV6="${EGRESS_IPV6:-}"
 PUBLIC_IPV4="${PUBLIC_IPV4:-}"
+EGRESS_PROBE_TARGETS4="${EGRESS_PROBE_TARGETS4:-1.1.1.1:443,8.8.8.8:443,9.9.9.9:443}"
+EGRESS_PROBE_TARGETS6="${EGRESS_PROBE_TARGETS6:-[2606:4700:4700::1111]:443,[2001:4860:4860::8888]:443,[2620:fe::fe]:443}"
+EGRESS_PROBE_FAILURE_THRESHOLD="${EGRESS_PROBE_FAILURE_THRESHOLD:-2}"
 
 log(){ printf '[%s] %s\n' "$1" "$2"; }
 die(){ log ERROR "$*"; exit 1; }
@@ -169,10 +173,11 @@ prepare_egress(){
      fi
    fi
    printf 'CONFIG_FILE=%q\n' "$CONFIG_FILE"
-   printf 'PROBE_STATE_FILE=%q\n' "$STATE_DIR/egress-probe-state.tsv"
-   printf 'PROBE_TARGETS4=%q\n' '1.1.1.1:443,8.8.8.8:443,9.9.9.9:443'
-   printf 'PROBE_TARGETS6=%q\n' '[2606:4700:4700::1111]:443,[2001:4860:4860::8888]:443,[2620:fe::fe]:443'
-   printf 'PROBE_FAILURE_THRESHOLD=2\n'
+   [[ "$EGRESS_PROBE_FAILURE_THRESHOLD" =~ ^[1-9][0-9]{0,2}$ ]] || die "EGRESS_PROBE_FAILURE_THRESHOLD must be an integer from 1 to 999."
+   printf 'PROBE_STATE_FILE=%q\n' "$PROBE_STATE_FILE"
+   printf 'PROBE_TARGETS4=%q\n' "$EGRESS_PROBE_TARGETS4"
+   printf 'PROBE_TARGETS6=%q\n' "$EGRESS_PROBE_TARGETS6"
+   printf 'PROBE_FAILURE_THRESHOLD=%q\n' "$EGRESS_PROBE_FAILURE_THRESHOLD"
    printf 'SINGBOX_BIN=%q\n' "$BIN"
    [[ "$EGRESS_MODE" == ipv6 ]] && endpoint_allow4=false || endpoint_allow4=true
    [[ "$EGRESS_MODE" == ipv4 ]] && endpoint_allow6=false || endpoint_allow6=true
@@ -226,24 +231,24 @@ probe_failure_count(){
  [[ -f "$PROBE_STATE_FILE" ]] || { printf '0'; return; }
  awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {n=$3} END{print n+0}' "$PROBE_STATE_FILE"
 }
-set_probe_failure_count(){
- local family="$1" mark="$2" count="$3" tmp
+write_probe_state(){
+ local family="$1" mark="$2" count="$3" result="$4" tmp checked_at
  tmp="${PROBE_STATE_FILE}.new"
+ checked_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
  mkdir -p "$(dirname "$PROBE_STATE_FILE")"
  if [[ -f "$PROBE_STATE_FILE" ]]; then
    awk -F'|' -v f="$family" -v m="$mark" '!( $1==f && $2==m )' "$PROBE_STATE_FILE" >"$tmp"
  else
    : >"$tmp"
  fi
- printf '%s|%s|%s\n' "$family" "$mark" "$count" >>"$tmp"
+ printf '%s|%s|%s|%s|%s\n' "$family" "$mark" "$count" "$result" "$checked_at" >>"$tmp"
  mv -f "$tmp" "$PROBE_STATE_FILE"
 }
+set_probe_failure_count(){
+ write_probe_state "$1" "$2" "$3" failed
+}
 clear_probe_failure_count(){
- local family="$1" mark="$2" tmp
- [[ -f "$PROBE_STATE_FILE" ]] || return 0
- tmp="${PROBE_STATE_FILE}.new"
- awk -F'|' -v f="$family" -v m="$mark" '!( $1==f && $2==m )' "$PROBE_STATE_FILE" >"$tmp"
- if [[ -s "$tmp" ]]; then mv -f "$tmp" "$PROBE_STATE_FILE"; else rm -f "$tmp" "$PROBE_STATE_FILE"; fi
+ write_probe_state "$1" "$2" 0 success
 }
 delete_working_route(){
  local family="$1" table="$2" gw="$3" dev="$4" addr="$5"
@@ -926,7 +931,7 @@ install_service(){
  [[ -x "$BIN" ]] || install_singbox
 }
 diagnose_wireguard(){
- local family mark table prio gw dev addr role mark_hex
+ local family mark table prio gw dev addr role mark_hex probe_record probe_count probe_result probe_time
  printf '\nWireGuard Endpoint diagnostics (not a handshake success check):\n'
  if [[ -s "$CONFIG_FILE" ]] && command -v jq >/dev/null 2>&1; then
    jq -r '.endpoints[]? | select(.tag=="wg-endpoint") | "  Endpoint: " + .tag + "\n  Peer: " + ((.peers[0].address // "<unset>")|tostring) + ":" + ((.peers[0].port // 0)|tostring) + "\n  Resolver strategy: " + (.domain_resolver.strategy // "not configured")' "$CONFIG_FILE" || true
@@ -940,6 +945,16 @@ diagnose_wireguard(){
      printf '  IPv%s Endpoint policy (mark=%s table=%s priority=%s):\n' "$family" "$mark" "$table" "$prio"
      ip -"$family" rule show | grep -E "fwmark ($mark|$mark_hex)(/|[[:space:]])" || echo "    policy rule missing"
      ip -"$family" route show table "$table" || echo "    route table unavailable"
+     probe_record=""
+     if [[ -s "$PROBE_STATE_FILE" ]]; then
+       probe_record=$(awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {print $3 "|" $4 "|" $5; exit}' "$PROBE_STATE_FILE")
+     fi
+     if [[ -z "$probe_record" ]]; then
+       printf '    IPv%s physical egress probe: no result recorded yet\n' "$family"
+     else
+       IFS='|' read -r probe_count probe_result probe_time <<<"$probe_record"
+       printf '    IPv%s physical egress probe: %s (consecutive failures=%s, last check=%s)\n' "$family" "$probe_result" "$probe_count" "$probe_time"
+     fi
    done <"$STATE_DIR/egress-owned.tsv"
  else
    echo "  Dynamic Endpoint ownership state unavailable."
