@@ -139,7 +139,7 @@ bash -c '
   printf cert >"$tmp"
   [[ "$(validate_service_file "$tmp" "TLS certificate")" == "$(realpath -e "$tmp")" ]]
   realpath(){ printf "/home/example/cert.pem"; }
-  if validate_service_file fake-home "TLS certificate" >/dev/null 2>&1; then
+  if validate_service_file /tmp/fake-home "TLS certificate" >/dev/null 2>&1; then
     echo "home-backed TLS certificate path unexpectedly accepted" >&2
     exit 1
   fi
