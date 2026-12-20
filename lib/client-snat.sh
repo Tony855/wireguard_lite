@@ -69,3 +69,24 @@ wg_client_snat_remove_runtime() {
         iptables -t nat -D POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" || return 1
     done
 }
+wg_client_snat_find_iface() {
+    local config="${1:-}" client_ip="${2:-}" nat_ip="${3:-}"
+    wg_ip_pool_validate_ipv4 "$client_ip" && wg_ip_pool_validate_ipv4 "$nat_ip" || return 2
+    [[ -f "$config" ]] || return 1
+    awk -v client="$client_ip" -v nat="$nat_ip" '
+        index($0, "# WG_CLIENT_SNAT client=" client " ") {
+            if (match($0, /iface=[^ ]+/)) {
+                print substr($0, RSTART+6, RLENGTH-6)
+                found=1
+                exit
+            }
+        }
+        /^PostDown[[:space:]]*=/ && index($0, "-s " client "/32") && index($0, "--to-source " nat) {
+            line=$0
+            sub(/^.* -o /, "", line)
+            split(line, fields, /[[:space:]]+/)
+            if (fields[1] != "") legacy_iface=fields[1]
+        }
+        END { if (!found && legacy_iface != "") print legacy_iface }
+    ' "$config"
+}
