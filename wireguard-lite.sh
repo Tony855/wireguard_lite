@@ -475,18 +475,30 @@ delete_client() {
     # 备份配置
     backup_config
 
-    # 从服务器配置中移除Peer
-    tmp_conf=$(mktemp /tmp/wg_conf.XXXXXX)
+    # 按 Peer 区块删除指定客户端，完整保留 [Interface] 和其他 Peer。
+    tmp_conf=$(mktemp "$CONFIG_DIR/$FIXED_IFACE.conf.delete.XXXXXX") || return 1
     awk -v client="$client_name" '
-        BEGIN { skip = 0 }
-        /^\[Peer\]/ { 
-            if (skip) { skip = 0 }
-            else { save = 1 }
+        function flush_peer(   i, drop) {
+            if (!in_peer) return
+            drop = 0
+            for (i = 1; i <= count; i++) {
+                if (peer[i] == "# " client) drop = 1
+            }
+            if (!drop) for (i = 1; i <= count; i++) print peer[i]
+            delete peer
+            count = 0
+            in_peer = 0
         }
-        /^# '${client_name}'$/ { skip = 1; next }
-        skip { next }
-        { if (save) print }
-    ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf"
+        /^\[Peer\][[:space:]]*$/ {
+            flush_peer()
+            in_peer = 1
+            peer[++count] = $0
+            next
+        }
+        in_peer { peer[++count] = $0; next }
+        { print }
+        END { flush_peer() }
+    ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf" || { rm -f "$tmp_conf"; return 1; }
 
     # 通过客户端隧道地址移除该客户端的持久化 SNAT 规则；不扫描或删除其他客户端规则。
     if [ -n "$client_nat_ip" ]; then
