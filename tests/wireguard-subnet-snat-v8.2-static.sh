@@ -284,10 +284,10 @@ pass "systemd unit snapshot restoration covers replacement and first-install rol
 # a mocked systemctl, including preservation of snapshots when state recovery fails.
 systemd_rollback_fixture=$(mktemp -d)
 mkdir -p "$systemd_rollback_fixture/stage"
-printf '%s\\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
-printf '%s\\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
-printf '%s\\n' 'new-service' > "$systemd_rollback_fixture/service"
-printf '%s\\n' 'new-timer' > "$systemd_rollback_fixture/timer"
+printf '%s\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
+printf '%s\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
+printf '%s\n' 'new-service' > "$systemd_rollback_fixture/service"
+printf '%s\n' 'new-timer' > "$systemd_rollback_fixture/timer"
 (
     systemctl_calls=()
     systemctl() { systemctl_calls+=("$*"); return 0; }
@@ -300,10 +300,10 @@ printf '%s\\n' 'new-timer' > "$systemd_rollback_fixture/timer"
     [[ " ${systemctl_calls[*]} " == *" enable wg-subnet-test.service "* ]] || exit 1
 ) || fail "systemd rollback did not restore both units and prior active/enabled state"
 mkdir -p "$systemd_rollback_fixture/stage"
-printf '%s\\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
-printf '%s\\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
-printf '%s\\n' 'new-service' > "$systemd_rollback_fixture/service"
-printf '%s\\n' 'new-timer' > "$systemd_rollback_fixture/timer"
+printf '%s\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
+printf '%s\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
+printf '%s\n' 'new-service' > "$systemd_rollback_fixture/service"
+printf '%s\n' 'new-timer' > "$systemd_rollback_fixture/timer"
 (
     fail_restore=1
     systemctl() {
