@@ -816,6 +816,14 @@ forget_managed_interface wg0 "$owned_state" || fail "cannot forget removed inter
 if grep -Fxq wg0 "$owned_state/managed_interfaces" 2>/dev/null; then fail "removed interface remains in ownership manifest"; fi
 rm -rf "$owned_config" "$owned_state"
 pass "managed interface manifest and legacy ownership discovery"
+list_interfaces_body=$(sed -n '/^list_wg_interfaces() {/,/^}/p' "$script")
+grep -Fq 'list_managed_interfaces "$config_root" "$state_root"' <<< "$list_interfaces_body" || fail "interactive interface list bypasses ownership manifest"
+grep -Fq '[ -f "$config_root/$iface.conf" ] || continue' <<< "$list_interfaces_body" || fail "interactive interface list includes stale manifest entries"
+add_downstream_body=$(sed -n '/^add_downstream_impl() {/,/^}/p' "$script")
+delete_downstream_body=$(sed -n '/^delete_downstream_impl() {/,/^}/p' "$script")
+grep -Fq 'is_managed_interface "$iface"' <<< "$add_downstream_body" || fail "adding downstream mapping does not enforce interface ownership"
+grep -Fq 'is_managed_interface "$iface"' <<< "$delete_downstream_body" || fail "deleting downstream mapping does not enforce interface ownership"
+pass "interactive and downstream mutations are restricted to owned WireGuard interfaces"
 
 mock_service_active=1
 mock_link_exists=1
