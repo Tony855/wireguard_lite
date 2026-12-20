@@ -24,7 +24,10 @@ esac
 IP
 cat >"$TMP/bin/journalctl" <<'JOURNAL'
 #!/usr/bin/env bash
-printf '%s\n' 'ERROR endpoint/wireguard[wg-endpoint]: failed to send handshake initiation: network is unreachable'
+printf '%s\n' \
+  'ERROR endpoint/wireguard[wg-endpoint]: failed to send handshake initiation: network is unreachable' \
+  'WARN endpoint/wireguard[wg-endpoint]: failed to resolve peer endpoint: lookup wg.example.net: no such host' \
+  'WARN wireguard: Handshake did not complete after 5 seconds, retrying'
 JOURNAL
 chmod +x "$TMP/bin/"*
 export PATH="$TMP/bin:$PATH"
@@ -51,4 +54,10 @@ grep -q 'IPv6 Endpoint policy' <<<"$output"
 grep -q 'IPv4 physical egress probe: success' <<<"$output"
 grep -q 'IPv6 physical egress probe: failed' <<<"$output"
 grep -q 'failed to send handshake initiation' <<<"$output"
+grep -q 'DNS/Endpoint resolution:' <<<"$output"
+grep -q 'no such host' <<<"$output"
+grep -q 'Physical route/socket send:' <<<"$output"
+grep -q 'Handshake retry/failure events:' <<<"$output"
+grep -q 'Handshake did not complete after 5 seconds' <<<"$output"
+grep -q 'not a handshake verdict' <<<"$output"
 printf 'singbox-H WireGuard diagnostics simulation passed\n'
