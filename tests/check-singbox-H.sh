@@ -142,6 +142,7 @@ jq -e 'all(.outbounds[]; .tag != "direct" or (.domain_resolver | not))' "$ROOT/t
 
 bash "$ROOT/tests/test-singbox-H-egress-runtime.sh"
 bash "$ROOT/tests/test-singbox-H-wireguard-peers.sh"
+bash "$ROOT/tests/test-singbox-H-multiport-routing.sh"
 bash "$ROOT/tests/test-singbox-H-status.sh"
 bash -c '
   set -Eeuo pipefail
