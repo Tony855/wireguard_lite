@@ -836,6 +836,11 @@ create_config(){
  WIREGUARD_NEEDS_BOOTSTRAP_DNS=false
  if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
    wireguard_endpoint=$(build_wireguard_endpoint)
+   # Command substitution runs the builder in a subshell; derive the bootstrap
+   # requirement from its returned endpoint instead of relying on lost globals.
+   if jq -e 'has("domain_resolver")' <<<"$wireguard_endpoint" >/dev/null; then
+     WIREGUARD_NEEDS_BOOTSTRAP_DNS=true
+   fi
    endpoints+=("$wireguard_endpoint")
  fi
  if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
