@@ -7,6 +7,7 @@ IP_POOL_DIR="$CONFIG_DIR/ip-pools"
 PUBLIC_IP_FILE="$IP_POOL_DIR/public_ips.txt"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/public-ip-pool.sh"
+source "$SCRIPT_DIR/lib/client-snat.sh"
 WG_IP_POOL_DIR="$IP_POOL_DIR"
 FIXED_IFACE="wg0"  # 固定接口名称
 SUBNET="10.199.199.0/24"  # 固定子网
@@ -359,24 +360,16 @@ EOF
             return 1
         }
         
-        # 添加独立SNAT规则
-        rule_up="iptables -t nat -I POSTROUTING 1 -s $client_ip/32 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        rule_down="iptables -t nat -D POSTROUTING -s $client_ip/32 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        
-        # 检查规则是否存在
-        if ! grep -qF "PostUp = $rule_up" "$tmp_conf"; then
-            awk -v rule="$rule_up" '/PostUp =/ && !modif {print; print "PostUp = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
+        # 以客户端隧道地址为唯一键，持久化精确的 PostUp/PostDown 规则。
+        if ! wg_client_snat_add_config "$tmp_conf" "$client_ip" "$client_nat_ip" "$ext_if"; then
+            echo "错误: 无法持久化客户端 SNAT 规则"
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
+            return 1
         fi
-        
-        if ! grep -qF "PostDown = $rule_down" "$tmp_conf"; then
-            awk -v rule="$rule_down" '/PostDown =/ && !modif {print; print "PostDown = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
-        fi
-        
-        if ! eval "$rule_up"; then
-            echo "错误: iptables规则添加失败"
-            log "iptables规则添加失败"
+
+        if ! wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if"; then
+            echo "错误: iptables 规则添加失败"
+            wg_client_snat_remove_config "$tmp_conf" "$client_ip"
             [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
             return 1
         fi
@@ -473,24 +466,43 @@ delete_client() {
         { if (save) print }
     ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf"
 
-    # 删除关联的iptables规则
-    ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
-    nat_ips=$(iptables-save -t nat | grep "SNAT --to-source" | grep " -s $client_ip/32 " | awk '{print $NF}')
-    for nat_ip in $nat_ips; do
-        iptables -t nat -D POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip"
-    done
+    # 通过客户端隧道地址移除该客户端的持久化 SNAT 规则；不扫描或删除其他客户端规则。
+    if [ -n "$client_nat_ip" ]; then
+        ext_if=$(awk -v client="$client_ip" '
+            index($0, "# WG_CLIENT_SNAT client=" client " ") {
+                if (match($0, /iface=[^ ]+/)) { print substr($0, RSTART+6, RLENGTH-6); exit }
+            }
+        ' "$CONFIG_DIR/$FIXED_IFACE.conf")
+        if [ -n "$ext_if" ] && ! wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if"; then
+            echo "错误: 无法删除客户端 SNAT 规则，保留客户端配置以便恢复"
+            rm -f "$tmp_conf"
+            return 1
+        fi
+        wg_client_snat_remove_config "$tmp_conf" "$client_ip" || { rm -f "$tmp_conf"; return 1; }
+    fi
 
-    # 保存配置
-    mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
-    
-    # 删除客户端文件并释放该客户端独占的池内公网IP
+    # 先原子替换服务端配置并验证动态加载；失败时恢复原配置。
+    local original_conf="$CONFIG_DIR/$FIXED_IFACE.conf"
+    local rollback_conf
+    rollback_conf="$(mktemp "${original_conf}.rollback.XXXXXX")" || { rm -f "$tmp_conf"; return 1; }
+    cp -p "$original_conf" "$rollback_conf" || { rm -f "$tmp_conf" "$rollback_conf"; return 1; }
+    chmod 600 "$tmp_conf"
+    mv "$tmp_conf" "$original_conf"
+    if ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
+        mv "$rollback_conf" "$original_conf"
+        wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null || true
+        if [ -n "$client_nat_ip" ] && [ -n "$ext_if" ]; then
+            wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        fi
+        echo "错误: 配置重载失败，已回滚并保留客户端"
+        return 1
+    fi
+    rm -f "$rollback_conf"
+
     rm -f "$client_file" "${client_file}.png"
     if [ -n "$client_nat_ip" ]; then
         wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip" || log "客户端公网IP释放失败: $client_nat_ip"
     fi
-    
-    # 重新加载配置
-    wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null
     
     echo "客户端 $client_name 已删除"
     log "客户端删除成功: $client_name"
