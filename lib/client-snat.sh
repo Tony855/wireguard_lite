@@ -58,8 +58,16 @@ wg_client_snat_remove_config() {
 wg_client_snat_apply() {
     local client_ip="$1" nat_ip="$2" ext_if="$3"
     wg_client_snat_validate "$client_ip" "$nat_ip" "$ext_if" || return 2
-    iptables -t nat -C POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" 2>/dev/null ||
-        iptables -t nat -I POSTROUTING 1 -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip"
+    local check_status
+    if iptables -t nat -C POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" 2>/dev/null; then
+        return 0
+    else
+        check_status=$?
+    fi
+    # Only exit status 1 means the exact rule is absent. Any other status
+    # indicates an iptables error and must not trigger a potentially unsafe insert.
+    [[ "$check_status" -eq 1 ]] || return "$check_status"
+    iptables -t nat -I POSTROUTING 1 -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip"
 }
 
 wg_client_snat_remove_runtime() {
