@@ -52,7 +52,7 @@ export MOCK_PROBE_RESULT=0
 probe_egress 4 5898260 192.0.2.10
 grep -Fq -- '4 5898260 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
 check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
-[[ ! -s "$PROBE_STATE_FILE" ]]
+grep -Eq '^4\|5898260\|0\|success\|' "$PROBE_STATE_FILE"
 
 # A single failed probe is tolerated; the second consecutive failure deletes
 # only the exact owned route and leaves the blackhole as the sole route.
@@ -65,7 +65,7 @@ grep -Fq -- '-4 route del default via 192.0.2.1 dev eth0 src 192.0.2.10 metric 1
 [[ "$(probe_failure_count 4 5898260)" == 2 ]]
 export MOCK_PROBE_RESULT=0
 check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
-[[ ! -s "$PROBE_STATE_FILE" ]]
+grep -Eq '^4\|5898260\|0\|success\|' "$PROBE_STATE_FILE"
 
 printf '%s\n' 'default via 192.0.2.1 dev eth0 proto dhcp' >"$MOCK_STATE/route4"
 printf '%s\n' 'default via 2001:db8:1::1 dev eth0 proto ra' >"$MOCK_STATE/route6"
