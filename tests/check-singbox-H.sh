@@ -15,6 +15,10 @@ grep -q 'action:"route"' "$SCRIPT"
 grep -q 'action:"reject"' "$SCRIPT"
 grep -q 'hysteria2|tuic|anytls' "$SCRIPT"
 grep -q 'build_wireguard_endpoint' "$SCRIPT"
+grep -q 'Number of WireGuard client peers' "$SCRIPT"
+grep -q 'Peer .* AllowedIPs' "$SCRIPT"
+grep -q 'AllowedIPs overlap across WireGuard peers' "$SCRIPT"
+grep -q 'Duplicate WireGuard peer public key' "$SCRIPT"
 grep -q 'WIREGUARD_NEEDS_BOOTSTRAP_DNS=true' "$SCRIPT"
 grep -q 'domain_resolver:{server:"wg-bootstrap",strategy:$resolverStrategy}' "$SCRIPT"
 grep -q 'type:"local",tag:"wg-bootstrap",prefer_go:false' "$SCRIPT"
@@ -62,7 +66,7 @@ grep -q 'wireguard):' "$SCRIPT"
 grep -q 'WireGuard inbound requires a listen UDP port' "$SCRIPT"
 grep -q 'one endpoint cannot safely represent two independent tunnel roles' "$SCRIPT"
 grep -q 'WireGuard inbound provides one UDP listener' "$SCRIPT"
-grep -q 'Server-side WireGuard requires explicit peer AllowedIPs' "$SCRIPT"
+grep -q 'Server-side WireGuard requires explicit AllowedIPs for every client peer' "$SCRIPT"
 grep -q 'default routes for configured address families' "$SCRIPT"
 grep -q 'IPv4 AllowedIPs .* require an IPv4 local tunnel address' "$SCRIPT"
 grep -q 'IPv6 AllowedIPs .* require an IPv6 local tunnel address' "$SCRIPT"
@@ -137,6 +141,7 @@ jq -e '.endpoints[] | select(.tag == "wg-endpoint") | .domain_resolver.server ==
 jq -e 'all(.outbounds[]; .tag != "direct" or (.domain_resolver | not))' "$ROOT/tests/fixtures/singbox-H-smoke.json" >/dev/null
 
 bash "$ROOT/tests/test-singbox-H-egress-runtime.sh"
+bash "$ROOT/tests/test-singbox-H-wireguard-peers.sh"
 bash "$ROOT/tests/test-singbox-H-status.sh"
 bash -c '
   set -Eeuo pipefail
