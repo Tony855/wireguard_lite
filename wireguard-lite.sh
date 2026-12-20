@@ -587,19 +587,36 @@ delete_client() {
         return 1
     fi
     if ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
-        mv "$rollback_conf" "$original_conf"
-        wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null || true
-        if [ -n "$client_nat_ip" ] && [ -n "$ext_if" ]; then
-            wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        if ! mv "$rollback_conf" "$original_conf"; then
+            log "严重错误: 客户端删除后配置回滚文件无法恢复: $rollback_conf"
+            [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+            echo "严重错误: 配置重载失败且原配置恢复失败；回滚副本保留在 $rollback_conf"
+            return 1
         fi
-        echo "错误: 配置重载失败，已回滚并保留客户端"
+        if ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
+            log "严重错误: 客户端删除回滚后的 WireGuard 运行时同步失败: $FIXED_IFACE"
+            [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+            echo "严重错误: 原配置已恢复，但 WireGuard 运行时恢复失败；请检查接口状态"
+            return 1
+        fi
+        if [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] &&
+           ! wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if"; then
+            log "严重错误: 客户端删除回滚后 SNAT 恢复失败: $client_ip $client_nat_ip $ext_if"
+            echo "严重错误: 原配置已恢复，但客户端 SNAT 恢复失败"
+            return 1
+        fi
+        rm -f "$rollback_conf"
+        echo "错误: 配置重载失败，已恢复原配置与客户端 SNAT"
         return 1
     fi
     rm -f "$rollback_conf"
 
     rm -f "$client_file" "${client_file}.png"
     if [ -n "$client_nat_ip" ]; then
-        wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip" || log "客户端公网IP释放失败: $client_nat_ip"
+        if ! wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip"; then
+            log "客户端已删除，但公网IP占用记录释放失败: $client_nat_ip"
+            echo "警告: 客户端已删除，但公网IP $client_nat_ip 的占用记录未释放；请检查对应接口 used_ips.txt"
+        fi
     fi
     
     echo "客户端 $client_name 已删除"
