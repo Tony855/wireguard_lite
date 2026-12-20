@@ -128,4 +128,28 @@ fi
 unset IPTABLES_DELETE_FAIL
 wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0
 
+# Client artifact cleanup must report rm failures so callers can retain IP reservations.
+CLIENT_ARTIFACT="$TMP/client-cleanup/client.conf"
+mkdir -p "$(dirname "$CLIENT_ARTIFACT")"
+printf 'client config\\n' > "$CLIENT_ARTIFACT"
+printf 'png\\n' > "${CLIENT_ARTIFACT}.png"
+wg_client_snat_remove_client_files "$CLIENT_ARTIFACT"
+[[ ! -e "$CLIENT_ARTIFACT" && ! -e "${CLIENT_ARTIFACT}.png" ]]
+cat > "$MOCK_BIN/rm" <<'MOCK_RM'
+#!/usr/bin/env bash
+case "$*" in
+  *client-cleanup-fail*) exit 1 ;;
+esac
+exec /bin/rm "$@"
+MOCK_RM
+chmod +x "$MOCK_BIN/rm"
+FAIL_ARTIFACT="$TMP/client-cleanup-fail.conf"
+printf 'client config\\n' > "$FAIL_ARTIFACT"
+if PATH="$MOCK_BIN:$PATH" wg_client_snat_remove_client_files "$FAIL_ARTIFACT"; then
+  echo "client artifact cleanup failure was incorrectly reported as success" >&2; exit 1
+fi
+[[ -e "$FAIL_ARTIFACT" ]] || {
+  echo "failed cleanup unexpectedly removed the artifact" >&2; exit 1
+}
+
 echo "client SNAT lifecycle tests passed"
