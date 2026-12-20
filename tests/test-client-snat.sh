@@ -194,6 +194,63 @@ PATH="$EXACT_MOCK_BIN:$PATH" wg_client_snat_remove_runtime 10.20.0.2 203.0.113.6
 grep -q -- '-s 10.20.0.2/32' "$EXACT_DELETE_LOG"
 ! grep -q -- '-s 10.20.0.3/32' "$EXACT_DELETE_LOG"
 
+# Verify the delete rollback helper restores the old config and reports
+# runtime-sync/SNAT restoration failures independently.
+RESTORE_MOCK_BIN="$TMP/restore-mock-bin"
+mkdir -p "$RESTORE_MOCK_BIN"
+cat > "$RESTORE_MOCK_BIN/wg" <<'MOCK_WG'
+#!/usr/bin/env bash
+[[ "\${1:-}" == "syncconf" ]] || exit 2
+[[ "\${WG_SYNC_FAIL:-0}" == "1" ]] && exit 1
+exit 0
+MOCK_WG
+cat > "$RESTORE_MOCK_BIN/wg-quick" <<'MOCK_WG_QUICK'
+#!/usr/bin/env bash
+[[ "\${1:-}" == "strip" ]] || exit 2
+printf 'mock-interface-config\n'
+MOCK_WG_QUICK
+chmod +x "$RESTORE_MOCK_BIN/wg" "$RESTORE_MOCK_BIN/wg-quick"
+RESTORE_ORIGINAL="$TMP/rollback-success/wg0.conf"
+RESTORE_BACKUP="$TMP/rollback-success/wg0.rollback"
+mkdir -p "$(dirname "$RESTORE_ORIGINAL")"
+printf 'new config\n' > "$RESTORE_ORIGINAL"
+printf 'old config\n' > "$RESTORE_BACKUP"
+PATH="$RESTORE_MOCK_BIN:$PATH" WG_SYNC_FAIL=0 wg_client_snat_restore_delete_transaction wg0 "$RESTORE_ORIGINAL" "$RESTORE_BACKUP" 10.20.0.8 203.0.113.80 eth0
+grep -qxF 'old config' "$RESTORE_ORIGINAL"
+
+# If the restored config cannot be synced, keep it and attempt to restore SNAT.
+RESTORE_ORIGINAL="$TMP/rollback-sync-fail/wg0.conf"
+RESTORE_BACKUP="$TMP/rollback-sync-fail/wg0.rollback"
+mkdir -p "$(dirname "$RESTORE_ORIGINAL")"
+printf 'new config\n' > "$RESTORE_ORIGINAL"
+printf 'old config\n' > "$RESTORE_BACKUP"
+IPTABLES_MODE=absent
+unset IPTABLES_INSERT_FAIL
+: > "$IPTABLES_INSERT_LOG"
+if PATH="$RESTORE_MOCK_BIN:$PATH" WG_SYNC_FAIL=1 wg_client_snat_restore_delete_transaction wg0 "$RESTORE_ORIGINAL" "$RESTORE_BACKUP" 10.20.0.8 203.0.113.80 eth0; then
+  echo "rollback helper hid a failed wg syncconf" >&2; exit 1
+else
+  [[ "$?" -eq 2 ]]
+fi
+grep -qxF 'old config' "$RESTORE_ORIGINAL"
+grep -q -- '--to-source 203.0.113.80' "$IPTABLES_INSERT_LOG"
+
+# If runtime SNAT cannot be re-added, return the dedicated failure code.
+RESTORE_ORIGINAL="$TMP/rollback-snat-fail/wg0.conf"
+RESTORE_BACKUP="$TMP/rollback-snat-fail/wg0.rollback"
+mkdir -p "$(dirname "$RESTORE_ORIGINAL")"
+printf 'new config\n' > "$RESTORE_ORIGINAL"
+printf 'old config\n' > "$RESTORE_BACKUP"
+IPTABLES_INSERT_FAIL=1
+export IPTABLES_INSERT_FAIL
+if PATH="$RESTORE_MOCK_BIN:$PATH" WG_SYNC_FAIL=0 wg_client_snat_restore_delete_transaction wg0 "$RESTORE_ORIGINAL" "$RESTORE_BACKUP" 10.20.0.8 203.0.113.80 eth0; then
+  echo "rollback helper hid a failed SNAT restoration" >&2; exit 1
+else
+  [[ "$?" -eq 3 ]]
+fi
+grep -qxF 'old config' "$RESTORE_ORIGINAL"
+unset IPTABLES_INSERT_FAIL
+
 # Finalization is transactional: failed pool release keeps both staged artifacts
 # and the reservation; successful release purges only that interface's reservation.
 POOL_STATE="$TMP/pool-state"
