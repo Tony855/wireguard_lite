@@ -21,7 +21,7 @@ wg_client_snat_add_config() {
     tmp="$(mktemp "${config}.XXXXXX")" || return 1
     marker="# WG_CLIENT_SNAT client=$client_ip nat=$nat_ip iface=$ext_if"
     awk -v client="$client_ip" -v marker="$marker" -v ext="$ext_if" -v nat="$nat_ip" '
-        index($0, "# WG_CLIENT_SNAT client=" client " ") { skip=3; next }
+        index($0, "# WG_CLIENT_SNAT client=" client " ") { skip=2; next }
         skip > 0 { skip--; next }
         /^\[Peer\][[:space:]]*$/ && !inserted {
             print marker
