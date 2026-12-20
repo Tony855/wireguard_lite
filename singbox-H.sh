@@ -448,7 +448,7 @@ apply(){
    fi
    # Record the actual discovered tuple before mutating the live routing table.
    # If a later command fails, rollback can remove a partially applied route.
-   printf '%s\\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
+   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
    # Install the fail-closed route and policy rule before attempting the live path.
    # A failed IPv4 route must not roll back a healthy IPv6 path (or vice versa).
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
