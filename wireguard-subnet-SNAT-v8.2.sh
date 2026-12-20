@@ -1262,14 +1262,23 @@ init_resources() {
         fi
     fi
     [ -s "$PUBLIC_IP_FILE" ] || { err "公网 IP 池为空: $PUBLIC_IP_FILE"; return 1; }
-    local pool_ip
+    local pool_ip available_pool reserved_candidate
     while IFS= read -r pool_ip; do
         [ -n "$pool_ip" ] || continue
         validate_ip "$pool_ip" || { err "公网 IP 池包含无效地址: $pool_ip"; return 1; }
         is_private_ip "$pool_ip" && { err "公网 IP 池包含非公网地址: $pool_ip"; return 1; }
     done < "$PUBLIC_IP_FILE"
-    [ -f "$RESERVED_IP_FILE" ] || \
-        head -n 1 "$PUBLIC_IP_FILE" | atomic_write_stdin "$RESERVED_IP_FILE" || return 1
+    if [ ! -f "$RESERVED_IP_FILE" ]; then
+        # Recover only from an address that is not currently assigned to a
+        # downstream mapping; never silently reserve an in-use SNAT address.
+        available_pool=$(_list_available_public_ips "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE") || return 1
+        read -r reserved_candidate _ <<< "$available_pool"
+        [ -n "$reserved_candidate" ] || {
+            err "无法恢复服务器保留公网 IP：地址池中没有未分配地址"
+            return 1
+        }
+        printf '%s\n' "$reserved_candidate" | atomic_write_stdin "$RESERVED_IP_FILE" || return 1
+    fi
     validate_public_ip_state || return 1
 
     ensure_nftables
