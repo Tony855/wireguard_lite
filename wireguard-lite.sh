@@ -502,10 +502,21 @@ delete_client() {
 
     # 通过客户端隧道地址移除该客户端的持久化 SNAT 规则；不扫描或删除其他客户端规则。
     if [ -n "$client_nat_ip" ]; then
-        ext_if=$(awk -v client="$client_ip" '
+        ext_if=$(awk -v client="$client_ip" -v nat="$client_nat_ip" '
             index($0, "# WG_CLIENT_SNAT client=" client " ") {
-                if (match($0, /iface=[^ ]+/)) { print substr($0, RSTART+6, RLENGTH-6); exit }
+                if (match($0, /iface=[^ ]+/)) {
+                    print substr($0, RSTART+6, RLENGTH-6)
+                    found=1
+                    exit
+                }
             }
+            /^PostDown[[:space:]]*=/ && index($0, "-s " client "/32") && index($0, "--to-source " nat) {
+                line=$0
+                sub(/^.* -o /, "", line)
+                split(line, fields, /[[:space:]]+/)
+                if (fields[1] != "") legacy_iface=fields[1]
+            }
+            END { if (!found && legacy_iface != "") print legacy_iface }
         ' "$CONFIG_DIR/$FIXED_IFACE.conf")
         if [ -n "$ext_if" ] && ! wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if"; then
             echo "错误: 无法删除客户端 SNAT 规则，保留客户端配置以便恢复"
