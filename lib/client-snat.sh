@@ -63,10 +63,18 @@ wg_client_snat_apply() {
 }
 
 wg_client_snat_remove_runtime() {
-    local client_ip="$1" nat_ip="$2" ext_if="$3"
+    local client_ip="$1" nat_ip="$2" ext_if="$3" check_status
     wg_client_snat_validate "$client_ip" "$nat_ip" "$ext_if" || return 2
-    while iptables -t nat -C POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" 2>/dev/null; do
-        iptables -t nat -D POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" || return 1
+    while :; do
+        if iptables -t nat -C POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" 2>/dev/null; then
+            iptables -t nat -D POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" || return 1
+        else
+            check_status=$?
+            # iptables -C returns 1 when the exact rule is absent. Other
+            # failures are operational errors and must not be treated as success.
+            [[ "$check_status" -eq 1 ]] && return 0
+            return "$check_status"
+        fi
     done
 }
 wg_client_snat_find_iface() {
