@@ -118,6 +118,26 @@ wg_client_snat_purge_staged_client_files() {
     rm -rf -- "$stage_dir"
 }
 
+# Restore the previous interface config and runtime state after syncconf rejects a delete.
+# Return codes: 1=config restore failed, 2=restored config could not be synced, 3=SNAT restore failed.
+wg_client_snat_restore_delete_transaction() {
+    local iface="${1:-}" original_conf="${2:-}" rollback_conf="${3:-}"
+    local client_ip="${4:-}" nat_ip="${5:-}" ext_if="${6:-}"
+    mv "$rollback_conf" "$original_conf" || {
+        [[ -n "$nat_ip" && -n "$ext_if" ]] && wg_client_snat_apply "$client_ip" "$nat_ip" "$ext_if" || true
+        return 1
+    }
+    if ! wg syncconf "$iface" <(wg-quick strip "$iface") 2>/dev/null; then
+        [[ -n "$nat_ip" && -n "$ext_if" ]] && wg_client_snat_apply "$client_ip" "$nat_ip" "$ext_if" || true
+        return 2
+    fi
+    if [[ -n "$nat_ip" && -n "$ext_if" ]] &&
+       ! wg_client_snat_apply "$client_ip" "$nat_ip" "$ext_if"; then
+        return 3
+    fi
+    return 0
+}
+
 # Complete client-file cleanup only after its independent SNAT IP reservation is released.
 # On release failure the hidden staged directory is intentionally retained for recovery.
 wg_client_snat_finalize_client_delete() {
