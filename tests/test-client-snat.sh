@@ -159,6 +159,38 @@ fi
   echo "client artifacts were not restored after staging failure" >&2; exit 1
 }
 
+# Two clients may share the same public SNAT address while their source /32
+# rules remain independent. Removing one must leave the other runtime rule intact.
+EXACT_MOCK_BIN="$TMP/exact-mock-bin"
+EXACT_STATE_DIR="$TMP/exact-rule-state"
+EXACT_DELETE_LOG="$TMP/exact-delete.log"
+mkdir -p "$EXACT_MOCK_BIN" "$EXACT_STATE_DIR"
+export EXACT_STATE_DIR EXACT_DELETE_LOG
+cat > "$EXACT_MOCK_BIN/iptables" <<'MOCK_EXACT'
+#!/usr/bin/env bash
+source_ip=""
+args=("$@")
+for ((i=0; i<\${#args[@]}; i++)); do
+  if [[ "\${args[$i]}" == "-s" ]]; then
+    next=$((i+1))
+    source_ip="\${args[$next]%/32}"
+  fi
+done
+[[ -n "$source_ip" ]] || exit 2
+state="$EXACT_STATE_DIR/\${source_ip//./_}"
+case "\${3:-}" in
+  -C) [[ -f "$state" ]] && exit 0 || exit 1 ;;
+  -D) printf '%s\n' "$*" >> "$EXACT_DELETE_LOG"; rm -f "$state"; exit 0 ;;
+  *) exit 2 ;;
+esac
+MOCK_EXACT
+chmod +x "$EXACT_MOCK_BIN/iptables"
+touch "$EXACT_STATE_DIR/10_20_0_2" "$EXACT_STATE_DIR/10_20_0_3"
+PATH="$EXACT_MOCK_BIN:$PATH" wg_client_snat_remove_runtime 10.20.0.2 203.0.113.60 eth0
+[[ ! -e "$EXACT_STATE_DIR/10_20_0_2" && -e "$EXACT_STATE_DIR/10_20_0_3" ]]
+grep -q -- '-s 10.20.0.2/32' "$EXACT_DELETE_LOG"
+! grep -q -- '-s 10.20.0.3/32' "$EXACT_DELETE_LOG"
+
 # Finalization is transactional: failed pool release keeps both staged artifacts
 # and the reservation; successful release purges only that interface's reservation.
 POOL_STATE="$TMP/pool-state"
