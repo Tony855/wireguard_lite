@@ -231,8 +231,13 @@ probe_failure_count(){
  [[ -f "$PROBE_STATE_FILE" ]] || { printf '0'; return; }
  awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {n=$3} END{print n+0}' "$PROBE_STATE_FILE"
 }
+probe_is_locked(){
+ local family="$1" mark="$2"
+ [[ -f "$PROBE_STATE_FILE" ]] || return 1
+ awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m && $6=="true" {found=1} END{exit !found}' "$PROBE_STATE_FILE"
+}
 write_probe_state(){
- local family="$1" mark="$2" count="$3" result="$4" tmp checked_at
+ local family="$1" mark="$2" count="$3" result="$4" locked="${5:-false}" tmp checked_at
  tmp="${PROBE_STATE_FILE}.new"
  checked_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
  mkdir -p "$(dirname "$PROBE_STATE_FILE")"
@@ -241,14 +246,14 @@ write_probe_state(){
  else
    : >"$tmp"
  fi
- printf '%s|%s|%s|%s|%s\n' "$family" "$mark" "$count" "$result" "$checked_at" >>"$tmp"
+ printf '%s|%s|%s|%s|%s|%s\n' "$family" "$mark" "$count" "$result" "$checked_at" "$locked" >>"$tmp"
  mv -f "$tmp" "$PROBE_STATE_FILE"
 }
 set_probe_failure_count(){
- write_probe_state "$1" "$2" "$3" failed
+ write_probe_state "$1" "$2" "$3" failed "${4:-false}"
 }
 clear_probe_failure_count(){
- write_probe_state "$1" "$2" 0 success
+ write_probe_state "$1" "$2" 0 success false
 }
 delete_working_route(){
  local family="$1" table="$2" gw="$3" dev="$4" addr="$5"
@@ -268,12 +273,27 @@ check_dynamic_egress(){
  failures=$(( $(probe_failure_count "$family" "$mark") + 1 ))
  set_probe_failure_count "$family" "$mark" "$failures"
  if (( failures >= ${PROBE_FAILURE_THRESHOLD:-2} )); then
+   set_probe_failure_count "$family" "$mark" "$failures" true
    delete_working_route "$family" "$table" "$gw" "$dev" "$addr"
-   echo "IPv$family physical egress probe failed $failures consecutive times; retaining blackhole fail-closed route." >&2
+   echo "IPv$family physical egress probe failed $failures consecutive times; locking the family in blackhole fail-closed state." >&2
    return 2
  fi
  echo "IPv$family physical egress probe failed ($failures/${PROBE_FAILURE_THRESHOLD:-2}); keeping the route during the failure threshold." >&2
  return 1
+}
+check_locked_egress(){
+ local family="$1" mark="$2" addr="$3" failures
+ # The managed mark resolves to blackhole while locked. Probe with mark 0 so
+ # the socket uses the host's physical main route rather than its own blackhole.
+ if probe_egress "$family" 0 "$addr"; then
+   clear_probe_failure_count "$family" "$mark"
+   echo "IPv$family physical egress recovered; clearing fail-closed lock." >&2
+   return 0
+ fi
+ failures=$(( $(probe_failure_count "$family" "$mark") + 1 ))
+ set_probe_failure_count "$family" "$mark" "$failures" true
+ echo "IPv$family physical egress remains unavailable; blackhole lock retained (consecutive failures=$failures)." >&2
+ return 2
 }
 discover_default(){
  local family="$1" line dev gw addr
@@ -428,6 +448,14 @@ apply(){
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"
    if ! is_owned_resource "$old_file" "$family" "$mark" "$table" "$prio"; then
      ip -"$family" rule add priority "$prio" fwmark "$mark" lookup "$table" protocol 99
+   fi
+   # While locked, test recovery through the physical main route BEFORE adding
+   # any managed working route. A failed probe must never briefly reopen egress.
+   if [[ "$role" == dynamic ]] && probe_is_locked "$family" "$mark"; then
+     if ! check_locked_egress "$family" "$mark" "$addr"; then
+       printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
+       continue
+     fi
    fi
    # An unavailable family must retain only the blackhole route; never fall through to main.
    if [[ -z "$dev" || -z "$addr" ]]; then
