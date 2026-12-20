@@ -414,7 +414,7 @@ EOF
     server_public=$(printf '%s' "$server_private_key" | wg pubkey)
     server_port=$(awk -F' = ' '/^ListenPort[[:space:]]*=/ {print $2; exit}' "$client_add_backup")
     if [ -z "$server_public" ] || [ -z "$server_port" ] || ! cat > "$client_stage" <<EOF
-# PublicIP = ${client_nat_ip:-$public_ip}
+# PublicIP = $client_nat_ip
 [Interface]
 PrivateKey = $client_private
 Address = $client_ip/32
