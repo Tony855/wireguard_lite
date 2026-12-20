@@ -271,11 +271,11 @@ pass "systemd unit ownership accepts managed/legacy units and rejects foreign un
 # Unit snapshot restoration must atomically restore owned files or remove
 # files that did not exist before a failed first-time installation.
 unit_restore_fixture=$(mktemp -d)
-printf '%s\\n' 'old-service-unit' > "$unit_restore_fixture/backup.service"
-printf '%s\\n' 'new-service-unit' > "$unit_restore_fixture/current.service"
+printf '%s\n' 'old-service-unit' > "$unit_restore_fixture/backup.service"
+printf '%s\n' 'new-service-unit' > "$unit_restore_fixture/current.service"
 restore_persistence_unit_snapshot "$unit_restore_fixture/current.service" "$unit_restore_fixture/backup.service" 1 || fail "existing service unit snapshot restore failed"
 grep -Fqx 'old-service-unit' "$unit_restore_fixture/current.service" || fail "old service unit snapshot was not restored"
-printf '%s\\n' 'new-timer-unit' > "$unit_restore_fixture/new.timer"
+printf '%s\n' 'new-timer-unit' > "$unit_restore_fixture/new.timer"
 restore_persistence_unit_snapshot "$unit_restore_fixture/new.timer" "$unit_restore_fixture/absent.timer" 0 || fail "new timer unit rollback failed"
 [ ! -e "$unit_restore_fixture/new.timer" ] || fail "new timer unit survived rollback despite no previous file"
 rm -rf "$unit_restore_fixture"
