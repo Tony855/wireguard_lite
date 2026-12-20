@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/lib/public-ip-pool.sh"
+source "$ROOT/lib/client-snat.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+CONFIG_DIR="$TMP/etc/wireguard"
+WG_IP_POOL_DIR="$CONFIG_DIR/ip-pools"
+mkdir -p "$CONFIG_DIR"
+CONF="$CONFIG_DIR/wg0.conf"
+cat > "$CONF" <<'EOF'
+[Interface]
+Address = 10.20.0.1/24
+PrivateKey = test
+ListenPort = 51820
+
+[Peer]
+PublicKey = peer
+AllowedIPs = 10.20.0.2/32
+EOF
+wg_client_snat_add_config "$CONF" 10.20.0.2 203.0.113.10 eth0
+[[ "$(grep -c '^# WG_CLIENT_SNAT client=10.20.0.2 ' "$CONF")" -eq 1 ]]
+grep -q '^PostUp = iptables -t nat -C POSTROUTING .*--to-source 203.0.113.10' "$CONF"
+grep -q '^PostDown = iptables -t nat -D POSTROUTING .*--to-source 203.0.113.10' "$CONF"
+# Re-applying for the same client replaces rather than duplicates its block.
+wg_client_snat_add_config "$CONF" 10.20.0.2 203.0.113.11 eth1
+[[ "$(grep -c '^# WG_CLIENT_SNAT client=10.20.0.2 ' "$CONF")" -eq 1 ]]
+! grep -q -- '--to-source 203.0.113.10' "$CONF"
+grep -q -- '--to-source 203.0.113.11' "$CONF"
+# Another client remains intact when the first client's rules are removed.
+wg_client_snat_add_config "$CONF" 10.20.0.3 203.0.113.12 eth0
+wg_client_snat_remove_config "$CONF" 10.20.0.2
+! grep -q 'WG_CLIENT_SNAT client=10.20.0.2 ' "$CONF"
+grep -q 'WG_CLIENT_SNAT client=10.20.0.3 ' "$CONF"
+if wg_client_snat_add_config "$CONF" 10.20.0.999 203.0.113.13 eth0 2>/dev/null; then
+  echo "invalid client IPv4 accepted" >&2; exit 1
+fi
+echo "client SNAT lifecycle config tests passed"
