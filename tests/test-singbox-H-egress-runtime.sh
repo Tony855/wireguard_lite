@@ -55,7 +55,6 @@ check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
 grep -Eq '^4\|5898260\|0\|success\|' "$PROBE_STATE_FILE"
 
 # Simulate repeated timer runs while both address families are locked.
-set -x
 # Every failed recovery probe must use mark 0 and preserve its own family lock.
 set_probe_failure_count 4 5898260 2 true
 set_probe_failure_count 6 5898260 2 true
@@ -74,7 +73,7 @@ for attempt in 1 2 3; do
 done
 [[ "$(probe_failure_count 4 5898260)" == 5 ]]
 grep -Fq -- '4 0 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
-[[ "$(grep -c '^4 0 ' "$MOCK_STATE/probe-calls")" == 3 ]]
+[[ "$(grep -oF '4 0 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls" | wc -l)" == 3 ]]
 # IPv4 recovery must not clear the independent IPv6 lock.
 export MOCK_PROBE_RESULT=0
 check_locked_egress 4 5898260 192.0.2.10
@@ -102,8 +101,7 @@ fi
 grep -Eq '^4\\|5898260\\|0\\|success\\|.*\\|false$' "$PROBE_STATE_FILE"
 grep -Eq '^6\\|5898260\\|0\\|success\\|.*\\|false$' "$PROBE_STATE_FILE"
 
-set +x
-
+#
 # A single failed probe is tolerated; the second consecutive failure deletes
 # only the exact owned route and leaves the blackhole as the sole route.
 export MOCK_PROBE_RESULT=1
