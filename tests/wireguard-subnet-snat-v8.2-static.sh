@@ -1428,6 +1428,20 @@ if validate_public_ip_state "$pool_consistency_root" "$pool_consistency_pool" "$
 fi
 printf '%s\n' 4.4.4.4 > "$pool_consistency_reserved"
 
+# If the reserved-IP state file is lost, recovery must skip addresses already
+# assigned to downstream devices rather than blindly taking the pool's first row.
+printf '%s\n' 5.5.5.5 4.4.4.4 6.6.6.6 > "$pool_consistency_pool"
+rm -f "$pool_consistency_reserved"
+recovery_available=$(_list_available_public_ips "$pool_consistency_root" "$pool_consistency_pool" "$pool_consistency_reserved") ||
+    fail "pool state could not be evaluated while recovering a missing reserved IP"
+read -r recovery_reserved _ <<< "$recovery_available"
+[[ "$recovery_reserved" == 4.4.4.4 ]] || fail "reserved-IP recovery selected an address already used by a downstream mapping"
+init_recovery_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
+grep -Fq '_list_available_public_ips "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE"' <<< "$init_recovery_body" ||
+    fail "init_resources does not recover the reserved address from currently unused pool entries"
+printf '%s\n' 4.4.4.4 5.5.5.5 6.6.6.6 > "$pool_consistency_pool"
+printf '%s\n' 4.4.4.4 > "$pool_consistency_reserved"
+
 pool_mapping_backup=$(mktemp)
 cp -p "$pool_consistency_map" "$pool_mapping_backup" || fail "mapping rollback fixture backup failed"
 atomic_jq "$pool_consistency_map" 'del(."192.168.88.2")' || fail "mapping deletion fixture update failed"
