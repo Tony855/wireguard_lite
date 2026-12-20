@@ -569,6 +569,18 @@ WantedBy=multi-user.target
 EOF
  systemctl daemon-reload
 }
+validate_service_file(){
+ local path="$1" label="$2" resolved
+ [[ "$path" == /* ]] || die "$label path must be absolute."
+ resolved=$(realpath -e -- "$path") || die "$label file does not exist or cannot be resolved: $path"
+ case "$resolved" in
+   /home/*|/root/*|/run/user/*)
+     die "$label resolves inside a home/runtime directory hidden by ProtectHome=true; move it under /etc (for example /etc/letsencrypt) or $CONFIG_DIR."
+     ;;
+ esac
+ [[ -f "$resolved" && -r "$resolved" ]] || die "$label must resolve to a readable regular file."
+ printf '%s' "$resolved"
+}
 prompt_secret(){ local prompt="$1" value; read -r -s -p "$prompt" value; echo >&2; printf '%s' "$value"; }
 build_inbound(){
  local type="$1" port="$2" tag="in-$2" listen="${LISTEN_ADDRESS:-::}" username password uuid method ws cert key
@@ -614,7 +626,8 @@ build_inbound(){
  case "$type" in trojan|vless|hysteria2|tuic|anytls)
    read -r -p "TLS certificate file: " cert
    read -r -p "TLS private key file: " key
-   [[ -r "$cert" && -r "$key" ]] || die "Certificate/key must exist and be readable."
+   cert=$(validate_service_file "$cert" "TLS certificate")
+   key=$(validate_service_file "$key" "TLS private key")
    obj=$(jq --arg cert "$cert" --arg key "$key" '. + {tls:{enabled:true,certificate_path:$cert,key_path:$key}}' <<<"$obj")
    ;;
  esac
