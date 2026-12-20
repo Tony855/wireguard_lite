@@ -135,13 +135,17 @@ bash -c '
   set -Eeuo pipefail
   source "$1"
   tmp=$(mktemp)
-  trap "rm -f \"$tmp\"" EXIT
+  trap "rm -f \\"$tmp\\"" EXIT
   printf cert >"$tmp"
   [[ "$(validate_service_file "$tmp" "TLS certificate")" == "$(realpath -e "$tmp")" ]]
-  realpath(){ printf "/home/example/cert.pem"; }
-  if validate_service_file /tmp/fake-home "TLS certificate" >/dev/null 2>&1; then
-    echo "home-backed TLS certificate path unexpectedly accepted" >&2
-    exit 1
-  fi
 ' _ "$SCRIPT"
+if bash -c '
+  set -Eeuo pipefail
+  source "$1"
+  realpath(){ printf "/home/example/cert.pem"; }
+  validate_service_file /tmp/fake-home "TLS certificate"
+' _ "$SCRIPT" >/dev/null 2>&1; then
+  echo "home-backed TLS certificate path unexpectedly accepted" >&2
+  exit 1
+fi
 printf 'singbox-H static regression checks passed (version %s)\n' "$version"
