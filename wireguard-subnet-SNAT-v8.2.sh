@@ -1618,11 +1618,34 @@ delete_interface_impl() {
         fi
     fi
 
+    # Remove ownership before reconcile because the staged config is absent.
+    # If the manifest update fails after rename, restore files and ownership
+    # before attempting to restart the interface.
+    if ! forget_managed_interface "$iface"; then
+        if restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"; then
+            record_managed_interface "$iface" || {
+                err "接口文件已恢复但所有权记录恢复失败；接口保持停止: $iface"
+                return 1
+            }
+            restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "所有权清理失败回滚后原 active/enabled 状态恢复失败: $iface"
+        else
+            record_managed_interface "$iface" || err "接口删除中止且所有权记录恢复失败: $iface"
+            err "所有权清理失败且接口文件恢复不完整；接口保持停止: $iface"
+        fi
+        err "无法清理接口所有权记录，已中止删除: $iface"
+        return 1
+    fi
+
     if ! reconcile_impl 1; then
         if restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"; then
-            restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "接口删除回滚后原 active/enabled 状态恢复失败: $iface"
-            reconcile_impl 1 || warn "接口删除回滚后 nftables 规则重建失败"
+            if record_managed_interface "$iface"; then
+                restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "接口删除回滚后原 active/enabled 状态恢复失败: $iface"
+                reconcile_impl 1 || warn "接口删除回滚后 nftables 规则重建失败"
+            else
+                err "接口配置已恢复但所有权记录恢复失败；接口保持停止: $iface"
+            fi
         else
+            record_managed_interface "$iface" || err "接口删除回滚不完整且所有权记录恢复失败: $iface"
             err "接口删除回滚不完整；保留暂存文件及所有权记录，接口保持停止"
         fi
         err "nftables 规则同步失败，已尝试恢复接口配置；请检查暂存文件并修复 WAN/映射后重试"
@@ -1632,7 +1655,6 @@ delete_interface_impl() {
     [ -n "$staged_mapping" ] && rm -f "$staged_mapping"
     rm -f "$staged_config"
     rm -rf "${CLIENT_DIR}/${iface}"
-    forget_managed_interface "$iface" || warn "接口所有权记录未能清除: $iface"
     ok "接口 $iface 已删除，nftables 规则已同步"
 }
 
