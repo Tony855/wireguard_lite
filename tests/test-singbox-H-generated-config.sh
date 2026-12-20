@@ -8,7 +8,7 @@ VALIDATOR="${1:?usage: test-singbox-H-generated-config.sh /path/to/sing-box}"
 
 source "$SCRIPT"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'status=$?; if (( status != 0 )); then printf "Generated-config test aborted: inbound=%s outbound=%s status=%s\\n" "${INBOUND_TYPE:-unset}" "${OUTBOUND_TYPE:-unset}" "$status" >&2; fi; rm -rf "$tmp"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout "$tmp/key.pem" -out "$tmp/cert.pem" \
   -subj '/CN=example.com' -days 1 >/dev/null 2>&1
@@ -19,6 +19,7 @@ BIN="$tmp/validator-wrapper"
 cat >"$BIN" <<'WRAPPER'
 #!/usr/bin/env bash
 set +e
+printf 'sing-box validator wrapper invoked: %s\\n' "$*" >&2
 "$REAL_VALIDATOR" "$@"
 status=$?
 if (( status != 0 )); then
