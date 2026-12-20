@@ -673,105 +673,31 @@ build_outbound_template(){
 }
 
 build_wireguard_endpoint(){
- local tag="wg-endpoint" server port private_key public_key psk local_address allowed_ips mtu keepalive listen_port address resolver_strategy=""
- local -a addresses=() allowed=()
- read -r -p "WireGuard peer endpoint (blank for server-only peer): " server
- read -r -p "WireGuard peer UDP port (blank for server-only peer): " port
- if [[ -n "$server" || -n "$port" ]]; then
-   python3 - "$server" <<'PY'
-import ipaddress,re,sys
-value=sys.argv[1]
-try:
- ipaddress.ip_address(value)
-except ValueError:
- name=value[:-1] if value.endswith(".") else value
- if len(name)>253 or not name or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",part) for part in name.split(".")):
-  raise SystemExit("WireGuard peer endpoint must be an IP address or valid DNS hostname.")
-PY
-   if python3 - "$server" <<'PY'
-import ipaddress,sys
-try: ipaddress.ip_address(sys.argv[1])
-except ValueError: raise SystemExit(1)
-PY
-   then :; else
-     WIREGUARD_NEEDS_BOOTSTRAP_DNS=true
-     if [[ "${EGRESS_WANT4:-false}" == true && "${EGRESS_WANT6:-false}" == true ]]; then
-       resolver_strategy=prefer_ipv4
-     elif [[ "${EGRESS_WANT4:-false}" == true ]]; then
-       resolver_strategy=ipv4_only
-     elif [[ "${EGRESS_WANT6:-false}" == true ]]; then
-       resolver_strategy=ipv6_only
-     else
-       die "WireGuard hostname endpoint requires at least one usable IP egress family."
-     fi
-   fi
-   valid_port "$port" || die "Invalid WireGuard peer port."
-   port=$((10#$port))
- elif [[ "$OUTBOUND_TYPE" == wireguard ]]; then
-   die "A peer endpoint and UDP port are required for WireGuard outbound."
- fi
- private_key=$(prompt_secret "Local WireGuard private key (base64): ")
- public_key=$(prompt_secret "Peer WireGuard public key (base64): ")
- [[ -n "$private_key" && -n "$public_key" ]] || die "WireGuard keys are required."
- python3 - "$private_key" "$public_key" <<'PY'
-import base64,sys
-for value in sys.argv[1:]:
- try:
-  if len(base64.b64decode(value,validate=True)) != 32: raise ValueError()
- except Exception:
-  raise SystemExit("WireGuard keys must be valid base64-encoded 32-byte keys.")
-PY
- psk=$(prompt_secret "Preshared key (blank=none): ")
- if [[ -n "$psk" ]]; then
-   python3 - "$psk" <<'PY'
+ local tag="wg-endpoint" private_key local_address mtu keepalive listen_port address resolver_strategy=""
+ local peer_count peer_index server port public_key psk allowed_ips peer_obj
+ local -a addresses=() allowed=() all_allowed=() peer_configs=()
+ local has4=false has6=false
+ read -r -p "Local WireGuard private key (base64): " private_key
+ [[ -n "$private_key" ]] || die "Local WireGuard private key is required."
+ python3 - "$private_key" <<'PY'
 import base64,sys
 try:
  if len(base64.b64decode(sys.argv[1],validate=True)) != 32: raise ValueError()
 except Exception:
- raise SystemExit("WireGuard preshared key must be a base64-encoded 32-byte key.")
+ raise SystemExit("WireGuard private key must be valid base64-encoded 32-byte key.")
 PY
- fi
  read -r -p "Local tunnel addresses (comma-separated CIDRs, e.g. 10.66.0.2/32,fd66::2/128): " local_address
  IFS=',' read -r -a addresses <<<"$local_address"
  (("${#addresses[@]}" > 0)) || die "At least one WireGuard interface address is required."
- local has4=false has6=false
  for address in "${addresses[@]}"; do
    address="${address//[[:space:]]/}"
-   case "${address%%/*}" in
-     *:*) has6=true ;;
-     *) has4=true ;;
-   esac
+   case "${address%%/*}" in *:*) has6=true;; *) has4=true;; esac
  done
  python3 - "${addresses[@]}" <<'PY'
 import ipaddress,sys
 try:
  for value in sys.argv[1:]: ipaddress.ip_interface(value.strip())
 except ValueError as e: raise SystemExit(f"Invalid WireGuard interface address: {e}")
-PY
- read -r -p "Peer AllowedIPs (comma-separated CIDRs; blank=default routes for configured address families): " allowed_ips
- if [[ -z "$allowed_ips" ]]; then
-   if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" != wireguard ]]; then
-     die "Server-side WireGuard requires explicit peer AllowedIPs (the client's tunnel IPs)."
-   fi
-   allowed_ips=""
-   [[ "$has4" != true ]] || allowed_ips="0.0.0.0/0"
-   if [[ "$has6" == true ]]; then
-     [[ -z "$allowed_ips" ]] || allowed_ips+=","
-     allowed_ips+="::/0"
-   fi
- fi
- IFS=',' read -r -a allowed <<<"$allowed_ips"
- python3 - "$has4" "$has6" "${allowed[@]}" <<'PY'
-import ipaddress,sys
-has4,has6=sys.argv[1:3]
-try:
- for value in sys.argv[3:]:
-  network=ipaddress.ip_network(value.strip(),strict=False)
-  if network.version==4 and has4!="true":
-   raise ValueError(f"IPv4 AllowedIPs {value} require an IPv4 local tunnel address")
-  if network.version==6 and has6!="true":
-   raise ValueError(f"IPv6 AllowedIPs {value} require an IPv6 local tunnel address")
-except ValueError as e: raise SystemExit(f"Invalid WireGuard AllowedIPs configuration: {e}")
 PY
  read -r -p "WireGuard listen UDP port (required for WireGuard inbound): " listen_port
  if [[ "$INBOUND_TYPE" == wireguard && -z "$listen_port" ]]; then die "WireGuard inbound requires a listen UDP port."; fi
@@ -787,22 +713,120 @@ PY
  read -r -p "Persistent keepalive seconds [25]: " keepalive; keepalive="${keepalive:-25}"
  [[ "$keepalive" =~ ^[0-9]+$ ]] && ((10#$keepalive<=65535)) || die "Invalid WireGuard keepalive interval."
  keepalive=$((10#$keepalive))
+ if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" != wireguard ]]; then
+   read -r -p "Number of WireGuard client peers [1]: " peer_count
+   peer_count="${peer_count:-1}"
+ else
+   peer_count=1
+ fi
+ [[ "$peer_count" =~ ^[0-9]+$ ]] || die "WireGuard peer count must be numeric."
+ peer_count=$((10#$peer_count))
+ ((peer_count>=1 && peer_count<=256)) || die "WireGuard peer count must be 1..256."
+ for ((peer_index=1;peer_index<=peer_count;peer_index++)); do
+   server="" port="" resolver_strategy=""
+   read -r -p "Peer $peer_index endpoint (blank for server-side peer): " server
+   read -r -p "Peer $peer_index UDP port (blank for server-side peer): " port
+   if [[ -n "$server" || -n "$port" ]]; then
+     [[ -n "$server" && -n "$port" ]] || die "Peer $peer_index endpoint and UDP port must be provided together."
+     python3 - "$server" <<'PY'
+import ipaddress,re,sys
+value=sys.argv[1]
+try:
+ ipaddress.ip_address(value)
+except ValueError:
+ name=value[:-1] if value.endswith(".") else value
+ if len(name)>253 or not name or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",part) for part in name.split(".")):
+  raise SystemExit("WireGuard peer endpoint must be an IP address or valid DNS hostname.")
+PY
+     if python3 - "$server" <<'PY'
+import ipaddress,sys
+try: ipaddress.ip_address(sys.argv[1])
+except ValueError: raise SystemExit(1)
+PY
+     then :; else
+       WIREGUARD_NEEDS_BOOTSTRAP_DNS=true
+       if [[ "${EGRESS_WANT4:-false}" == true && "${EGRESS_WANT6:-false}" == true ]]; then resolver_strategy=prefer_ipv4
+       elif [[ "${EGRESS_WANT4:-false}" == true ]]; then resolver_strategy=ipv4_only
+       elif [[ "${EGRESS_WANT6:-false}" == true ]]; then resolver_strategy=ipv6_only
+       else die "WireGuard hostname endpoint requires at least one usable IP egress family."; fi
+     fi
+     valid_port "$port" || die "Invalid WireGuard peer port."
+     port=$((10#$port))
+   elif [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+     die "A peer endpoint and UDP port are required for WireGuard outbound."
+   fi
+   public_key=$(prompt_secret "Peer $peer_index public key (base64): ")
+   [[ -n "$public_key" ]] || die "Peer $peer_index public key is required."
+   python3 - "$public_key" <<'PY'
+import base64,sys
+try:
+ if len(base64.b64decode(sys.argv[1],validate=True)) != 32: raise ValueError()
+except Exception:
+ raise SystemExit("WireGuard peer public key must be valid base64-encoded 32-byte key.")
+PY
+   for peer_obj in "${peer_configs[@]}"; do
+     [[ "$(jq -r '.public_key' <<<"$peer_obj")" != "$public_key" ]] || die "Duplicate WireGuard peer public key."
+   done
+   psk=$(prompt_secret "Peer $peer_index preshared key (blank=none): ")
+   if [[ -n "$psk" ]]; then
+     python3 - "$psk" <<'PY'
+import base64,sys
+try:
+ if len(base64.b64decode(sys.argv[1],validate=True)) != 32: raise ValueError()
+except Exception:
+ raise SystemExit("WireGuard preshared key must be a base64-encoded 32-byte key.")
+PY
+   fi
+   read -r -p "Peer $peer_index AllowedIPs (comma-separated CIDRs; blank=default routes for configured address families): " allowed_ips
+   if [[ -z "$allowed_ips" ]]; then
+     if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" != wireguard ]]; then
+       die "Server-side WireGuard requires explicit AllowedIPs for every client peer."
+     fi
+     [[ "$has4" != true ]] || allowed_ips="0.0.0.0/0"
+     if [[ "$has6" == true ]]; then [[ -z "$allowed_ips" ]] || allowed_ips+=","; allowed_ips+="::/0"; fi
+   fi
+   IFS=',' read -r -a allowed <<<"$allowed_ips"
+   python3 - "$has4" "$has6" "${all_allowed[@]}" -- "${allowed[@]}" <<'PY'
+import ipaddress,sys
+has4,has6=sys.argv[1:3]
+args=sys.argv[3:]
+if "--" not in args: raise SystemExit("Internal AllowedIPs validation error")
+split=args.index("--")
+previous=args[:split]
+current=args[split+1:]
+try:
+ nets=[]
+ for value in previous+current:
+  net=ipaddress.ip_network(value.strip(),strict=False)
+  if net.version==4 and has4!="true": raise ValueError(f"IPv4 AllowedIPs {value} require an IPv4 local tunnel address")
+  if net.version==6 and has6!="true": raise ValueError(f"IPv6 AllowedIPs {value} require an IPv6 local tunnel address")
+  nets.append((value,net))
+ for i,(value,net) in enumerate(nets):
+  for other_value,other in nets[:i]:
+   if net.version==other.version and net.overlaps(other):
+    raise ValueError(f"AllowedIPs overlap across WireGuard peers: {other_value} and {value}")
+except ValueError as e:
+ raise SystemExit(f"Invalid WireGuard AllowedIPs configuration: {e}")
+PY
+   for address in "${allowed[@]}"; do all_allowed+=("${address//[[:space:]]/}"); done
+   peer_obj=$(jq -n --arg server "$server" --arg port "$port" --arg public "$public_key" --arg psk "$psk" --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" --argjson keepalive "$keepalive" '
+     {public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive} +
+     (if $psk=="" then {} else {pre_shared_key:$psk} end) +
+     (if $server=="" then {} else {address:$server,port:($port|tonumber)} end)')
+   peer_configs+=("$peer_obj")
+ done
  local mark=$((MARK_BASE + PORT_COUNT))
- jq -n --arg tag "$tag" --arg server "$server" --arg port "$port" \
-   --arg private "$private_key" --arg public "$public_key" --arg psk "$psk" \
+ jq -n --arg tag "$tag" --arg private "$private_key" \
    --argjson addresses "$(printf '%s\n' "${addresses[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
-   --argjson allowed "$(printf '%s\n' "${allowed[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
-   --argjson mtu "$mtu" --argjson keepalive "$keepalive" --argjson mark "$mark" \
-   --arg listen "$listen_port" \
+   --argjson peers "$(printf '%s\n' "${peer_configs[@]}" | jq -s .)" \
+   --argjson mtu "$mtu" --argjson mark "$mark" --arg listen "$listen_port" \
    --argjson needsBootstrap "$WIREGUARD_NEEDS_BOOTSTRAP_DNS" --arg resolverStrategy "$resolver_strategy" \
    '{
-      type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,
-      peers:[({public_key:$public,allowed_ips:$allowed,persistent_keepalive_interval:$keepalive} + (if $server=="" then {} else {address:$server,port:($port|tonumber)} end))]
+      type:"wireguard",tag:$tag,system:false,mtu:$mtu,address:$addresses,private_key:$private,peers:$peers
     } +
-    (if $psk=="" then {} else .peers[0].pre_shared_key=$psk end) +
     (if $listen=="" then {} else . + {listen_port:($listen|tonumber)} end) +
     {routing_mark:$mark} +
-   (if $needsBootstrap then {domain_resolver:{server:"wg-bootstrap",strategy:$resolverStrategy}} else {} end)'
+    (if $needsBootstrap then {domain_resolver:{server:"wg-bootstrap",strategy:$resolverStrategy}} else {} end)'
 }
 
 create_config(){
