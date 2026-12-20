@@ -300,10 +300,10 @@ add_client() {
     
     read -p "输入客户端名称（默认 $default_name）: " client_name
     client_name=${client_name:-$default_name}
-    [[ "$client_name" =~ [/\\] ]] && { 
-        echo "错误: 名称含非法字符"
+    if ! wg_client_snat_validate_client_name "$client_name"; then
+        echo "错误: 客户端名称无效（不能包含路径分隔符或控制字符）"
         log "非法客户端名称"
-        return 1 
+        return 1
     }
     local client_dir="$CLIENT_DIR/$FIXED_IFACE"
     local client_file="$client_dir/$client_name.conf"
@@ -505,6 +505,11 @@ delete_client() {
     fi
 
     read -p "输入要删除的客户端名称: " client_name
+    if ! wg_client_snat_validate_client_name "$client_name"; then
+        echo "错误: 客户端名称无效（不能包含路径分隔符或控制字符）"
+        log "拒绝使用非法客户端名称删除客户端"
+        return 1
+    fi
     client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
     if [ ! -f "$client_file" ]; then
         echo "错误: 客户端不存在"
@@ -516,8 +521,11 @@ delete_client() {
     client_ip=$(grep 'Address = ' "$client_file" | awk '{print $3}' | cut -d'/' -f1)
     client_nat_ip=$(awk -F' = ' '/^# PublicIP = / {print $2; exit}' "$client_file")
     
-    # 备份配置
-    backup_config
+    # 备份配置；备份失败时不得进入删除事务。
+    backup_config || {
+        echo "错误: 无法备份接口配置，取消删除客户端"
+        return 1
+    }
 
     # 按 Peer 区块删除指定客户端，完整保留 [Interface] 和其他 Peer。
     tmp_conf=$(mktemp "$CONFIG_DIR/$FIXED_IFACE.conf.delete.XXXXXX") || return 1
