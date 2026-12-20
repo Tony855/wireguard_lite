@@ -2360,44 +2360,134 @@ activate_persistence_service() {
     }
 }
 
+restore_persistence_unit_snapshot() {
+    local target="$1" backup="$2" existed="$3"
+    local dir tmp
+    dir=$(dirname "$target")
+    if [ "$existed" = "1" ]; then
+        [ -f "$backup" ] || return 1
+        tmp=$(mktemp "$dir/.wg-subnet-restore.XXXXXX") || return 1
+        if ! cp -p -- "$backup" "$tmp" || ! sync -d "$tmp" ||
+           ! mv -f -- "$tmp" "$target" || ! sync -f "$dir"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    else
+        rm -f -- "$target" || return 1
+        sync -f "$dir" || return 1
+    fi
+}
+
+rollback_persistence_install() {
+    local stage_dir="$1" service_existed="$2" timer_existed="$3"
+    local timer_active="$4" timer_enabled="$5" service_active="$6" service_enabled="$7"
+    local failed=0
+    systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 || {
+        systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null && failed=1
+    }
+    systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 || {
+        systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null && failed=1
+    }
+    systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 || {
+        systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null && failed=1
+    }
+    systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 || {
+        systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null && failed=1
+    }
+    restore_persistence_unit_snapshot "$SVC_FILE" "$stage_dir/previous.service" "$service_existed" || failed=1
+    restore_persistence_unit_snapshot "$TIMER_FILE" "$stage_dir/previous.timer" "$timer_existed" || failed=1
+    systemctl daemon-reload >/dev/null 2>&1 || failed=1
+    restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || failed=1
+    if [ "$failed" -eq 0 ]; then
+        rm -rf "$stage_dir"
+        err "自愈服务更新失败，已恢复原 unit 文件和服务状态"
+        return 0
+    fi
+    err "严重：自愈服务更新失败且回滚不完整；原始快照保留于 $stage_dir"
+    return 1
+}
+
 install_persistence_service() {
     info "安装自愈服务..."
-
-    # Always refresh the installed executable from the script currently run.
-    install_self || {
-        err "自安装/更新失败, 无法安装自愈服务"
-        return 1
-    }
 
     persistence_unit_owned "$SVC_FILE" service && persistence_unit_owned "$TIMER_FILE" timer || {
         err "现有自愈 systemd unit 不属于本脚本，拒绝覆盖"
         return 1
     }
 
-    # Pause any previously enabled schedule before replacing units. A failed
-    # first reconcile must never leave an old timer firing in the background.
+    # Refresh the executable only after unit ownership preflight succeeds.
+    install_self || {
+        err "自安装/更新失败, 无法安装自愈服务"
+        return 1
+    }
+
+    local timer_active=inactive timer_enabled=disabled service_active=inactive service_enabled=disabled
+    local service_existed=0 timer_existed=0 stage_dir unit_dir
+    systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null && timer_active=active
+    systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null && timer_enabled=enabled
+    systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null && service_active=active
+    systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null && service_enabled=enabled
+
+    unit_dir=$(dirname "$SVC_FILE")
+    stage_dir=$(mktemp -d "$unit_dir/.wg-subnet-install.XXXXXX") || {
+        err "无法创建 systemd 更新事务目录"
+        return 1
+    }
+    if [ -e "$SVC_FILE" ]; then
+        service_existed=1
+        cp -p -- "$SVC_FILE" "$stage_dir/previous.service" || {
+            rm -rf "$stage_dir"
+            err "无法备份现有 service unit"
+            return 1
+        }
+    fi
+    if [ -e "$TIMER_FILE" ]; then
+        timer_existed=1
+        cp -p -- "$TIMER_FILE" "$stage_dir/previous.timer" || {
+            rm -rf "$stage_dir"
+            err "无法备份现有 timer unit"
+            return 1
+        }
+    fi
+    sync -d "$stage_dir/previous.service" 2>/dev/null || [ "$service_existed" -eq 0 ] || {
+        rm -rf "$stage_dir"
+        err "无法同步 service unit 备份"
+        return 1
+    }
+    sync -d "$stage_dir/previous.timer" 2>/dev/null || [ "$timer_existed" -eq 0 ] || {
+        rm -rf "$stage_dir"
+        err "无法同步 timer unit 备份"
+        return 1
+    }
+
+    # Stop the old schedule before staging replacements. Any later failure
+    # restores both files and the exact pre-update active/enabled state.
     if ! systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 &&
        systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null; then
-        err "无法停止现有自愈定时器，未更新 systemd unit"
+        err "无法停止现有自愈定时器"
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
     if ! systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 &&
        systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null; then
-        err "无法停止现有自愈服务，未更新 systemd unit"
+        err "无法停止现有自愈服务"
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
     if ! systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 &&
        systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null; then
-        err "无法禁用现有自愈定时器，未更新 systemd unit"
+        err "无法禁用现有自愈定时器"
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
     if ! systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 &&
        systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null; then
-        err "无法禁用现有自愈服务，未更新 systemd unit"
+        err "无法禁用现有自愈服务"
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         return 1
     fi
 
-    cat > "$SVC_FILE" <<EOF
+    cat > "$stage_dir/$SVC_NAME.service" <<EOF
 # Managed-By: wg-subnet
 [Unit]
 Description=WireGuard Subnet reconcile (native nftables rules)
@@ -2416,7 +2506,7 @@ IOSchedulingPriority=7
 WantedBy=multi-user.target
 EOF
 
-    cat > "$TIMER_FILE" <<EOF
+    cat > "$stage_dir/$SVC_NAME.timer" <<EOF
 # Managed-By: wg-subnet
 [Unit]
 Description=Periodic WireGuard Subnet reconcile
@@ -2432,11 +2522,27 @@ Unit=${SVC_NAME}.service
 WantedBy=timers.target
 EOF
 
-    activate_persistence_service "$SVC_NAME" || return 1
+    if ! sync -d "$stage_dir/$SVC_NAME.service" ||
+       ! sync -d "$stage_dir/$SVC_NAME.timer" ||
+       ! mv -f -- "$stage_dir/$SVC_NAME.service" "$SVC_FILE" ||
+       ! mv -f -- "$stage_dir/$SVC_NAME.timer" "$TIMER_FILE" ||
+       ! sync -f "$unit_dir"; then
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        return 1
+    fi
 
+    activate_persistence_service "$SVC_NAME" || {
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        return 1
+    }
+
+    rm -rf "$stage_dir" || {
+        warn "自愈服务已更新，但事务备份清理失败: $stage_dir"
+        return 1
+    }
+    sync -f "$unit_dir" || warn "自愈服务已更新，但备份清理后的目录同步失败"
     ok "自愈服务已安装 (每 15 分钟 reconcile)"
 }
-
 uninstall_persistence_service() {
     local timer_unit="$SVC_NAME.timer" service_unit="$SVC_NAME.service"
     local timer_active=inactive timer_enabled=disabled service_active=inactive service_enabled=disabled
