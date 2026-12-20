@@ -711,7 +711,7 @@ grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned IPv4 nftables 
 grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
 install_service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 activation_body=$(sed -n '/^activate_persistence_service() {/,/^}/p' "$script")
-grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$install_service_body" || fail "systemd installer bypasses ordered activation helper"
+grep -Fq 'activate_persistence_service "$SVC_NAME" || {' <<< "$install_service_body" || fail "systemd installer does not roll back failed activation"
 for required_cmd in 'systemctl daemon-reload' 'systemctl enable "$service_name.service"' 'systemctl enable "$service_name.timer"' 'systemctl start "$service_name.service"' 'systemctl restart "$service_name.timer"'; do
     grep -Fq "$required_cmd" <<< "$activation_body" || fail "systemd activation command missing: $required_cmd"
 done
@@ -907,7 +907,7 @@ grep -Fq '已尝试恢复 unit 文件及原 active/enabled 状态' <<< "$persist
 ) || fail "systemd uninstall does not safely handle missing/active units"
 pass "systemd uninstall handles absent units and refuses active-unit cleanup"
 persistence_install=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
-grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$persistence_install" || fail "persistence installer bypasses gated activation helper"
+grep -Fq 'activate_persistence_service "$SVC_NAME" || {' <<< "$persistence_install" || fail "persistence installer does not roll back failed activation"
 grep -Fq 'After=network-online.target wg-quick.target nftables.service' <<< "$persistence_install" || fail "boot reconcile does not wait for network/WireGuard/nftables ordering"
 grep -Fq 'OnBootSec=2min' <<< "$persistence_install" || fail "boot reconcile timer delay missing"
 grep -Fq 'OnUnitActiveSec=15min' <<< "$persistence_install" || fail "periodic reconcile interval missing"
