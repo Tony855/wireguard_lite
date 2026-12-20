@@ -492,7 +492,7 @@ list_wg_interfaces() {
     while IFS= read -r iface; do
         [ -n "$iface" ] || continue
         [ -f "$config_root/$iface.conf" ] || continue
-        printf '%s\\n' "$iface"
+        printf '%s\n' "$iface"
     done < <(list_managed_interfaces "$config_root" "$state_root")
 }
 
