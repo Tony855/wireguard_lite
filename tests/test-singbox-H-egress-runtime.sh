@@ -55,6 +55,7 @@ check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
 grep -Eq '^4\|5898260\|0\|success\|' "$PROBE_STATE_FILE"
 
 # Simulate repeated timer runs while both address families are locked.
+set -x
 # Every failed recovery probe must use mark 0 and preserve its own family lock.
 set_probe_failure_count 4 5898260 2 true
 set_probe_failure_count 6 5898260 2 true
@@ -100,6 +101,8 @@ if probe_is_locked 6 5898260; then
 fi
 grep -Eq '^4\\|5898260\\|0\\|success\\|.*\\|false$' "$PROBE_STATE_FILE"
 grep -Eq '^6\\|5898260\\|0\\|success\\|.*\\|false$' "$PROBE_STATE_FILE"
+
+set +x
 
 # A single failed probe is tolerated; the second consecutive failure deletes
 # only the exact owned route and leaves the blackhole as the sole route.
