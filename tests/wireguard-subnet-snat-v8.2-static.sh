@@ -1654,3 +1654,10 @@ grep -Fq '"${STATE_DIR}/public_ip_pool_owned"' <<< "$uninstall_transaction_body"
 grep -Fq 'for stage_path in "${STATE_DIR}/reserved_ip"' <<< "$uninstall_transaction_body" || fail "reserved IP state is not transactionally staged"
 grep -Fq '"${STATE_DIR}/managed_interfaces"' <<< "$uninstall_transaction_body" || fail "managed-interface ownership manifest is not transactionally staged"
 pass "full uninstall stages owned config, mappings, clients, pool, sysctl, service and state files before commit"
+
+
+# A failed batch-file allocation happens after ensure_nftables may have created
+# the owned table/chains; reconcile must restore the pre-operation snapshot.
+reconcile_batch_failure_body=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
+grep -Fq 'rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "创建 nftables 规则事务临时文件失败"' <<< "$reconcile_batch_failure_body" || fail "reconcile does not restore nftables snapshot when batch temp-file creation fails"
+pass "reconcile rolls back nftables setup when batch temp-file creation fails"
