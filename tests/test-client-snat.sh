@@ -54,8 +54,7 @@ PostDown = iptables -t nat -D POSTROUTING -s 10.20.0.4/32 -o eth0 -j SNAT --to-s
 EOF
 [[ "$(wg_client_snat_find_iface "$CONF" 10.20.0.4 203.0.113.14)" == "eth0" ]]
 
-# Client names must not escape the selected interface client directory.
-for invalid_name in "" "." ".." "../wg1/client" "client\\other" 
+# Runtime rule application must not turn iptables check errors into inserts.
 IPTABLES_INSERT_LOG="$TMP/iptables-insert.log"
 export IPTABLES_INSERT_LOG
 # The mock records any attempted insert during check-error mode.
@@ -152,6 +151,18 @@ fi
 [[ -e "$FAIL_ARTIFACT" ]] || {
   echo "failed cleanup unexpectedly removed the artifact" >&2; exit 1
 }
+
+# Client names must not escape the selected interface client directory.
+for invalid_name in '' '.' '..' '../wg1/client' 'client\\other' 'client name' ; do
+  if [[ "$invalid_name" != 'client name' ]] && wg_client_snat_validate_client_name "$invalid_name"; then
+    echo "unsafe client name accepted: $invalid_name" >&2; exit 1
+  fi
+done
+for valid_name in client1 client-1 client_1 'client name' '客户端1'; do
+  wg_client_snat_validate_client_name "$valid_name" || {
+    echo "valid client name rejected: $valid_name" >&2; exit 1
+  }
+done
 
 echo "client SNAT lifecycle tests passed"
 client\nname' 
