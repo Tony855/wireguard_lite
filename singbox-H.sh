@@ -169,11 +169,107 @@ prepare_egress(){
      fi
    fi
    printf 'CONFIG_FILE=%q\n' "$CONFIG_FILE"
+   printf 'PROBE_STATE_FILE=%q\n' "$STATE_DIR/egress-probe-state.tsv"
+   printf 'PROBE_TARGETS4=%q\n' '1.1.1.1:443,8.8.8.8:443,9.9.9.9:443'
+   printf 'PROBE_TARGETS6=%q\n' '[2606:4700:4700::1111]:443,[2001:4860:4860::8888]:443,[2620:fe::fe]:443'
+   printf 'PROBE_FAILURE_THRESHOLD=2\n'
    printf 'SINGBOX_BIN=%q\n' "$BIN"
    [[ "$EGRESS_MODE" == ipv6 ]] && endpoint_allow4=false || endpoint_allow4=true
    [[ "$EGRESS_MODE" == ipv4 ]] && endpoint_allow6=false || endpoint_allow6=true
    printf 'ENDPOINT_ALLOW4=%q\nENDPOINT_ALLOW6=%q\n' "$endpoint_allow4" "$endpoint_allow6"
    cat <<'EGRESS_RUNTIME'
+probe_egress(){
+ local family="$1" mark="$2" source_addr="$3" targets
+ case "$family" in
+   4) targets="${PROBE_TARGETS4:-}";;
+   6) targets="${PROBE_TARGETS6:-}";;
+   *) return 2;;
+ esac
+ [[ -n "$targets" && -n "$source_addr" ]] || return 1
+ python3 - "$family" "$mark" "$source_addr" "$targets" <<'PYPROBE'
+import ipaddress
+import socket
+import sys
+
+family = int(sys.argv[1])
+mark = int(sys.argv[2])
+source = sys.argv[3]
+targets = sys.argv[4].split(",")
+af = socket.AF_INET if family == 4 else socket.AF_INET6
+for item in targets:
+    try:
+        if item.startswith("["):
+            host, port = item[1:].split("]:", 1)
+        else:
+            host, port = item.rsplit(":", 1)
+        address = ipaddress.ip_address(host)
+        if address.version != family:
+            continue
+        sock = socket.socket(af, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(2.0)
+            sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_MARK", 36), mark)
+            bind_address = (source, 0) if family == 4 else (source, 0, 0, 0)
+            sock.bind(bind_address)
+            destination = (str(address), int(port)) if family == 4 else (str(address), int(port), 0, 0)
+            sock.connect(destination)
+            raise SystemExit(0)
+        finally:
+            sock.close()
+    except (OSError, ValueError, IndexError):
+        continue
+raise SystemExit(1)
+PYPROBE
+}
+probe_failure_count(){
+ local family="$1" mark="$2"
+ [[ -f "$PROBE_STATE_FILE" ]] || { printf '0'; return; }
+ awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {n=$3} END{print n+0}' "$PROBE_STATE_FILE"
+}
+set_probe_failure_count(){
+ local family="$1" mark="$2" count="$3" tmp
+ tmp="${PROBE_STATE_FILE}.new"
+ mkdir -p "$(dirname "$PROBE_STATE_FILE")"
+ if [[ -f "$PROBE_STATE_FILE" ]]; then
+   awk -F'|' -v f="$family" -v m="$mark" '!( $1==f && $2==m )' "$PROBE_STATE_FILE" >"$tmp"
+ else
+   : >"$tmp"
+ fi
+ printf '%s|%s|%s\n' "$family" "$mark" "$count" >>"$tmp"
+ mv -f "$tmp" "$PROBE_STATE_FILE"
+}
+clear_probe_failure_count(){
+ local family="$1" mark="$2" tmp
+ [[ -f "$PROBE_STATE_FILE" ]] || return 0
+ tmp="${PROBE_STATE_FILE}.new"
+ awk -F'|' -v f="$family" -v m="$mark" '!( $1==f && $2==m )' "$PROBE_STATE_FILE" >"$tmp"
+ if [[ -s "$tmp" ]]; then mv -f "$tmp" "$PROBE_STATE_FILE"; else rm -f "$tmp" "$PROBE_STATE_FILE"; fi
+}
+delete_working_route(){
+ local family="$1" table="$2" gw="$3" dev="$4" addr="$5"
+ [[ -n "$dev" && -n "$addr" ]] || return 0
+ if [[ -n "$gw" ]]; then
+   ip -"$family" route del default via "$gw" dev "$dev" src "$addr" metric 100 proto 99 table "$table" 2>/dev/null || :
+ else
+   ip -"$family" route del default dev "$dev" src "$addr" metric 100 proto 99 table "$table" 2>/dev/null || :
+ fi
+}
+check_dynamic_egress(){
+ local family="$1" mark="$2" table="$3" gw="$4" dev="$5" addr="$6" failures
+ if probe_egress "$family" "$mark" "$addr"; then
+   clear_probe_failure_count "$family" "$mark"
+   return 0
+ fi
+ failures=$(( $(probe_failure_count "$family" "$mark") + 1 ))
+ set_probe_failure_count "$family" "$mark" "$failures"
+ if (( failures >= ${PROBE_FAILURE_THRESHOLD:-2} )); then
+   delete_working_route "$family" "$table" "$gw" "$dev" "$addr"
+   echo "IPv$family physical egress probe failed $failures consecutive times; retaining blackhole fail-closed route." >&2
+   return 2
+ fi
+ echo "IPv$family physical egress probe failed ($failures/${PROBE_FAILURE_THRESHOLD:-2}); keeping the route during the failure threshold." >&2
+ return 1
+}
 discover_default(){
  local family="$1" line dev gw addr
  CURRENT_GW="" CURRENT_DEV="" CURRENT_ADDR=""
@@ -245,6 +341,7 @@ cleanup(){
    cleanup_file "$OWNED_FILE"
    rm -f "$OWNED_FILE"
  fi
+ rm -f "${PROBE_STATE_FILE:-${OWNED_FILE}.probe-state}" "${PROBE_STATE_FILE:-${OWNED_FILE}.probe-state}.new"
 }
 is_owned_resource(){
  local file="$1" family="$2" mark="$3" table="$4" prio="$5"
@@ -291,7 +388,7 @@ restore_file(){
  done <"$file"
 }
 apply(){
- local entry family mark table prio gw dev addr role tmp old_file obsolete route_line resolved
+ local entry family mark table prio gw dev addr role tmp old_file obsolete route_line resolved probe_rc
  tmp="${OWNED_FILE}.new"
  old_file="${OWNED_FILE}.rollback"
  obsolete="${OWNED_FILE}.obsolete"
@@ -350,6 +447,11 @@ apply(){
        gw="" dev="" addr=""
        echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
      fi
+   fi
+   if [[ "$role" == dynamic && -n "$dev" && -n "$addr" ]]; then
+     probe_rc=0
+     check_dynamic_egress "$family" "$mark" "$table" "$gw" "$dev" "$addr" || probe_rc=$?
+     if (( probe_rc == 2 )); then gw="" dev="" addr=""; fi
    fi
    printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
  done <"$tmp"

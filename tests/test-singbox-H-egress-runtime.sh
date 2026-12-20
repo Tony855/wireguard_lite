@@ -33,9 +33,39 @@ export SINGBOX_BIN=/bin/true
 : >"$OWNED_FILE"
 {
   printf 'OWNED_FILE=%q\nCONFIG_FILE=%q\nSINGBOX_BIN=%q\nENDPOINT_ALLOW4=true\nENDPOINT_ALLOW6=true\n' "$OWNED_FILE" "$CONFIG_FILE" "$SINGBOX_BIN"
-  sed -n '/^discover_default(){/,/^EGRESS_RUNTIME$/p' "$SCRIPT" | sed '$d'
+  sed -n '/^probe_egress(){/,/^EGRESS_RUNTIME$/p' "$SCRIPT" | sed '$d'
 } >"$TMP/runtime.sh"
 SINGBOX_EGRESS_LIBRARY_ONLY=1 source "$TMP/runtime.sh"
+
+# Probe sockets must use the dedicated routing mark and selected source address.
+cat >"$TMP/bin/python3" <<'PYMOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$MOCK_STATE/probe-calls"
+exit "${MOCK_PROBE_RESULT:-0}"
+PYMOCK
+chmod +x "$TMP/bin/python3"
+export PROBE_STATE_FILE="$TMP/probe-state.tsv"
+export PROBE_TARGETS4="192.0.2.1:443"
+export PROBE_TARGETS6="[2001:db8::1]:443"
+export PROBE_FAILURE_THRESHOLD=2
+export MOCK_PROBE_RESULT=0
+probe_egress 4 5898260 192.0.2.10
+grep -Fq -- '4 5898260 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
+check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
+[[ ! -s "$PROBE_STATE_FILE" ]]
+
+# A single failed probe is tolerated; the second consecutive failure deletes
+# only the exact owned route and leaves the blackhole as the sole route.
+export MOCK_PROBE_RESULT=1
+check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10 && { echo "failed probe unexpectedly passed" >&2; exit 1; } || [[ $? -eq 1 ]]
+[[ "$(probe_failure_count 4 5898260)" == 1 ]]
+: >"$MOCK_STATE/deletions"
+check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10 && { echo "threshold failure unexpectedly passed" >&2; exit 1; } || [[ $? -eq 2 ]]
+grep -Fq -- '-4 route del default via 192.0.2.1 dev eth0 src 192.0.2.10 metric 100 proto 99 table 59020' "$MOCK_STATE/deletions"
+[[ "$(probe_failure_count 4 5898260)" == 2 ]]
+export MOCK_PROBE_RESULT=0
+check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
+[[ ! -s "$PROBE_STATE_FILE" ]]
 
 printf '%s\n' 'default via 192.0.2.1 dev eth0 proto dhcp' >"$MOCK_STATE/route4"
 printf '%s\n' 'default via 2001:db8:1::1 dev eth0 proto ra' >"$MOCK_STATE/route6"
