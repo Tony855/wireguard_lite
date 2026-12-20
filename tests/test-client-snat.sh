@@ -56,6 +56,11 @@ PostDown = iptables -t nat -D POSTROUTING -s 10.20.0.4/32 -o eth0 -j SNAT --to-s
 EOF
 [[ "$(wg_client_snat_find_iface "$CONF" 10.20.0.4 203.0.113.14)" == "eth0" ]]
 
+# Runtime rule application must not turn iptables check errors into inserts.
+IPTABLES_INSERT_LOG="$TMP/iptables-insert.log"
+export IPTABLES_INSERT_LOG
+# The mock records any attempted insert during check-error mode.
+# Extend the existing mock's final fallback to record -I calls.
 # Runtime rule deletion distinguishes "not present" from iptables errors.
 MOCK_BIN="$TMP/mock-bin"
 mkdir -p "$MOCK_BIN"
@@ -82,6 +87,11 @@ case "${IPTABLES_MODE:-absent}" in
     if [[ "${1:-}" == "-t" && "${3:-}" == "-C" ]]; then exit 2; fi
     ;;
 esac
+if [[ "${1:-}" == "-t" && "${3:-}" == "-I" ]]; then
+  printf '%s\\n' "$*" >> "$IPTABLES_INSERT_LOG"
+  [[ "${IPTABLES_INSERT_FAIL:-0}" == "1" ]] && exit 2
+  exit 0
+fi
 exit 2
 MOCK
 chmod +x "$MOCK_BIN/iptables"
@@ -89,6 +99,22 @@ PATH="$MOCK_BIN:$PATH"
 IPTABLES_MODE=absent
 export IPTABLES_MODE
 wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0
+IPTABLES_MODE=check-error
+export IPTABLES_MODE
+: > "$IPTABLES_INSERT_LOG"
+if wg_client_snat_apply 10.20.0.2 203.0.113.10 eth0; then
+  echo "iptables apply check error was incorrectly treated as an absent rule" >&2; exit 1
+fi
+[[ ! -s "$IPTABLES_INSERT_LOG" ]] || {
+  echo "iptables apply attempted insertion after a check error" >&2; exit 1
+}
+IPTABLES_MODE=absent
+export IPTABLES_MODE
+wg_client_snat_apply 10.20.0.2 203.0.113.10 eth0
+[[ -s "$IPTABLES_INSERT_LOG" ]] || {
+  echo "iptables apply did not insert a genuinely absent rule" >&2; exit 1
+}
+: > "$IPTABLES_INSERT_LOG"
 IPTABLES_MODE=check-error
 export IPTABLES_MODE
 if wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0; then
