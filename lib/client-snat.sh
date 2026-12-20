@@ -108,7 +108,7 @@ wg_client_snat_stage_client_files() {
             return 1
         fi
     fi
-    printf '%s\\n' "$stage_dir"
+    printf '%s\n' "$stage_dir"
 }
 
 # Finalize the staged deletion only after the IP reservation operation succeeds.
