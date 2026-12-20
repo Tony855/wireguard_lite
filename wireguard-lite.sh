@@ -170,7 +170,7 @@ get_available_port() {
 }
 
 create_interface() {
-    local requested_iface requested_subnet subnet_file
+    local requested_iface requested_subnet subnet_file config_file existing_subnet existing_address
     read -r -p "输入新接口名称（默认 wg0）: " requested_iface
     FIXED_IFACE=${requested_iface:-wg0}
     if ! wg_ip_pool_validate_interface "$FIXED_IFACE"; then
@@ -187,9 +187,20 @@ create_interface() {
         echo "错误: 子网格式无效，目前接口子网仅支持有效的 IPv4 /24 网段"
         return 1
     fi
-    for subnet_file in "$CONFIG_DIR"/*.subnet; do
-        [ -f "$subnet_file" ] || continue
-        if [ "$(cat "$subnet_file")" = "$SUBNET" ]; then
+    for config_file in "$CONFIG_DIR"/*.conf; do
+        [ -f "$config_file" ] || continue
+        subnet_file="${config_file%.conf}.subnet"
+        if [ -s "$subnet_file" ]; then
+            existing_subnet=$(cat "$subnet_file")
+        else
+            existing_address=$(awk -F'[[:space:]]*=[[:space:]]*' '/^[[:space:]]*Address[[:space:]]*=/ {print $2; exit}' "$config_file")
+            if [[ "$existing_address" == */24 ]]; then
+                existing_subnet="${existing_address%.*}.0/24"
+            else
+                existing_subnet=""
+            fi
+        fi
+        if [ "$existing_subnet" = "$SUBNET" ]; then
             echo "错误: 子网 $SUBNET 已被其他接口使用"
             return 1
         fi
