@@ -2463,7 +2463,7 @@ install_persistence_service() {
     if [ -e "$SVC_FILE" ]; then
         service_existed=1
         cp -p -- "$SVC_FILE" "$stage_dir/previous.service" || {
-            rm -rf "$stage_dir"
+            rm -rf "$stage_dir" "$self_stage_dir"
             err "无法备份现有 service unit"
             return 1
         }
@@ -2471,18 +2471,18 @@ install_persistence_service() {
     if [ -e "$TIMER_FILE" ]; then
         timer_existed=1
         cp -p -- "$TIMER_FILE" "$stage_dir/previous.timer" || {
-            rm -rf "$stage_dir"
+            rm -rf "$stage_dir" "$self_stage_dir"
             err "无法备份现有 timer unit"
             return 1
         }
     fi
     sync -d "$stage_dir/previous.service" 2>/dev/null || [ "$service_existed" -eq 0 ] || {
-        rm -rf "$stage_dir"
+        rm -rf "$stage_dir" "$self_stage_dir"
         err "无法同步 service unit 备份"
         return 1
     }
     sync -d "$stage_dir/previous.timer" 2>/dev/null || [ "$timer_existed" -eq 0 ] || {
-        rm -rf "$stage_dir"
+        rm -rf "$stage_dir" "$self_stage_dir"
         err "无法同步 timer unit 备份"
         return 1
     }
