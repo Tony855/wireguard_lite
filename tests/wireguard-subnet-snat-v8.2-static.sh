@@ -911,6 +911,11 @@ reconcile_create_line=$(grep -n 'if ! reconcile_impl 1' <<< "$create_body" | cut
 (( config_write_line < manifest_line && manifest_line < start_line && start_line < reconcile_create_line )) || fail "interface ownership is recorded before atomic config creation or resources start too early"
 grep -Fq '接口启动失败且无法确认接口已停止，保留配置、映射和所有权记录' <<< "$create_body" || fail "partial interface startup failure may delete files while interface remains active"
 grep -Fq 'cleanup_new_interface_state "$iface"' <<< "$create_body" || fail "interface creation does not centralize ownership-safe cleanup"
+enable_rollback_body=$(sed -n '/^restore_new_interface_enable_state() {/,/^}/p' "$script")
+grep -Fq 'systemctl disable "wg-quick@${iface}"' <<< "$enable_rollback_body" || fail "failed interface creation does not restore the prior systemd disabled state"
+[[ $(grep -Fc 'restore_new_interface_enable_state "$iface" "$service_enabled_before"' <<< "$create_body") -eq 2 ]] || fail "both interface-start and reconcile failures must restore prior systemd enable state"
+grep -Fq 'systemctl is-enabled "wg-quick@${iface}"' <<< "$create_body" || fail "interface creation does not snapshot prior systemd enable state"
+pass "failed interface creation restores prior systemd enable state before removing owned files"
 grep -Fq '新接口无法安全停止，保留配置、映射和所有权记录' <<< "$create_body" || fail "failed interface creation may delete files while interface remains active"
 grep -Fq 'atomic_write_str "$mf" "{}"' <<< "$create_body" || fail "interface mapping is not atomically initialized"
 grep -Fq 'list_managed_interfaces' <<< "$uninstall_body" || fail "uninstall does not use ownership inventory"
