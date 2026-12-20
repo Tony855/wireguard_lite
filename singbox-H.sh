@@ -417,6 +417,7 @@ apply(){
  tmp="${OWNED_FILE}.new"
  old_file="${OWNED_FILE}.rollback"
  obsolete="${OWNED_FILE}.obsolete"
+ resolved="${tmp}.resolved"
  mkdir -p "$(dirname "$OWNED_FILE")"
  [[ -f "$OWNED_FILE" ]] && cp -a "$OWNED_FILE" "$old_file" || rm -f "$old_file"
  : >"$tmp"
@@ -430,6 +431,9 @@ apply(){
    local rc=$?
    trap - ERR
    set +e
+   # Remove both discovered candidate routes and configured candidate resources.
+   # The resolved manifest captures dynamic gateway/device/source changes.
+   cleanup_file "$resolved"
    cleanup_file "$tmp"
    restore_file "$old_file"
    if [[ -f "$old_file" ]]; then mv -f "$old_file" "$OWNED_FILE"; else rm -f "$OWNED_FILE"; fi
@@ -437,12 +441,14 @@ apply(){
    exit "$rc"
  }
  trap on_error ERR
- resolved="${tmp}.resolved"
  : >"$resolved"
  while IFS='|' read -r family mark table prio gw dev addr role; do
    if [[ "$role" == dynamic ]]; then
      if discover_default "$family"; then gw="$CURRENT_GW" dev="$CURRENT_DEV" addr="$CURRENT_ADDR"; else gw="" dev="" addr=""; fi
    fi
+   # Record the actual discovered tuple before mutating the live routing table.
+   # If a later command fails, rollback can remove a partially applied route.
+   printf '%s\\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
    # Install the fail-closed route and policy rule before attempting the live path.
    # A failed IPv4 route must not roll back a healthy IPv6 path (or vice versa).
    ip -"$family" route replace blackhole default metric 32767 proto 99 table "$table"

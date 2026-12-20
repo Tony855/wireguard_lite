@@ -134,4 +134,13 @@ fi
 grep -F -- '-4 route del blackhole default metric 32767 proto 99 table 59020' "$MOCK_STATE/deletions" >/dev/null
 grep -F -- '-4 rule del priority 19020 fwmark 5898260 lookup 59020 protocol 99' "$MOCK_STATE/deletions" >/dev/null
 
+# Rollback must remove the dynamically discovered path, not only the
+# originally configured tuple stored in the desired manifest.
+: >"$MOCK_STATE/deletions"
+cat >"$TMP/rollback-resolved.tsv" <<'ROLLBACK'
+4|5898260|59020|19020|198.51.100.1|ens3|198.51.100.20|dynamic
+ROLLBACK
+cleanup_file "$TMP/rollback-resolved.tsv"
+grep -Fq -- '-4 route del default via 198.51.100.1 dev ens3 src 198.51.100.20 metric 100 proto 99 table 59020' "$MOCK_STATE/deletions"
+
 printf '%s\\n' 'WireGuard dynamic egress runtime and exact-cleanup simulation passed'
