@@ -485,7 +485,7 @@ delete_client() {
     
     # 删除客户端文件并释放该客户端独占的池内公网IP
     rm -f "$client_file" "${client_file}.png"
-    if [ -n "$client_nat_ip" ] && grep -qxF "$client_nat_ip" "$PUBLIC_IP_FILE"; then
+    if [ -n "$client_nat_ip" ]; then
         wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip" || log "客户端公网IP释放失败: $client_nat_ip"
     fi
     
