@@ -1239,9 +1239,18 @@ rollback_generated_public_ip_state() {
 }
 
 init_resources() {
-    mkdir -p "$CONFIG_DIR" "$CLIENT_DIR" "$STATE_DIR"
-    chmod 700 "$CONFIG_DIR" 2>/dev/null || true
-    chmod 700 "$STATE_DIR" 2>/dev/null || true
+    mkdir -p "$CONFIG_DIR" "$CLIENT_DIR" "$STATE_DIR" || {
+        err "无法创建 WireGuard 配置或状态目录"
+        return 1
+    }
+    chmod 700 "$CONFIG_DIR" || {
+        err "无法将 WireGuard 配置目录权限限制为 700: $CONFIG_DIR"
+        return 1
+    }
+    chmod 700 "$STATE_DIR" || {
+        err "无法将 WireGuard 状态目录权限限制为 700: $STATE_DIR"
+        return 1
+    }
 
     if [ ! -f "$PUBLIC_IP_FILE" ]; then
         # Discovery creates both files as one logical initialization. If the
