@@ -3,8 +3,11 @@
 # 定义配置目录和IP池文件
 CONFIG_DIR="/etc/wireguard"
 CLIENT_DIR="$CONFIG_DIR/clients"
-PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
-USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
+IP_POOL_DIR="$CONFIG_DIR/ip-pools"
+PUBLIC_IP_FILE="$IP_POOL_DIR/public_ips.txt"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/public-ip-pool.sh"
+WG_IP_POOL_DIR="$IP_POOL_DIR"
 FIXED_IFACE="wg0"  # 固定接口名称
 SUBNET="10.199.199.0/24"  # 固定子网
 LOG_FILE="/var/log/wireguard-lite.log"
@@ -103,35 +106,28 @@ install_dependencies() {
 # IP池管理功能
 # ========================
 init_ip_pool() {
-    if [ ! -f "$PUBLIC_IP_FILE" ]; then
-        echo "错误: 公网IP池文件不存在！"
-        echo "请先创建 $PUBLIC_IP_FILE"
-        echo "文件格式：每行一个公网IP地址"
-        log "公网IP池文件不存在"
-        exit 1
+    wg_ip_pool_init || {
+        echo "错误: 公网IP池初始化失败：$PUBLIC_IP_FILE"
+        log "公网IP池初始化失败"
+        return 1
+    }
+    if [ ! -s "$PUBLIC_IP_FILE" ]; then
+        echo "错误: 公网IP池为空，请在 $PUBLIC_IP_FILE 中每行配置一个公网IPv4地址"
+        log "公网IP池为空"
+        return 1
     fi
-    touch "$USED_IP_FILE" 2>/dev/null || :
 }
 
 get_available_public_ip() {
-    while read -r ip; do
-        if ! grep -qxF "$ip" "$USED_IP_FILE"; then
-            echo "$ip"
-            return 0
-        fi
-    done < "$PUBLIC_IP_FILE"
-    
-    echo "错误: 所有公网IP已分配完毕"
-    log "公网IP已耗尽"
-    return 1
+    wg_ip_pool_allocate "$FIXED_IFACE"
 }
 
 mark_ip_used() {
-    echo "$1" >> "$USED_IP_FILE"
+    wg_ip_pool_reserve "$FIXED_IFACE" "$1"
 }
 
 rollback_ip_allocation() {
-    sed -i "/^$1$/d" "$USED_IP_FILE" 2>/dev/null
+    wg_ip_pool_release "$FIXED_IFACE" "$1"
 }
 
 # ========================
@@ -179,7 +175,6 @@ create_interface() {
     log "开始创建接口"
     
     public_ip=$(get_available_public_ip) || { echo "$public_ip"; return 1; }
-    mark_ip_used "$public_ip"
 
     # 持久化存储公网IP
     echo "$public_ip" > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
@@ -459,14 +454,13 @@ delete_interface() {
     echo "正在删除接口..."
     log "开始删除接口"
     
+    # 先读取接口地址，再删除配置；只释放当前接口的占用记录。
+    public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null | tr -d '\r')
     systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null
     rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
-    
-    # 回滚公网IP分配
-    public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     if [ -n "$public_ip" ]; then
-        sed -i "/^$public_ip$/d" "$USED_IP_FILE" 2>/dev/null
+        wg_ip_pool_release "$FIXED_IFACE" "$public_ip" || log "接口公网IP释放失败: $public_ip"
     fi
     
     # 清理iptables规则
@@ -521,9 +515,32 @@ uninstall_wireguard() {
 # ========================
 # 主菜单
 # ========================
+configure_ip_allocation_mode() {
+    local current choice new_mode
+    current=$(wg_ip_pool_current_mode) || return 1
+    echo "当前跨接口公网IP分配模式: $current"
+    echo "1) exclusive - 独占模式：同一IP只能分配给一个接口"
+    echo "2) shared    - 共享模式：允许不同接口使用相同IP"
+    read -r -p "请选择模式 [1-2]（默认保持当前）: " choice
+    case "$choice" in
+        1) new_mode="exclusive" ;;
+        2) new_mode="shared" ;;
+        "") echo "保持当前模式: $current"; return 0 ;;
+        *) echo "无效选择"; return 1 ;;
+    esac
+    if wg_ip_pool_set_mode "$new_mode"; then
+        echo "公网IP分配模式已切换为: $new_mode"
+        log "公网IP分配模式切换为: $new_mode"
+    else
+        echo "模式切换失败；切换到 exclusive 时，请先解决跨接口重复占用。"
+        log "公网IP分配模式切换失败: $new_mode"
+        return 1
+    fi
+}
+
 main_menu() {
     PS3='请选择操作: '
-    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "完全卸载" "退出")
+    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "公网IP分配模式" "完全卸载" "退出")
     select opt in "${options[@]}"; do
         case $opt in
             "安装依赖") install_dependencies ;;
@@ -532,6 +549,7 @@ main_menu() {
             "删除客户端") delete_client ;;
             "重启接口") restart_interface ;;
             "删除接口") delete_interface ;;
+            "公网IP分配模式") configure_ip_allocation_mode ;;
             "完全卸载") uninstall_wireguard ;;
             "退出") 
                 echo "配置已保存，再见！"
@@ -546,6 +564,7 @@ main_menu() {
 
 # 初始化
 mkdir -p "$CLIENT_DIR/$FIXED_IFACE"
+init_ip_pool
 touch "$LOG_FILE"
 chmod 600 "$LOG_FILE"
 
