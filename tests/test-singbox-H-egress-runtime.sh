@@ -54,6 +54,28 @@ grep -Fq -- '4 5898260 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
 check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
 grep -Eq '^4\|5898260\|0\|success\|' "$PROBE_STATE_FILE"
 
+# A persisted fail-closed lock survives repeated timer runs.
+# Recovery probes use mark 0 to bypass the endpoint mark's blackhole route.
+set_probe_failure_count 4 5898260 2 true
+probe_is_locked 4 5898260
+export MOCK_PROBE_RESULT=1
+: >"$MOCK_STATE/probe-calls"
+if check_locked_egress 4 5898260 192.0.2.10; then
+  echo "locked egress unexpectedly recovered" >&2
+  exit 1
+else
+  [[ $? -eq 2 ]]
+fi
+probe_is_locked 4 5898260
+grep -Fq -- '4 0 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
+export MOCK_PROBE_RESULT=0
+check_locked_egress 4 5898260 192.0.2.10
+if probe_is_locked 4 5898260; then
+  echo "successful physical probe did not clear the lock" >&2
+  exit 1
+fi
+grep -Eq '^4\|5898260\|0\|success\|.*\|false$' "$PROBE_STATE_FILE"
+
 # A single failed probe is tolerated; the second consecutive failure deletes
 # only the exact owned route and leaves the blackhole as the sole route.
 export MOCK_PROBE_RESULT=1
