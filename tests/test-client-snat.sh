@@ -86,7 +86,7 @@ case "${IPTABLES_MODE:-absent}" in
     ;;
 esac
 if [[ "${1:-}" == "-t" && "${3:-}" == "-I" ]]; then
-  printf '%s\\n' "$*" >> "$IPTABLES_INSERT_LOG"
+  printf '%s\n' "$*" >> "$IPTABLES_INSERT_LOG"
   [[ "${IPTABLES_INSERT_FAIL:-0}" == "1" ]] && exit 2
   exit 0
 fi
@@ -131,8 +131,8 @@ wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0
 # Stage both client artifacts before the IP reservation is released.
 CLIENT_ARTIFACT="$TMP/client-cleanup/client.conf"
 mkdir -p "$(dirname "$CLIENT_ARTIFACT")"
-printf 'client config\\n' > "$CLIENT_ARTIFACT"
-printf 'png\\n' > "${CLIENT_ARTIFACT}.png"
+printf 'client config\n' > "$CLIENT_ARTIFACT"
+printf 'png\n' > "${CLIENT_ARTIFACT}.png"
 STAGED_DIR="$(wg_client_snat_stage_client_files "$CLIENT_ARTIFACT")"
 [[ -f "$STAGED_DIR/client.conf" && -f "$STAGED_DIR/client.png" ]]
 [[ ! -e "$CLIENT_ARTIFACT" && ! -e "${CLIENT_ARTIFACT}.png" ]]
@@ -142,8 +142,8 @@ wg_client_snat_purge_staged_client_files "$STAGED_DIR"
 # If staging the QR fails, the config must be restored and no quarantine remains.
 CLIENT_ARTIFACT="$TMP/client-cleanup-fail/client.conf"
 mkdir -p "$(dirname "$CLIENT_ARTIFACT")"
-printf 'client config\\n' > "$CLIENT_ARTIFACT"
-printf 'png\\n' > "${CLIENT_ARTIFACT}.png"
+printf 'client config\n' > "$CLIENT_ARTIFACT"
+printf 'png\n' > "${CLIENT_ARTIFACT}.png"
 cat > "$MOCK_BIN/mv" <<'MOCK_MV'
 #!/usr/bin/env bash
 case "$*" in
