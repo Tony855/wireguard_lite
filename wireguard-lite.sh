@@ -170,7 +170,31 @@ get_available_port() {
 }
 
 create_interface() {
-    init_ip_pool
+    local requested_iface requested_subnet subnet_file
+    read -r -p "输入新接口名称（默认 wg0）: " requested_iface
+    FIXED_IFACE=${requested_iface:-wg0}
+    if ! wg_ip_pool_validate_interface "$FIXED_IFACE"; then
+        echo "错误: 接口名称无效"
+        return 1
+    fi
+    if [ -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]; then
+        echo "错误: 接口 $FIXED_IFACE 已存在"
+        return 1
+    fi
+    read -r -p "输入接口子网（默认 10.199.199.0/24，仅支持 /24）: " requested_subnet
+    SUBNET=${requested_subnet:-10.199.199.0/24}
+    if [[ ! "$SUBNET" =~ ^([0-9]{1,3}\.){3}0/24$ ]] || ! wg_ip_pool_validate_ipv4 "${SUBNET%/*}"; then
+        echo "错误: 子网格式无效，目前接口子网仅支持有效的 IPv4 /24 网段"
+        return 1
+    fi
+    for subnet_file in "$CONFIG_DIR"/*.subnet; do
+        [ -f "$subnet_file" ] || continue
+        if [ "$(cat "$subnet_file")" = "$SUBNET" ]; then
+            echo "错误: 子网 $SUBNET 已被其他接口使用"
+            return 1
+        fi
+    done
+    init_ip_pool || return 1
     echo "正在创建WireGuard接口..."
     log "开始创建接口"
     
@@ -215,6 +239,8 @@ PreDown = iptables -t nat -D POSTROUTING -s $SUBNET -o $ext_if -j MASQUERADE
 EOF
 
     chmod 600 "$CONFIG_DIR/$FIXED_IFACE.conf"
+    printf '%s\n' "$SUBNET" > "$CONFIG_DIR/$FIXED_IFACE.subnet"
+    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.subnet"
 
     if systemctl enable --now "wg-quick@$FIXED_IFACE" &>/dev/null; then
         echo "接口 $FIXED_IFACE 创建成功！"
@@ -231,7 +257,7 @@ EOF
         log "wg0接口rp_filter已配置"
     else
         rollback_ip_allocation "$public_ip"
-        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf"
+        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
         echo "错误: 服务启动失败"
         log "接口启动失败"
         return 1
@@ -458,7 +484,8 @@ delete_interface() {
     public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null | tr -d '\r')
     systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
+    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.subnet"
+    rm -rf "$CLIENT_DIR/$FIXED_IFACE"
     if [ -n "$public_ip" ]; then
         wg_ip_pool_release "$FIXED_IFACE" "$public_ip" || log "接口公网IP释放失败: $public_ip"
     fi
@@ -515,6 +542,42 @@ uninstall_wireguard() {
 # ========================
 # 主菜单
 # ========================
+select_existing_interface() {
+    local -a interfaces=()
+    local file choice address host prefix
+    for file in "$CONFIG_DIR"/*.conf; do
+        [ -f "$file" ] || continue
+        interfaces+=("${file##*/}")
+    done
+    if [ "${#interfaces[@]}" -eq 0 ]; then
+        echo "错误: 当前没有已创建的 WireGuard 接口"
+        return 1
+    fi
+    echo "可用 WireGuard 接口:"
+    for ((i=0; i<${#interfaces[@]}; i++)); do
+        printf '%d) %s\n' "$((i+1))" "${interfaces[$i]%.conf}"
+    done
+    read -r -p "选择接口编号: " choice
+    if [[ ! "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#interfaces[@]}" ]; then
+        echo "错误: 接口选择无效"
+        return 1
+    fi
+    FIXED_IFACE="${interfaces[$((choice-1))]%.conf}"
+    if [ -s "$CONFIG_DIR/$FIXED_IFACE.subnet" ]; then
+        SUBNET=$(cat "$CONFIG_DIR/$FIXED_IFACE.subnet")
+    else
+        address=$(awk -F'[[:space:]]*=[[:space:]]*' '/^[[:space:]]*Address[[:space:]]*=/ {print $2; exit}' "$CONFIG_DIR/$FIXED_IFACE.conf")
+        host="${address%%/*}"
+        prefix="${address##*/}"
+        if [[ "$prefix" == "24" && "$host" == *.* ]]; then
+            SUBNET="${host%.*}.0/24"
+        else
+            echo "错误: 无法确定接口 $FIXED_IFACE 的 IPv4 /24 子网"
+            return 1
+        fi
+    fi
+}
+
 configure_ip_allocation_mode() {
     local current choice new_mode
     current=$(wg_ip_pool_current_mode) || return 1
@@ -545,10 +608,10 @@ main_menu() {
         case $opt in
             "安装依赖") install_dependencies ;;
             "创建接口") create_interface ;;
-            "添加客户端") add_client ;;
-            "删除客户端") delete_client ;;
-            "重启接口") restart_interface ;;
-            "删除接口") delete_interface ;;
+            "添加客户端") select_existing_interface && add_client ;;
+            "删除客户端") select_existing_interface && delete_client ;;
+            "重启接口") select_existing_interface && restart_interface ;;
+            "删除接口") select_existing_interface && delete_interface ;;
             "公网IP分配模式") configure_ip_allocation_mode ;;
             "完全卸载") uninstall_wireguard ;;
             "退出") 
