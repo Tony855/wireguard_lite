@@ -300,7 +300,7 @@ enable_timer_line=$(line_number 'systemctl enable "$service_name.timer"' "$activ
 restart_timer_line=$(line_number 'systemctl restart "$service_name.timer"' "$activation_body")
 [[ -n "$stop_timer_line" && -n "$disable_timer_line" && -n "$start_reconcile_line" && -n "$enable_service_line" && -n "$enable_timer_line" && -n "$restart_timer_line" ]] || fail "persistence lifecycle steps missing"
 (( stop_timer_line < disable_timer_line && start_reconcile_line < enable_service_line && enable_service_line < enable_timer_line && enable_timer_line < restart_timer_line )) || fail "timer enabled before successful first reconcile"
-grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$install_service_body" || fail "installer does not use the tested activation helper"
+grep -Fq 'activate_persistence_service "$SVC_NAME" || {' <<< "$install_service_body" || fail "installer does not roll back when first reconcile/activation fails"
 uninstall_service_body=$(sed -n '/^uninstall_persistence_service() {/,/^}/p' "$script")
 ownership_preflight_line=$(line_number 'persistence_unit_owned "$SVC_FILE" service' "$uninstall_service_body")
 stop_uninstall_line=$(line_number 'systemctl stop "$timer_unit"' "$uninstall_service_body")
