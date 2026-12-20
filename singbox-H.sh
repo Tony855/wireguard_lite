@@ -994,13 +994,13 @@ diagnose_wireguard(){
      ip -"$family" route show table "$table" || echo "    route table unavailable"
      probe_record=""
      if [[ -s "$PROBE_STATE_FILE" ]]; then
-       probe_record=$(awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {print $3 "|" $4 "|" $5; exit}' "$PROBE_STATE_FILE")
+       probe_record=$(awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {print $3 "|" $4 "|" $5 "|" ($6=="true" ? "locked" : "unlocked"); exit}' "$PROBE_STATE_FILE")
      fi
      if [[ -z "$probe_record" ]]; then
        printf '    IPv%s physical egress probe: no result recorded yet\n' "$family"
      else
-       IFS='|' read -r probe_count probe_result probe_time <<<"$probe_record"
-       printf '    IPv%s physical egress probe: %s (consecutive failures=%s, last check=%s)\n' "$family" "$probe_result" "$probe_count" "$probe_time"
+       IFS='|' read -r probe_count probe_result probe_time probe_lock <<<"$probe_record"
+       printf '    IPv%s physical egress probe: %s (consecutive failures=%s, last check=%s, fail-closed=%s)\n' "$family" "$probe_result" "$probe_count" "$probe_time" "$probe_lock"
      fi
    done <"$STATE_DIR/egress-owned.tsv"
  else
