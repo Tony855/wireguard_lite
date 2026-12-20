@@ -38,3 +38,22 @@ for INBOUND_TYPE in mixed socks http vmess vless shadowsocks trojan hysteria2 tu
   "$VALIDATOR" check -c "$CONFIG_FILE"
   printf 'Generated inbound schema passed: %s\n' "$INBOUND_TYPE"
 done
+
+# Validate the real outbound builder and the final assembled config as well.
+INBOUND_TYPE=mixed
+START_PORT=22080
+for OUTBOUND_TYPE in socks http shadowsocks vmess vless trojan hysteria2 tuic anytls; do
+  case "$OUTBOUND_TYPE" in
+    socks) answers=$'proxy.example.com\\n1080\\nn\\nn\\n' ;;
+    http) answers=$'proxy.example.com\\n8080\\nn\\nn\\nn\\n' ;;
+    shadowsocks) answers=$'proxy.example.com\\n8388\\naes-128-gcm\\na-schema-test-password\\nn\\n' ;;
+    vmess) answers=$'proxy.example.com\\n443\\nbf000d23-0752-40b4-affe-68f7707a9661\\nY\\n\\n\\n\\nn\\n' ;;
+    vless) answers=$'proxy.example.com\\n443\\nbf000d23-0752-40b4-affe-68f7707a9661\\nY\\n\\n\\n\\n\\nn\\n' ;;
+    trojan|anytls) answers=$'proxy.example.com\\n443\\na-schema-test-password\\n\\nn\\n' ;;
+    hysteria2) answers=$'proxy.example.com\\n443\\na-schema-test-password\\n\\nn\\n' ;;
+    tuic) answers=$'proxy.example.com\\n443\\na-schema-test-password\\nbf000d23-0752-40b4-affe-68f7707a9661\\n\\nn\\n' ;;
+  esac
+  create_config <<<"$answers"
+  "$VALIDATOR" check -c "$CONFIG_FILE"
+  printf 'Generated outbound schema passed: %s\\n' "$OUTBOUND_TYPE"
+done
