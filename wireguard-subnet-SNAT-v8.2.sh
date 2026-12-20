@@ -2810,6 +2810,9 @@ restore_staged_uninstall_paths() {
         if [ -e "$slot" ] || [ -L "$slot" ]; then
             mkdir -p "$(dirname "$path")" || { failed=1; continue; }
             mv -- "$slot" "$path" || failed=1
+        elif [ ! -e "$path" ] && [ ! -L "$path" ]; then
+            err "卸载回滚清单中的原文件和暂存文件均不存在: $path (backup: $slot)"
+            failed=1
         fi
     done
     [ "$failed" -eq 0 ]
