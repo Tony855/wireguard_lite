@@ -1194,8 +1194,8 @@ validate_public_ip_state() {
     for f in "$config_root"/route_mappings_*.json; do
         [ -f "$f" ] || continue
         map_iface=$(basename "$f" | sed 's/^route_mappings_//; s/\.json$//')
-        jq -e 'type == "object"' "$f" >/dev/null 2>&1 || {
-            err "映射文件不是有效 JSON 对象: $f"
+        jq -e 'type == "object" and all(to_entries[]; (.key|type) == "string" and (.value|type) == "string" and ((.key|test("[\\t\\r\\n]"))|not) and ((.value|test("[\\t\\r\\n]"))|not))' "$f" >/dev/null 2>&1 || {
+            err "映射文件必须是键和值均为无制表符/换行符字符串的 JSON 对象: $f"
             return 1
         }
         while IFS=$'\t' read -r dip pub; do
