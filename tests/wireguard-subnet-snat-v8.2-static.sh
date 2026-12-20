@@ -1009,6 +1009,11 @@ grep -Fq 'local uninstall_manifest stage_path' <<< "$uninstall_body" || fail "un
 grep -Fq 'Keep STATE_DIR itself' <<< "$uninstall_body" || fail "uninstall recursively removes the state directory and may remove the active lock inode"
 init_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$init_body" || fail "newly generated public IP pool ownership is not recorded"
+
+grep -Fq 'mkdir -p "$CONFIG_DIR" "$CLIENT_DIR" "$STATE_DIR" || {' <<< "$init_body" || fail "resource directory creation failure is not fail-closed"
+grep -Fq 'chmod 700 "$CONFIG_DIR" || {' <<< "$init_body" || fail "WireGuard config directory permission failure is ignored"
+grep -Fq 'chmod 700 "$STATE_DIR" || {' <<< "$init_body" || fail "WireGuard state directory permission failure is ignored"
+pass "resource initialization fails closed when private directory creation or permissions cannot be enforced"
 grep -Fq '# Managed-By: wg-subnet' "$script" || fail "new WireGuard configs lack ownership marker"
 install_body=$(sed -n '/^install_dependencies() {/,/^}/p' "$script")
 if grep -Eq '(cron|iftop|irqbalance|iputils-ping)' <<< "$install_body"; then
