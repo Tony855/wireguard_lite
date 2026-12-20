@@ -9,6 +9,7 @@ on:
       - 'tests/test-singbox-H-status.sh'
       - 'tests/test-singbox-H-wireguard-peers.sh'
       - 'tests/test-singbox-H-multiport-routing.sh'
+      - 'tests/test-singbox-H-generated-config.sh'
       - 'tests/fixtures/singbox-H-smoke.json'
       - '.github/workflows/singbox-h-ci.yml'
   push:
@@ -21,6 +22,7 @@ on:
       - 'tests/test-singbox-H-status.sh'
       - 'tests/test-singbox-H-wireguard-peers.sh'
       - 'tests/test-singbox-H-multiport-routing.sh'
+      - 'tests/test-singbox-H-generated-config.sh'
       - 'tests/fixtures/singbox-H-smoke.json'
       - '.github/workflows/singbox-h-ci.yml'
 
