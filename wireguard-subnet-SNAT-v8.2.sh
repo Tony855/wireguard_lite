@@ -1272,7 +1272,14 @@ init_resources() {
         # Recover only from an address that is not currently assigned to a
         # downstream mapping; never silently reserve an in-use SNAT address.
         available_pool=$(_list_available_public_ips "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE") || return 1
-        reserved_candidate="${available_pool%%
+        read -r reserved_candidate _ <<< "$available_pool"
+        [ -n "$reserved_candidate" ] || {
+            err "无法恢复服务器保留公网 IP：地址池中没有未分配地址"
+            return 1
+        }
+        printf '%s\n' "$reserved_candidate" | atomic_write_stdin "$RESERVED_IP_FILE" || return 1
+    fi
+    validate_public_ip_state || return 1
 
     ensure_nftables
 }
