@@ -241,7 +241,8 @@ rollback_before=$(sha256sum "$rollback_target" | awk '{print $1}')
         if [ "$sync_calls" -eq 3 ]; then return 1; fi
         command sync "$@"
     }
-    install_self "$rollback_target" "$script" >/dev/null 2>&1 && exit 1
+    if install_self "$rollback_target" "$script" >/dev/null 2>&1; then exit 1; fi
+    exit 0
 ) || fail "self-install directory-sync failure unexpectedly succeeded"
 rollback_after=$(sha256sum "$rollback_target" | awk '{print $1}')
 [[ "$rollback_before" = "$rollback_after" ]] || fail "self-install did not restore previous executable after sync failure"
