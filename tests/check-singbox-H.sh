@@ -159,6 +159,20 @@ grep -q 'OnBootSec=15s' "$SCRIPT"
 grep -q 'snapshot_managed_file "$EGRESS_TIMER" egress-timer' "$SCRIPT"
 grep -q 'snapshot_managed_file "$STATE_DIR/egress-owned.tsv" egress-owned' "$SCRIPT"
 grep -q 'restore_managed_file egress-owned "$STATE_DIR/egress-owned.tsv"' "$SCRIPT"
+python3 - "$SCRIPT" <<'PY'
+import sys
+source = open(sys.argv[1], encoding="utf-8").read()
+rollback = source.split("rollback_transaction(){", 1)[1].split("\n}\n", 1)[0]
+needles = [
+    'systemctl stop singbox-H-egress.timer',
+    'systemctl stop singbox-H.service',
+    'systemctl stop singbox-H-egress.service',
+    '"$EGRESS_SCRIPT" cleanup',
+]
+positions = [rollback.find(needle) for needle in needles]
+if any(position < 0 for position in positions) or positions != sorted(positions):
+    raise SystemExit(f"rollback must stop timer and both services before route cleanup: {positions}")
+PY
 grep -q 'Remove routes created by the failed candidate before restoring prior ownership' "$SCRIPT"
 grep -q 'restore_managed_file egress-timer "$EGRESS_TIMER"' "$SCRIPT"
 grep -q 'timer.active' "$SCRIPT"
