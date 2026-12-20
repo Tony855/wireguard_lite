@@ -548,13 +548,19 @@ delete_client() {
     # 这一步失败时尚未触碰运行时规则，避免留下“规则已删、配置仍在”的半状态。
     if [ -n "$client_nat_ip" ]; then
         ext_if=$(wg_client_snat_find_iface "$CONFIG_DIR/$FIXED_IFACE.conf" "$client_ip" "$client_nat_ip")
+        if [ -z "$ext_if" ]; then
+            echo "错误: 无法确定客户端 SNAT 出口接口，拒绝删除以避免遗留运行时规则"
+            rm -f "$tmp_conf"
+            return 1
+        fi
         wg_client_snat_remove_config "$tmp_conf" "$client_ip" || {
             echo "错误: 无法更新客户端 SNAT 配置，未修改运行时规则"
             rm -f "$tmp_conf"
             return 1
         }
-        if [ -n "$ext_if" ] && ! wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if"; then
-            echo "错误: 无法删除客户端 SNAT 规则，保留客户端配置以便恢复"
+        if ! wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if"; then
+            wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || log "客户端 SNAT 删除失败且恢复失败: $client_ip $client_nat_ip $ext_if"
+            echo "错误: 无法完整删除客户端 SNAT 规则，保留客户端配置"
             rm -f "$tmp_conf"
             return 1
         fi
