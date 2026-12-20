@@ -3,8 +3,11 @@
 # 定义配置目录和IP池文件
 CONFIG_DIR="/etc/wireguard"
 CLIENT_DIR="$CONFIG_DIR/clients"
-PUBLIC_IP_FILE="$CONFIG_DIR/public_ips.txt"
-USED_IP_FILE="$CONFIG_DIR/used_ips.txt"
+IP_POOL_DIR="$CONFIG_DIR/ip-pools"
+PUBLIC_IP_FILE="$IP_POOL_DIR/public_ips.txt"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/public-ip-pool.sh"
+WG_IP_POOL_DIR="$IP_POOL_DIR"
 FIXED_IFACE="wg0"  # 固定接口名称
 SUBNET="10.199.199.0/24"  # 固定子网
 LOG_FILE="/var/log/wireguard-lite.log"
@@ -23,12 +26,10 @@ log() {
 }
 
 validate_ip() {
-    local ip=$1
-    if ! [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "错误: IP格式无效"
+    if ! wg_ip_pool_validate_ipv4 "${1:-}"; then
+        echo "错误: IPv4地址无效"
         return 1
     fi
-    return 0
 }
 
 backup_config() {
@@ -103,35 +104,28 @@ install_dependencies() {
 # IP池管理功能
 # ========================
 init_ip_pool() {
-    if [ ! -f "$PUBLIC_IP_FILE" ]; then
-        echo "错误: 公网IP池文件不存在！"
-        echo "请先创建 $PUBLIC_IP_FILE"
-        echo "文件格式：每行一个公网IP地址"
-        log "公网IP池文件不存在"
-        exit 1
+    wg_ip_pool_init || {
+        echo "错误: 公网IP池初始化失败：$PUBLIC_IP_FILE"
+        log "公网IP池初始化失败"
+        return 1
+    }
+    if [ ! -s "$PUBLIC_IP_FILE" ]; then
+        echo "错误: 公网IP池为空，请在 $PUBLIC_IP_FILE 中每行配置一个公网IPv4地址"
+        log "公网IP池为空"
+        return 1
     fi
-    touch "$USED_IP_FILE" 2>/dev/null || :
 }
 
 get_available_public_ip() {
-    while read -r ip; do
-        if ! grep -qxF "$ip" "$USED_IP_FILE"; then
-            echo "$ip"
-            return 0
-        fi
-    done < "$PUBLIC_IP_FILE"
-    
-    echo "错误: 所有公网IP已分配完毕"
-    log "公网IP已耗尽"
-    return 1
+    wg_ip_pool_allocate "$FIXED_IFACE"
 }
 
 mark_ip_used() {
-    echo "$1" >> "$USED_IP_FILE"
+    wg_ip_pool_reserve "$FIXED_IFACE" "$1"
 }
 
 rollback_ip_allocation() {
-    sed -i "/^$1$/d" "$USED_IP_FILE" 2>/dev/null
+    wg_ip_pool_release "$FIXED_IFACE" "$1"
 }
 
 # ========================
@@ -148,7 +142,7 @@ generate_client_ip() {
     for i in $(seq 2 254); do
         candidate_ip="${network%.*}.$i"
         [[ "$candidate_ip" == "$broadcast" ]] && continue
-        if ! [[ " ${existing_ips[@]} " =~ " $candidate_ip " ]]; then
+        if ! [[ " ${existing_ips[*]} " =~ " $candidate_ip " ]]; then
             echo "$candidate_ip"
             return 0
         fi
@@ -174,12 +168,46 @@ get_available_port() {
 }
 
 create_interface() {
-    init_ip_pool
+    local requested_iface requested_subnet subnet_file config_file existing_subnet existing_address
+    read -r -p "输入新接口名称（默认 wg0）: " requested_iface
+    FIXED_IFACE=${requested_iface:-wg0}
+    if ! wg_ip_pool_validate_interface "$FIXED_IFACE"; then
+        echo "错误: 接口名称无效"
+        return 1
+    fi
+    if [ -e "$CONFIG_DIR/$FIXED_IFACE.conf" ]; then
+        echo "错误: 接口 $FIXED_IFACE 已存在"
+        return 1
+    fi
+    read -r -p "输入接口子网（默认 10.199.199.0/24，仅支持 /24）: " requested_subnet
+    SUBNET=${requested_subnet:-10.199.199.0/24}
+    if [[ ! "$SUBNET" =~ ^([0-9]{1,3}\.){3}0/24$ ]] || ! wg_ip_pool_validate_ipv4 "${SUBNET%/*}"; then
+        echo "错误: 子网格式无效，目前接口子网仅支持有效的 IPv4 /24 网段"
+        return 1
+    fi
+    for config_file in "$CONFIG_DIR"/*.conf; do
+        [ -f "$config_file" ] || continue
+        subnet_file="${config_file%.conf}.subnet"
+        if [ -s "$subnet_file" ]; then
+            existing_subnet=$(cat "$subnet_file")
+        else
+            existing_address=$(awk -F'[[:space:]]*=[[:space:]]*' '/^[[:space:]]*Address[[:space:]]*=/ {print $2; exit}' "$config_file")
+            if [[ "$existing_address" == */24 ]]; then
+                existing_subnet="${existing_address%.*}.0/24"
+            else
+                existing_subnet=""
+            fi
+        fi
+        if [ "$existing_subnet" = "$SUBNET" ]; then
+            echo "错误: 子网 $SUBNET 已被其他接口使用"
+            return 1
+        fi
+    done
+    init_ip_pool || return 1
     echo "正在创建WireGuard接口..."
     log "开始创建接口"
     
     public_ip=$(get_available_public_ip) || { echo "$public_ip"; return 1; }
-    mark_ip_used "$public_ip"
 
     # 持久化存储公网IP
     echo "$public_ip" > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
@@ -220,6 +248,8 @@ PreDown = iptables -t nat -D POSTROUTING -s $SUBNET -o $ext_if -j MASQUERADE
 EOF
 
     chmod 600 "$CONFIG_DIR/$FIXED_IFACE.conf"
+    printf '%s\n' "$SUBNET" > "$CONFIG_DIR/$FIXED_IFACE.subnet"
+    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.subnet"
 
     if systemctl enable --now "wg-quick@$FIXED_IFACE" &>/dev/null; then
         echo "接口 $FIXED_IFACE 创建成功！"
@@ -236,7 +266,7 @@ EOF
         log "wg0接口rp_filter已配置"
     else
         rollback_ip_allocation "$public_ip"
-        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf"
+        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
         echo "错误: 服务启动失败"
         log "接口启动失败"
         return 1
@@ -246,6 +276,7 @@ EOF
 # ...（后续函数 add_client、delete_client、delete_interface 等保持不变，请直接参考用户原始代码）
 
 add_client() {
+    local reserved_client_nat_ip="" client_nat_ip=""
     echo "正在添加新客户端..."
     log "开始添加客户端"
     
@@ -308,8 +339,15 @@ EOF
             return 1
         fi
         
-        if ! grep -q "$client_nat_ip" "$PUBLIC_IP_FILE"; then
-            echo "警告: 该IP不在公网IP池中"
+        if grep -qxF "$client_nat_ip" "$PUBLIC_IP_FILE"; then
+            if ! wg_ip_pool_reserve "$FIXED_IFACE" "$client_nat_ip"; then
+                echo "错误: 该公网IP已被当前接口占用，或在 exclusive 模式下被其他接口占用"
+                log "客户端公网IP分配冲突: $client_nat_ip"
+                return 1
+            fi
+            reserved_client_nat_ip="$client_nat_ip"
+        else
+            echo "警告: 该IP不在全局公网IP池中，不会纳入接口占用记录"
             log "使用非池中公网IP: $client_nat_ip"
         fi
         
@@ -317,6 +355,7 @@ EOF
         [ -z "$ext_if" ] && {
             echo "错误: 无法获取物理接口"
             log "物理接口提取失败"
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
             return 1
         }
         
@@ -338,6 +377,7 @@ EOF
         if ! eval "$rule_up"; then
             echo "错误: iptables规则添加失败"
             log "iptables规则添加失败"
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
             return 1
         fi
     fi
@@ -354,6 +394,7 @@ EOF
     client_dns=${client_dns:-"8.8.8.8,9.9.9.9"}
 
     cat > "$client_file" <<EOF
+# PublicIP = $client_nat_ip
 [Interface]
 PrivateKey = $client_private
 Address = $client_ip/32
@@ -412,8 +453,9 @@ delete_client() {
         return 1
     fi
 
-    # 获取客户端IP
+    # 获取客户端IP及其绑定的独立公网SNAT IP
     client_ip=$(grep 'Address = ' "$client_file" | awk '{print $3}' | cut -d'/' -f1)
+    client_nat_ip=$(awk -F' = ' '/^# PublicIP = / {print $2; exit}' "$client_file")
     
     # 备份配置
     backup_config
@@ -441,8 +483,11 @@ delete_client() {
     # 保存配置
     mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
     
-    # 删除客户端文件
+    # 删除客户端文件并释放该客户端独占的池内公网IP
     rm -f "$client_file" "${client_file}.png"
+    if [ -n "$client_nat_ip" ]; then
+        wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip" || log "客户端公网IP释放失败: $client_nat_ip"
+    fi
     
     # 重新加载配置
     wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null
@@ -459,15 +504,23 @@ delete_interface() {
     echo "正在删除接口..."
     log "开始删除接口"
     
+    # 停止接口后，释放该接口记录的全部地址（接口公网IP及客户端独立SNAT IP）。
     systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
-    
-    # 回滚公网IP分配
-    public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
-    if [ -n "$public_ip" ]; then
-        sed -i "/^$public_ip$/d" "$USED_IP_FILE" 2>/dev/null
+    local used_file used_ip
+    used_file="$IP_POOL_DIR/$FIXED_IFACE/used_ips.txt"
+    if [ -f "$used_file" ]; then
+        while IFS= read -r used_ip; do
+            [ -n "$used_ip" ] || continue
+            if ! wg_ip_pool_release "$FIXED_IFACE" "$used_ip"; then
+                echo "错误: 无法释放接口 $FIXED_IFACE 的公网IP $used_ip；保留接口文件以便排查"
+                log "接口公网IP释放失败: $FIXED_IFACE $used_ip"
+                return 1
+            fi
+        done < "$used_file"
     fi
+    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.subnet"
+    rm -rf "$CLIENT_DIR/$FIXED_IFACE" "$IP_POOL_DIR/$FIXED_IFACE"
     
     # 清理iptables规则
     iptables-save -t nat | grep "SNAT --to-source" | grep " -s $SUBNET " | while read -r line; do
@@ -521,17 +574,77 @@ uninstall_wireguard() {
 # ========================
 # 主菜单
 # ========================
+select_existing_interface() {
+    local -a interfaces=()
+    local file choice address host prefix
+    for file in "$CONFIG_DIR"/*.conf; do
+        [ -f "$file" ] || continue
+        interfaces+=("${file##*/}")
+    done
+    if [ "${#interfaces[@]}" -eq 0 ]; then
+        echo "错误: 当前没有已创建的 WireGuard 接口"
+        return 1
+    fi
+    echo "可用 WireGuard 接口:"
+    for ((i=0; i<${#interfaces[@]}; i++)); do
+        printf '%d) %s\n' "$((i+1))" "${interfaces[$i]%.conf}"
+    done
+    read -r -p "选择接口编号: " choice
+    if [[ ! "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#interfaces[@]}" ]; then
+        echo "错误: 接口选择无效"
+        return 1
+    fi
+    FIXED_IFACE="${interfaces[$((choice-1))]%.conf}"
+    if [ -s "$CONFIG_DIR/$FIXED_IFACE.subnet" ]; then
+        SUBNET=$(cat "$CONFIG_DIR/$FIXED_IFACE.subnet")
+    else
+        address=$(awk -F'[[:space:]]*=[[:space:]]*' '/^[[:space:]]*Address[[:space:]]*=/ {print $2; exit}' "$CONFIG_DIR/$FIXED_IFACE.conf")
+        host="${address%%/*}"
+        prefix="${address##*/}"
+        if [[ "$prefix" == "24" && "$host" == *.* ]]; then
+            SUBNET="${host%.*}.0/24"
+        else
+            echo "错误: 无法确定接口 $FIXED_IFACE 的 IPv4 /24 子网"
+            return 1
+        fi
+    fi
+}
+
+configure_ip_allocation_mode() {
+    local current choice new_mode
+    current=$(wg_ip_pool_current_mode) || return 1
+    echo "当前跨接口公网IP分配模式: $current"
+    echo "1) exclusive - 独占模式：同一IP只能分配给一个接口"
+    echo "2) shared    - 共享模式：允许不同接口使用相同IP"
+    read -r -p "请选择模式 [1-2]（默认保持当前）: " choice
+    case "$choice" in
+        1) new_mode="exclusive" ;;
+        2) new_mode="shared" ;;
+        "") echo "保持当前模式: $current"; return 0 ;;
+        *) echo "无效选择"; return 1 ;;
+    esac
+    if wg_ip_pool_set_mode "$new_mode"; then
+        echo "公网IP分配模式已切换为: $new_mode"
+        log "公网IP分配模式切换为: $new_mode"
+    else
+        echo "模式切换失败；切换到 exclusive 时，请先解决跨接口重复占用。"
+        log "公网IP分配模式切换失败: $new_mode"
+        return 1
+    fi
+}
+
 main_menu() {
     PS3='请选择操作: '
-    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "完全卸载" "退出")
+    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "公网IP分配模式" "完全卸载" "退出")
     select opt in "${options[@]}"; do
         case $opt in
             "安装依赖") install_dependencies ;;
             "创建接口") create_interface ;;
-            "添加客户端") add_client ;;
-            "删除客户端") delete_client ;;
-            "重启接口") restart_interface ;;
-            "删除接口") delete_interface ;;
+            "添加客户端") select_existing_interface && add_client ;;
+            "删除客户端") select_existing_interface && delete_client ;;
+            "重启接口") select_existing_interface && restart_interface ;;
+            "删除接口") select_existing_interface && delete_interface ;;
+            "公网IP分配模式") configure_ip_allocation_mode ;;
             "完全卸载") uninstall_wireguard ;;
             "退出") 
                 echo "配置已保存，再见！"
@@ -546,6 +659,7 @@ main_menu() {
 
 # 初始化
 mkdir -p "$CLIENT_DIR/$FIXED_IFACE"
+init_ip_pool
 touch "$LOG_FILE"
 chmod 600 "$LOG_FILE"
 
