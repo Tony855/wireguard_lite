@@ -153,8 +153,8 @@ fi
 }
 
 # Client names must not escape the selected interface client directory.
-for invalid_name in '' '.' '..' '../wg1/client' 'client\\other' 'client name' ; do
-  if [[ "$invalid_name" != 'client name' ]] && wg_client_snat_validate_client_name "$invalid_name"; then
+for invalid_name in '' '.' '..' '../wg1/client' 'client\\other' $'client\nname' $'client\rname'; do
+  if wg_client_snat_validate_client_name "$invalid_name"; then
     echo "unsafe client name accepted: $invalid_name" >&2; exit 1
   fi
 done
@@ -163,5 +163,4 @@ for valid_name in client1 client-1 client_1 'client name' '客户端1'; do
     echo "valid client name rejected: $valid_name" >&2; exit 1
   }
 done
-
 echo "client SNAT lifecycle tests passed"
