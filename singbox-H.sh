@@ -573,12 +573,12 @@ validate_service_file(){
  local path="$1" label="$2" resolved
  [[ "$path" == /* ]] || die "$label path must be absolute."
  resolved=$(realpath -e -- "$path") || die "$label file does not exist or cannot be resolved: $path"
- [[ -f "$resolved" && -r "$resolved" ]] || die "$label must resolve to a readable regular file."
  case "$resolved" in
    /home/*|/root/*|/run/user/*)
      die "$label resolves inside a home/runtime directory hidden by ProtectHome=true; move it under /etc (for example /etc/letsencrypt) or $CONFIG_DIR."
      ;;
  esac
+ [[ -f "$resolved" && -r "$resolved" ]] || die "$label must resolve to a readable regular file."
  printf '%s' "$resolved"
 }
 prompt_secret(){ local prompt="$1" value; read -r -s -p "$prompt" value; echo >&2; printf '%s' "$value"; }
