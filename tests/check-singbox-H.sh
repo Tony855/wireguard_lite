@@ -39,6 +39,20 @@ grep -q 'SO_MARK' "$SCRIPT"
 grep -q 'PROBE_FAILURE_THRESHOLD=%q' "$SCRIPT"
 grep -q 'physical egress probe failed' "$SCRIPT"
 grep -q 'delete_working_route' "$SCRIPT"
+python3 - "$SCRIPT" <<'PY'
+import sys
+source = open(sys.argv[1], encoding="utf-8").read().splitlines()
+writers = [line for line in source if '>>"$resolved"' in line]
+if not writers:
+    raise SystemExit("resolved manifest writer is missing")
+two_slashes = "printf '%s\\\\n'"
+one_slash = "printf '%s\\n'"
+for line in writers:
+    if two_slashes in line:
+        raise SystemExit("resolved manifest writer emits literal backslash-n instead of a record newline")
+if not any(one_slash in line for line in writers):
+    raise SystemExit("resolved manifest writer must terminate each record with a newline")
+PY
 awk '
   /^apply/ { in_apply=1 }
   in_apply && /check_locked_egress/ && !guard_line { guard_line=NR }
