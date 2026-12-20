@@ -786,7 +786,7 @@ PY
      if [[ "$has6" == true ]]; then [[ -z "$allowed_ips" ]] || allowed_ips+=","; allowed_ips+="::/0"; fi
    fi
    IFS=',' read -r -a allowed <<<"$allowed_ips"
-   python3 - "$has4" "$has6" "${all_allowed[@]}" -- "${allowed[@]}" <<'PY'
+   python3 - "$has4" "$has6" "${all_allowed[@]}" -- "${allowed[@]}" <<'PY' || die "Invalid or overlapping AllowedIPs for WireGuard peer $peer_index."
 import ipaddress,sys
 has4,has6=sys.argv[1:3]
 args=sys.argv[3:]
