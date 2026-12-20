@@ -315,8 +315,18 @@ add_client() {
     client_public=$(echo "$client_private" | wg pubkey)
     client_preshared=$(wg genpsk)
 
-    # 备份当前配置
-    backup_config
+    # 备份当前配置；事务未完成前保留可恢复副本。
+    backup_config || {
+        echo "错误: 无法备份接口配置，取消添加客户端"
+        return 1
+    }
+    local client_add_backup
+    client_add_backup="$(mktemp "$CONFIG_DIR/$FIXED_IFACE.conf.add-rollback.XXXXXX")" || return 1
+    cp -p "$CONFIG_DIR/$FIXED_IFACE.conf" "$client_add_backup" || {
+        rm -f "$client_add_backup"
+        echo "错误: 无法创建客户端添加回滚副本"
+        return 1
+    }
 
     # 添加Peer配置
     tmp_conf=$(mktemp /tmp/wg_conf.XXXXXX)
@@ -377,7 +387,13 @@ EOF
 
     # 保存配置
     chmod 600 "$tmp_conf"
-    mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
+    if ! mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"; then
+        mv "$client_add_backup" "$CONFIG_DIR/$FIXED_IFACE.conf"
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+        [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+        echo "错误: 保存接口配置失败，已回滚客户端添加"
+        return 1
+    fi
 
     # 生成客户端配置
     mkdir -p "$CLIENT_DIR/$FIXED_IFACE"
@@ -414,12 +430,18 @@ EOF
         echo "警告: 动态加载失败，尝试重启接口..."
         log "动态加载失败，尝试重启"
         if ! systemctl restart "wg-quick@$FIXED_IFACE"; then
-            echo "错误: 接口重启失败"
-            log "接口重启失败"
+            echo "错误: 接口重启失败，正在回滚客户端添加"
+            log "接口重启失败，回滚客户端添加"
+            mv "$client_add_backup" "$CONFIG_DIR/$FIXED_IFACE.conf"
+            rm -f "$client_file" "${client_file}.png"
+            [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+            wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null || true
             return 1
         fi
     fi
 
+    rm -f "$client_add_backup"
     echo "客户端 $client_name 添加成功！"
     echo "出口公网IP: ${client_nat_ip:-$public_ip}"
     echo "配置文件: $client_file"
