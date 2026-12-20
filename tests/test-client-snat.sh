@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eEuo pipefail
+trap 'echo "FAIL: line $LINENO: $BASH_COMMAND" >&2' ERR
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/lib/public-ip-pool.sh"
 source "$ROOT/lib/client-snat.sh"
@@ -158,6 +159,8 @@ fi
 [[ -f "$CLIENT_ARTIFACT" && -f "${CLIENT_ARTIFACT}.png" ]] || {
   echo "client artifacts were not restored after staging failure" >&2; exit 1
 }
+# Do not leak the one-shot mv failure mock into subsequent transaction tests.
+rm -f "$MOCK_BIN/mv"
 
 # Two clients may share the same public SNAT address while their source /32
 # rules remain independent. Removing one must leave the other runtime rule intact.
