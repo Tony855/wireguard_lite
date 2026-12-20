@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-set -x
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/lib/public-ip-pool.sh"
 source "$ROOT/lib/client-snat.sh"
@@ -34,6 +33,7 @@ wg_client_snat_add_config "$CONF" 10.20.0.3 203.0.113.12 eth0
 wg_client_snat_remove_config "$CONF" 10.20.0.2
 ! grep -q 'WG_CLIENT_SNAT client=10.20.0.2 ' "$CONF"
 grep -q 'WG_CLIENT_SNAT client=10.20.0.3 ' "$CONF"
+grep -q "^\\[Peer\\]$" "$CONF"
 if wg_client_snat_add_config "$CONF" 10.20.0.999 203.0.113.13 eth0 2>/dev/null; then
   echo "invalid client IPv4 accepted" >&2; exit 1
 fi
