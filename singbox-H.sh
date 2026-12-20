@@ -930,6 +930,19 @@ install_service(){
  chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
  [[ -x "$BIN" ]] || install_singbox
 }
+print_wireguard_log_category(){
+ local label="$1" pattern="$2" logs="$3" matches=""
+ printf '    %s: ' "$label"
+ if [[ -n "$logs" ]]; then
+   matches=$(grep -Ei "$pattern" <<<"$logs" | tail -n 5 || true)
+ fi
+ if [[ -n "$matches" ]]; then
+   printf '\n'
+   while IFS= read -r line; do printf '      %s\n' "$line"; done <<<"$matches"
+ else
+   printf 'no matching events in recent log window\n'
+ fi
+}
 diagnose_wireguard(){
  local family mark table prio gw dev addr role mark_hex probe_record probe_count probe_result probe_time
  printf '\nWireGuard Endpoint diagnostics (not a handshake success check):\n'
@@ -966,8 +979,15 @@ diagnose_wireguard(){
    echo "  Dynamic Endpoint ownership state unavailable."
  fi
  if command -v journalctl >/dev/null 2>&1; then
+   local recent_logs
+   recent_logs=$(journalctl -u singbox-H.service -n 200 --no-pager 2>/dev/null || true)
+   printf '  Recent log classification (last 200 service lines; not a handshake verdict):\n'
+   print_wireguard_log_category 'DNS/Endpoint resolution' 'lookup|resolve|no such host|temporary failure in name resolution|dns.*(fail|error)' "$recent_logs"
+   print_wireguard_log_category 'Endpoint/peer availability' 'no known endpoint|endpoint.*(unset|missing|unavailable)' "$recent_logs"
+   print_wireguard_log_category 'Physical route/socket send' 'network is unreachable|no route|failed to send|sendmsg|udp.*(error|failed)' "$recent_logs"
+   print_wireguard_log_category 'Handshake retry/failure events' 'handshake.*(failed|timeout|timed out|did not complete|retry)' "$recent_logs"
    printf '  Recent WireGuard/network log events (last 40 matching lines):\n'
-   journalctl -u singbox-H.service -n 200 --no-pager 2>/dev/null | grep -Ei 'wireguard|handshake|endpoint|network is unreachable|no route|failed to send|sendmsg|udp' | tail -n 40 || true
+   grep -Ei 'wireguard|handshake|endpoint|network is unreachable|no route|failed to send|sendmsg|udp' <<<"$recent_logs" | tail -n 40 || true
  fi
 }
 status(){
