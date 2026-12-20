@@ -1585,8 +1585,16 @@ stage_uninstall_path "$transaction_file" "$transaction_stage" 0 "$transaction_ma
 [[ ! -e "$transaction_file" && -f "$transaction_stage/item.0" ]] || fail "staging did not atomically move the original file"
 restore_staged_uninstall_paths "$transaction_manifest" || fail "staged config rollback failed"
 [[ -f "$transaction_file" && "$(cat "$transaction_file")" == preserve-me ]] || fail "staged config rollback did not restore exact file contents"
+# A manifest write failure must happen before the original file is moved.
+manifest_blocked="$transaction_stage/manifest-blocked"
+mkdir "$manifest_blocked"
+if stage_uninstall_path "$transaction_file" "$transaction_stage" 9 "$manifest_blocked"; then
+    fail "staging succeeded when its manifest path was not writable"
+fi
+[[ -f "$transaction_file" && "$(cat "$transaction_file")" == preserve-me ]] || fail "manifest write failure moved or lost the original file"
+[[ ! -e "$transaction_stage/item.9" ]] || fail "manifest write failure created an untracked staged file"
 missing_manifest="$transaction_stage/missing-manifest"
-printf '%s\\t%s\\n' "$transaction_root/missing.conf" "$transaction_stage/missing-item" > "$missing_manifest"
+printf '%s\t%s\n' "$transaction_root/missing.conf" "$transaction_stage/missing-item" > "$missing_manifest"
 if restore_staged_uninstall_paths "$missing_manifest"; then
     fail "staged config rollback accepted an entry missing from both original and backup paths"
 fi
