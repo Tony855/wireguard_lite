@@ -200,13 +200,13 @@ RESTORE_MOCK_BIN="$TMP/restore-mock-bin"
 mkdir -p "$RESTORE_MOCK_BIN"
 cat > "$RESTORE_MOCK_BIN/wg" <<'MOCK_WG'
 #!/usr/bin/env bash
-[[ "\${1:-}" == "syncconf" ]] || exit 2
-[[ "\${WG_SYNC_FAIL:-0}" == "1" ]] && exit 1
+[[ "${1:-}" == "syncconf" ]] || exit 2
+[[ "${WG_SYNC_FAIL:-0}" == "1" ]] && exit 1
 exit 0
 MOCK_WG
 cat > "$RESTORE_MOCK_BIN/wg-quick" <<'MOCK_WG_QUICK'
 #!/usr/bin/env bash
-[[ "\${1:-}" == "strip" ]] || exit 2
+[[ "${1:-}" == "strip" ]] || exit 2
 printf 'mock-interface-config\n'
 MOCK_WG_QUICK
 chmod +x "$RESTORE_MOCK_BIN/wg" "$RESTORE_MOCK_BIN/wg-quick"
