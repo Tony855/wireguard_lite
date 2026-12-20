@@ -40,8 +40,6 @@ grep -q '^PublicKey = peer$' "$CONF"
 if wg_client_snat_add_config "$CONF" 10.20.0.999 203.0.113.13 eth0 2>/dev/null; then
   echo "invalid client IPv4 accepted" >&2; exit 1
 fi
-echo "client SNAT lifecycle config tests passed"
-
 # Legacy configs without marker comments still expose the exact interface in PostDown.
 cat > "$CONF" <<'EOF'
 [Interface]
@@ -129,3 +127,5 @@ if wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0; then
 fi
 unset IPTABLES_DELETE_FAIL
 wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0
+
+echo "client SNAT lifecycle tests passed"
