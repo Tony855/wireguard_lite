@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-set -x
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT/singbox-H.sh"
 source "$SCRIPT"
@@ -84,7 +83,7 @@ $KEY_PEER2
 10.66.0.3/32
 EOF
 )
-if build_wireguard_endpoint <<<"$overlap_input" >/dev/null 2>&1; then
+if ( build_wireguard_endpoint <<<"$overlap_input" ) >/dev/null 2>&1; then
   echo "overlapping AllowedIPs across WireGuard peers unexpectedly accepted" >&2
   exit 1
 fi
@@ -108,7 +107,7 @@ $KEY_PEER1
 10.66.0.3/32
 EOF
 )
-if build_wireguard_endpoint <<<"$duplicate_input" >/dev/null 2>&1; then
+if ( build_wireguard_endpoint <<<"$duplicate_input" ) >/dev/null 2>&1; then
   echo "duplicate WireGuard peer public key unexpectedly accepted" >&2
   exit 1
 fi
