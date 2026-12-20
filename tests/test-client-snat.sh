@@ -33,7 +33,10 @@ wg_client_snat_add_config "$CONF" 10.20.0.3 203.0.113.12 eth0
 wg_client_snat_remove_config "$CONF" 10.20.0.2
 ! grep -q 'WG_CLIENT_SNAT client=10.20.0.2 ' "$CONF"
 grep -q 'WG_CLIENT_SNAT client=10.20.0.3 ' "$CONF"
-grep -q "^\\[Peer\\]$" "$CONF"
+grep -q '^\[Peer\]$' "$CONF"
+grep -q '^\[Interface\]$' "$CONF"
+grep -q '^Address = 10.20.0.1/24$' "$CONF"
+grep -q '^PublicKey = peer$' "$CONF"
 if wg_client_snat_add_config "$CONF" 10.20.0.999 203.0.113.13 eth0 2>/dev/null; then
   echo "invalid client IPv4 accepted" >&2; exit 1
 fi
