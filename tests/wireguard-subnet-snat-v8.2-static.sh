@@ -1005,6 +1005,12 @@ uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 grep -Fq 'public_ip_pool_owned' <<< "$uninstall_body" || fail "uninstall may delete a user-supplied public IP pool"
 grep -Fq 'stage_uninstall_path "$stage_path" "$uninstall_stage" "$stage_index" "$uninstall_manifest"' <<< "$uninstall_body" || fail "uninstall does not stage persistent file deletions"
 grep -Fq 'restore_staged_uninstall_paths "$uninstall_manifest"' <<< "$uninstall_body" || fail "uninstall does not restore staged files on failure"
+stage_failure_body=$(sed -n '/if \[ "$stage_failed" -ne 0 \]; then/,/^    fi/p' <<< "$uninstall_body")
+reload_failure_body=$(sed -n '/systemctl daemon-reload || {/,/^    }/p' <<< "$uninstall_body")
+grep -Fq 'if restore_staged_uninstall_paths "$uninstall_manifest"; then' <<< "$stage_failure_body" || fail "stage failure cleanup does not verify file rollback before deleting its backup"
+grep -Fq '保留暂存目录: $uninstall_stage' <<< "$stage_failure_body" || fail "stage failure rollback may delete files that could not be restored"
+grep -Fq 'if restore_staged_uninstall_paths "$uninstall_manifest"; then' <<< "$reload_failure_body" || fail "daemon-reload failure cleanup does not verify file rollback before deleting its backup"
+grep -Fq '保留暂存目录: $uninstall_stage' <<< "$reload_failure_body" || fail "daemon-reload rollback may delete files that could not be restored"
 grep -Fq 'local uninstall_manifest stage_path' <<< "$uninstall_body" || fail "uninstall transaction manifest is missing"
 grep -Fq 'Keep STATE_DIR itself' <<< "$uninstall_body" || fail "uninstall recursively removes the state directory and may remove the active lock inode"
 init_body=$(sed -n '/^init_resources() {/,/^}/p' "$script")
