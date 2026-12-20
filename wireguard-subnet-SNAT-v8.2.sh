@@ -947,7 +947,7 @@ reconcile_impl() {
     }
     local batch
     batch=$(mktemp "${STATE_DIR}/nft-reconcile.XXXXXX") || {
-        rm -f "$nft_snapshot"
+        rollback_reconcile_nft_state "$nft_snapshot" "$nft_table_existed" "创建 nftables 规则事务临时文件失败" || true
         return 1
     }
     if ! build_nft_batch "$batch" "$wan"; then
