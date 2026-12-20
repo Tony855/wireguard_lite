@@ -804,11 +804,26 @@ mapfile -t owned_ifaces < <(list_managed_interfaces "$owned_config" "$owned_stat
 printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg0 || fail "manifest interface missing"
 printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg1 || fail "legacy mapping interface missing"
 printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg2 || fail "marked config interface missing"
+printf '%s\n' '[Interface]' > "$owned_config/wg0.conf"
+mapfile -t selectable_ifaces < <(list_wg_interfaces "$owned_config" "$owned_state")
+[[ "${#selectable_ifaces[@]}" -eq 2 ]] || fail "interactive selection included an orphan mapping or unowned config"
+printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg0 || fail "manifest-owned existing interface missing from selection"
+printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg2 || fail "marker-owned interface missing from selection"
+if printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg1; then fail "orphan mapping without interface config was selectable"; fi
+if printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg3; then fail "unowned config was selectable"; fi
 if printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg3; then fail "unowned WireGuard config was claimed"; fi
 forget_managed_interface wg0 "$owned_state" || fail "cannot forget removed interface"
 if grep -Fxq wg0 "$owned_state/managed_interfaces" 2>/dev/null; then fail "removed interface remains in ownership manifest"; fi
 rm -rf "$owned_config" "$owned_state"
 pass "managed interface manifest and legacy ownership discovery"
+list_interfaces_body=$(sed -n '/^list_wg_interfaces() {/,/^}/p' "$script")
+grep -Fq 'list_managed_interfaces "$config_root" "$state_root"' <<< "$list_interfaces_body" || fail "interactive interface list bypasses ownership manifest"
+grep -Fq '[ -f "$config_root/$iface.conf" ] || continue' <<< "$list_interfaces_body" || fail "interactive interface list includes stale manifest entries"
+add_downstream_body=$(sed -n '/^add_downstream_impl() {/,/^}/p' "$script")
+delete_downstream_body=$(sed -n '/^delete_downstream_impl() {/,/^}/p' "$script")
+grep -Fq 'is_managed_interface "$iface"' <<< "$add_downstream_body" || fail "adding downstream mapping does not enforce interface ownership"
+grep -Fq 'is_managed_interface "$iface"' <<< "$delete_downstream_body" || fail "deleting downstream mapping does not enforce interface ownership"
+pass "interactive and downstream mutations are restricted to owned WireGuard interfaces"
 
 mock_service_active=1
 mock_link_exists=1
