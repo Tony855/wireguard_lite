@@ -276,7 +276,7 @@ EOF
 # ...（后续函数 add_client、delete_client、delete_interface 等保持不变，请直接参考用户原始代码）
 
 add_client() {
-    local reserved_client_nat_ip=""
+    local reserved_client_nat_ip="" client_nat_ip=""
     echo "正在添加新客户端..."
     log "开始添加客户端"
     
