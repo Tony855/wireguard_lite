@@ -1812,6 +1812,7 @@ add_downstream_impl() {
 
     local iface; iface=$(select_interface) || return $?
     conf_exists "$iface" || { err "接口不存在"; return 1; }
+    is_managed_interface "$iface" || { err "拒绝修改非本脚本管理的 WireGuard 接口: $iface"; return 1; }
 
     local wan; wan=$(get_wan_iface)
     [ -n "$wan" ] || { err "无默认 WAN 接口"; return 1; }
@@ -1919,6 +1920,7 @@ add_downstream_impl() {
 }
 delete_downstream_impl() {
     local iface; iface=$(select_interface) || return $?
+    is_managed_interface "$iface" || { err "拒绝修改非本脚本管理的 WireGuard 接口: $iface"; return 1; }
     local mf; mf=$(mapping_file "$iface")
     [ -f "$mf" ] || { err "映射文件不存在"; return 1; }
     jq -e 'type == "object"' "$mf" >/dev/null 2>&1 || {
