@@ -140,7 +140,7 @@ INBOUND_TYPE=wireguard
 OUTBOUND_TYPE=socks
 START_PORT=51820
 PORT_COUNT=1
-EGRESS_WANT4=true
+EGRESS_WANT4=false
 EGRESS_WANT6=false
 build_wireguard_endpoint(){
   jq -n '{
