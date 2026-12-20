@@ -304,7 +304,7 @@ add_client() {
         echo "错误: 客户端名称无效（不能包含路径分隔符或控制字符）"
         log "非法客户端名称"
         return 1
-    }
+    fi
     local client_dir="$CLIENT_DIR/$FIXED_IFACE"
     local client_file="$client_dir/$client_name.conf"
     if [ -e "$client_file" ] || [ -e "$client_file.png" ]; then
