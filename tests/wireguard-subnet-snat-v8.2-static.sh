@@ -283,27 +283,33 @@ pass "systemd unit snapshot restoration covers replacement and first-install rol
 # Exercise the complete systemd rollback path with isolated unit paths and
 # a mocked systemctl, including preservation of snapshots when state recovery fails.
 systemd_rollback_fixture=$(mktemp -d)
-mkdir -p "$systemd_rollback_fixture/stage"
+mkdir -p "$systemd_rollback_fixture/stage" "$systemd_rollback_fixture/exec-stage"
 printf '%s\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
 printf '%s\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
+printf '%s\n' 'old-executable' > "$systemd_rollback_fixture/exec-stage/previous.executable"
 printf '%s\n' 'new-service' > "$systemd_rollback_fixture/service"
 printf '%s\n' 'new-timer' > "$systemd_rollback_fixture/timer"
+printf '%s\n' 'new-executable' > "$systemd_rollback_fixture/executable"
 (
     systemctl_calls=()
     systemctl() { systemctl_calls+=("$*"); return 0; }
     rollback_persistence_install "$systemd_rollback_fixture/stage" 1 1 inactive disabled active enabled \
-        "$systemd_rollback_fixture/service" "$systemd_rollback_fixture/timer" wg-subnet-test || exit 1
+        "$systemd_rollback_fixture/service" "$systemd_rollback_fixture/timer" wg-subnet-test \
+        "$systemd_rollback_fixture/executable" "$systemd_rollback_fixture/exec-stage/previous.executable" 1 "$systemd_rollback_fixture/exec-stage" || exit 1
     grep -Fqx 'old-service' "$systemd_rollback_fixture/service" || exit 1
     grep -Fqx 'old-timer' "$systemd_rollback_fixture/timer" || exit 1
-    [[ ! -e "$systemd_rollback_fixture/stage" ]] || exit 1
+    grep -Fqx 'old-executable' "$systemd_rollback_fixture/executable" || exit 1
+    [[ ! -e "$systemd_rollback_fixture/stage" && ! -e "$systemd_rollback_fixture/exec-stage" ]] || exit 1
     [[ " ${systemctl_calls[*]} " == *" start wg-subnet-test.service "* ]] || exit 1
     [[ " ${systemctl_calls[*]} " == *" enable wg-subnet-test.service "* ]] || exit 1
-) || fail "systemd rollback did not restore both units and prior active/enabled state"
-mkdir -p "$systemd_rollback_fixture/stage"
+) || fail "systemd rollback did not restore executable, both units and prior active/enabled state"
+mkdir -p "$systemd_rollback_fixture/stage" "$systemd_rollback_fixture/exec-stage"
 printf '%s\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
 printf '%s\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
+printf '%s\n' 'old-executable' > "$systemd_rollback_fixture/exec-stage/previous.executable"
 printf '%s\n' 'new-service' > "$systemd_rollback_fixture/service"
 printf '%s\n' 'new-timer' > "$systemd_rollback_fixture/timer"
+printf '%s\n' 'new-executable' > "$systemd_rollback_fixture/executable"
 (
     fail_restore=1
     systemctl() {
@@ -311,17 +317,24 @@ printf '%s\n' 'new-timer' > "$systemd_rollback_fixture/timer"
         return 0
     }
     if rollback_persistence_install "$systemd_rollback_fixture/stage" 1 1 inactive enabled inactive disabled \
-        "$systemd_rollback_fixture/service" "$systemd_rollback_fixture/timer" wg-subnet-test; then exit 1; fi
+        "$systemd_rollback_fixture/service" "$systemd_rollback_fixture/timer" wg-subnet-test \
+        "$systemd_rollback_fixture/executable" "$systemd_rollback_fixture/exec-stage/previous.executable" 1 "$systemd_rollback_fixture/exec-stage"; then exit 1; fi
     grep -Fqx 'old-service' "$systemd_rollback_fixture/service" || exit 1
+    grep -Fqx 'old-executable' "$systemd_rollback_fixture/executable" || exit 1
     [ -s "$systemd_rollback_fixture/stage/previous.service" ] || exit 1
-) || fail "incomplete systemd rollback did not retain recovery snapshot"
+    [ -s "$systemd_rollback_fixture/exec-stage/previous.executable" ] || exit 1
+) || fail "incomplete systemd rollback did not retain unit and executable snapshots"
 rm -rf "$systemd_rollback_fixture"
-pass "systemd rollback restores files and service state, retaining snapshots on incomplete recovery"
+pass "systemd rollback restores executable, unit files and service state, retaining snapshots on incomplete recovery"
+
 
 install_service_transaction_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 grep -Fq 'rollback_persistence_install' <<< "$install_service_transaction_body" || fail "systemd install transaction rollback helper is not used"
 grep -Fq 'previous.service' <<< "$install_service_transaction_body" || fail "systemd service unit snapshot missing"
 grep -Fq 'previous.timer' <<< "$install_service_transaction_body" || fail "systemd timer unit snapshot missing"
+grep -Fq 'previous.executable' <<< "$install_service_transaction_body" || fail "installed executable snapshot missing"
+grep -Fq 'self_install_target_owned "$SELF_INSTALL_PATH"' <<< "$install_service_transaction_body" || fail "installed executable ownership preflight missing"
+grep -Fq 'install_self || {' <<< "$install_service_transaction_body" || fail "executable replacement is not inside the systemd transaction"
 grep -Fq 'sync -d "$stage_dir/$SVC_NAME.service"' <<< "$install_service_transaction_body" || fail "staged service unit is not synced before replacement"
 grep -Fq 'activate_persistence_service "$SVC_NAME" ||' <<< "$install_service_transaction_body" || fail "systemd install transaction does not gate commit on first reconcile"
 pass "systemd install/update stages both units and restores prior service state on failure"
