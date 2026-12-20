@@ -935,6 +935,12 @@ diagnose_wireguard(){
  printf '\nWireGuard Endpoint diagnostics (not a handshake success check):\n'
  if [[ -s "$CONFIG_FILE" ]] && command -v jq >/dev/null 2>&1; then
    jq -r '.endpoints[]? | select(.tag=="wg-endpoint") | "  Endpoint: " + .tag + "\n  Peer: " + ((.peers[0].address // "<unset>")|tostring) + ":" + ((.peers[0].port // 0)|tostring) + "\n  Resolver strategy: " + (.domain_resolver.strategy // "not configured")' "$CONFIG_FILE" || true
+   if jq -e '.endpoints[]? | select(.tag=="wg-endpoint" and ((.system // false) == false))' "$CONFIG_FILE" >/dev/null 2>&1; then
+     printf '  Peer handshake telemetry: unavailable (system=false userspace Endpoint; this manager has no supported per-peer handshake query).\n'
+     printf '  Log interpretation: recent handshake lines are event/error evidence only; no matching error does not prove a successful handshake.\n'
+   elif jq -e '.endpoints[]? | select(.tag=="wg-endpoint" and (.system == true))' "$CONFIG_FILE" >/dev/null 2>&1; then
+     printf '  Peer handshake telemetry: system Endpoint configured; this manager does not currently collect kernel wg latest-handshake data.\n'
+   fi
  else
    echo "  Endpoint config unavailable."
  fi
