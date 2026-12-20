@@ -112,7 +112,7 @@ source = open(sys.argv[1], encoding="utf-8").read()
 main = source.split("main(){", 1)[1]
 positions = {
     "active": main.find('local active_config="$CONFIG_FILE"'),
-    "candidate": main.find('local temp_config="\${active_config}.new"'),
+    "candidate": main.find('local temp_config="${active_config}.new"'),
     "egress": main.find("prepare_egress"),
     "candidate_config": main.find('CONFIG_FILE="$temp_config"'),
     "create": main.find("create_config"),
