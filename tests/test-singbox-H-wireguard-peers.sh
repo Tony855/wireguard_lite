@@ -129,3 +129,33 @@ EOF
 config=$(build_wireguard_endpoint <<<"$client_input")
 jq -e '(.peers|length)==1 and .peers[0].allowed_ips==["0.0.0.0/0","::/0"] and .listen_port==null and .domain_resolver.server=="wg-bootstrap"' <<<"$config" >/dev/null
 printf '%s\n' 'WireGuard multi-peer generation and validation tests passed'
+
+# create_config captures the endpoint builder in command substitution.
+# The bootstrap DNS requirement must survive that subshell boundary.
+TMP_CONFIG=$(mktemp)
+trap 'rm -f "$TMP_CONFIG"' EXIT
+CONFIG_FILE="$TMP_CONFIG"
+BIN=/bin/true
+INBOUND_TYPE=wireguard
+OUTBOUND_TYPE=socks
+START_PORT=51820
+PORT_COUNT=1
+EGRESS_WANT4=false
+EGRESS_WANT6=false
+build_wireguard_endpoint(){
+  jq -n '{
+    type:"wireguard",tag:"wg-endpoint",system:false,
+    address:["10.66.0.1/24"],
+    private_key:"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    peers:[{
+      address:"peer.example.com",port:51821,
+      public_key:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+      allowed_ips:["0.0.0.0/0"]
+    }],
+    routing_mark:5898261,
+    domain_resolver:{server:"wg-bootstrap",strategy:"ipv4_only"}
+  }'
+}
+build_outbound_template(){ jq -n '{type:"socks",tag:"outbound-template",server:"127.0.0.1",server_port:1080}'; }
+create_config
+jq -e '.dns.servers[0].tag=="wg-bootstrap" and .endpoints[0].domain_resolver.server=="wg-bootstrap"' "$CONFIG_FILE" >/dev/null
