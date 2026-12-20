@@ -609,24 +609,29 @@ delete_client() {
         return 1
     fi
     if ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
-        if ! mv "$rollback_conf" "$original_conf"; then
-            log "严重错误: 客户端删除后配置回滚文件无法恢复: $rollback_conf"
-            [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
-            echo "严重错误: 配置重载失败且原配置恢复失败；回滚副本保留在 $rollback_conf"
-            return 1
+        local rollback_status
+        if wg_client_snat_restore_delete_transaction "$FIXED_IFACE" "$original_conf" "$rollback_conf" "$client_ip" "$client_nat_ip" "$ext_if"; then
+            rollback_status=0
+        else
+            rollback_status=$?
         fi
-        if ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
-            log "严重错误: 客户端删除回滚后的 WireGuard 运行时同步失败: $FIXED_IFACE"
-            [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
-            echo "严重错误: 原配置已恢复，但 WireGuard 运行时恢复失败；请检查接口状态"
-            return 1
-        fi
-        if [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] &&
-           ! wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if"; then
-            log "严重错误: 客户端删除回滚后 SNAT 恢复失败: $client_ip $client_nat_ip $ext_if"
-            echo "严重错误: 原配置已恢复，但客户端 SNAT 恢复失败"
-            return 1
-        fi
+        case "$rollback_status" in
+            1)
+                log "严重错误: 客户端删除后配置回滚文件无法恢复: $rollback_conf"
+                echo "严重错误: 配置重载失败且原配置恢复失败；回滚副本保留在 $rollback_conf"
+                return 1
+                ;;
+            2)
+                log "严重错误: 客户端删除回滚后的 WireGuard 运行时同步失败: $FIXED_IFACE"
+                echo "严重错误: 原配置已恢复，但 WireGuard 运行时恢复失败；请检查接口状态"
+                return 1
+                ;;
+            3)
+                log "严重错误: 客户端删除回滚后 SNAT 恢复失败: $client_ip $client_nat_ip $ext_if"
+                echo "严重错误: 原配置已恢复，但客户端 SNAT 恢复失败"
+                return 1
+                ;;
+        esac
         rm -f "$rollback_conf"
         echo "错误: 配置重载失败，已恢复原配置与客户端 SNAT"
         return 1
