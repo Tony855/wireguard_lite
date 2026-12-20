@@ -677,7 +677,7 @@ build_wireguard_endpoint(){
  local peer_count peer_index server port public_key psk allowed_ips peer_obj
  local -a addresses=() allowed=() all_allowed=() peer_configs=()
  local has4=false has6=false
- read -r -p "Local WireGuard private key (base64): " private_key
+ private_key=$(prompt_secret "Local WireGuard private key (base64): ")
  [[ -n "$private_key" ]] || die "Local WireGuard private key is required."
  python3 - "$private_key" <<'PY'
 import base64,sys
