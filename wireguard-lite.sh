@@ -633,18 +633,25 @@ delete_client() {
     fi
     rm -f "$rollback_conf"
 
-    # The Peer and runtime SNAT are already removed. If local artifacts cannot
-    # be deleted, retain the IP reservation to prevent reuse while stale files remain.
-    if ! wg_client_snat_remove_client_files "$client_file"; then
-        log "客户端 Peer 已删除，但客户端文件清理失败，保留公网IP占用记录: $client_file"
-        echo "警告: 客户端 Peer 已删除，但配置文件或二维码无法删除；为避免公网IP被重复分配，暂不释放 $client_nat_ip"
+    # Quarantine local artifacts first. This avoids partially deleting the
+    # config/QR pair before the IP reservation has been safely released.
+    local staged_client_dir
+    staged_client_dir="$(wg_client_snat_stage_client_files "$client_file")" || {
+        log "客户端 Peer 已删除，但客户端文件无法安全暂存，保留公网IP占用记录: $client_file"
+        echo "警告: 客户端 Peer 已删除，但配置文件或二维码无法安全暂存；公网IP占用记录保持不变"
         return 1
-    fi
+    }
     if [ -n "$client_nat_ip" ]; then
         if ! wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip"; then
-            log "客户端已删除，但公网IP占用记录释放失败: $client_nat_ip"
-            echo "警告: 客户端已删除，但公网IP $client_nat_ip 的占用记录未释放；请检查对应接口 used_ips.txt"
+            log "客户端已删除，但公网IP占用记录释放失败，暂存文件保留: $client_nat_ip $staged_client_dir"
+            echo "警告: 客户端 Peer 已删除，但公网IP $client_nat_ip 的占用记录释放失败；暂存文件保留在 $staged_client_dir"
+            return 1
         fi
+    fi
+    if ! wg_client_snat_purge_staged_client_files "$staged_client_dir"; then
+        log "客户端已删除且公网IP已释放，但隐藏暂存文件清理失败: $staged_client_dir"
+        echo "警告: 客户端已删除且公网IP已释放，但隐藏暂存文件清理失败: $staged_client_dir"
+        return 1
     fi
     
     echo "客户端 $client_name 已删除"
