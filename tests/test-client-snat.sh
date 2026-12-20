@@ -159,6 +159,55 @@ fi
   echo "client artifacts were not restored after staging failure" >&2; exit 1
 }
 
+# Finalization is transactional: failed pool release keeps both staged artifacts
+# and the reservation; successful release purges only that interface's reservation.
+POOL_STATE="$TMP/pool-state"
+printf '%s\\n' 'wg0:203.0.113.50' 'wg1:203.0.113.50' > "$POOL_STATE"
+POOL_RELEASE_MODE=fail
+wg_ip_pool_release() {
+  local iface="$1" ip="$2"
+  [[ "$POOL_RELEASE_MODE" == "fail" ]] && return 1
+  grep -qxF "$iface:$ip" "$POOL_STATE" || return 1
+  grep -vxF "$iface:$ip" "$POOL_STATE" > "$POOL_STATE.tmp"
+  mv "$POOL_STATE.tmp" "$POOL_STATE"
+}
+FAILED_ARTIFACT="$TMP/finalize-fail/client.conf"
+mkdir -p "$(dirname "$FAILED_ARTIFACT")"
+printf 'wg0 client config\\n' > "$FAILED_ARTIFACT"
+printf 'wg0 qr\\n' > "${FAILED_ARTIFACT}.png"
+if wg_client_snat_finalize_client_delete "$FAILED_ARTIFACT" wg0 203.0.113.50 2>/dev/null; then
+  echo "finalization succeeded despite public IP release failure" >&2; exit 1
+fi
+[[ ! -e "$FAILED_ARTIFACT" && ! -e "${FAILED_ARTIFACT}.png" ]]
+[[ "$(cat "$POOL_STATE")" == 
+for invalid_name in '' '.' '..' '../wg1/client' 'client\\other' $'client\nname' $'client\rname'; do
+  if wg_client_snat_validate_client_name "$invalid_name"; then
+    echo "unsafe client name accepted: $invalid_name" >&2; exit 1
+  fi
+done
+for valid_name in client1 client-1 client_1 'client name' '客户端1'; do
+  wg_client_snat_validate_client_name "$valid_name" || {
+    echo "valid client name rejected: $valid_name" >&2; exit 1
+  }
+done
+echo "client SNAT lifecycle tests passed"
+wg0:203.0.113.50\\nwg1:203.0.113.50' ]]
+FAILED_STAGE="$(find "$(dirname "$FAILED_ARTIFACT")" -maxdepth 1 -type d -name '.client-delete.*' -print -quit)"
+[[ -n "$FAILED_STAGE" && -f "$FAILED_STAGE/client.conf" && -f "$FAILED_STAGE/client.png" ]] || {
+  echo "staged client artifacts were not retained after release failure" >&2; exit 1
+}
+
+# Releasing the same public IP for wg0 must not release wg1's shared reservation.
+POOL_RELEASE_MODE=success
+SUCCESS_ARTIFACT="$TMP/finalize-success/client.conf"
+mkdir -p "$(dirname "$SUCCESS_ARTIFACT")"
+printf 'wg0 client config\\n' > "$SUCCESS_ARTIFACT"
+printf 'wg0 qr\\n' > "${SUCCESS_ARTIFACT}.png"
+wg_client_snat_finalize_client_delete "$SUCCESS_ARTIFACT" wg0 203.0.113.50
+[[ ! -e "$SUCCESS_ARTIFACT" && ! -e "${SUCCESS_ARTIFACT}.png" ]]
+! grep -qxF 'wg0:203.0.113.50' "$POOL_STATE"
+grep -qxF 'wg1:203.0.113.50' "$POOL_STATE"
+
 # Client names must not escape the selected interface client directory.
 for invalid_name in '' '.' '..' '../wg1/client' 'client\\other' $'client\nname' $'client\rname'; do
   if wg_client_snat_validate_client_name "$invalid_name"; then
