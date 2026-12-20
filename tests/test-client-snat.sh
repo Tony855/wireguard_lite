@@ -59,13 +59,19 @@ EOF
 # Runtime rule deletion distinguishes "not present" from iptables errors.
 MOCK_BIN="$TMP/mock-bin"
 mkdir -p "$MOCK_BIN"
+IPTABLES_STATE_FILE="$TMP/iptables-rule-present"
+export IPTABLES_STATE_FILE
 cat > "$MOCK_BIN/iptables" <<'MOCK'
 #!/usr/bin/env bash
 case "${IPTABLES_MODE:-absent}" in
   present)
-    if [[ "${1:-}" == "-t" && "${3:-}" == "-C" ]]; then exit 0; fi
+    if [[ "${1:-}" == "-t" && "${3:-}" == "-C" ]]; then
+      [[ -f "$IPTABLES_STATE_FILE" ]] && exit 0
+      exit 1
+    fi
     if [[ "${1:-}" == "-t" && "${3:-}" == "-D" ]]; then
       [[ "${IPTABLES_DELETE_FAIL:-0}" == "1" ]] && exit 2
+      rm -f "$IPTABLES_STATE_FILE"
       exit 0
     fi
     ;;
@@ -89,6 +95,7 @@ if wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0; then
   echo "iptables check operational error was incorrectly treated as absent" >&2; exit 1
 fi
 IPTABLES_MODE=present
+: > "$IPTABLES_STATE_FILE"
 IPTABLES_DELETE_FAIL=1
 export IPTABLES_MODE IPTABLES_DELETE_FAIL
 if wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0; then
