@@ -2381,23 +2381,27 @@ restore_persistence_unit_snapshot() {
 rollback_persistence_install() {
     local stage_dir="$1" service_existed="$2" timer_existed="$3"
     local timer_active="$4" timer_enabled="$5" service_active="$6" service_enabled="$7"
+    local service_file="${8:-$SVC_FILE}" timer_file="${9:-$TIMER_FILE}" service_name="${10:-$SVC_NAME}"
     local failed=0
-    systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 || {
-        systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null && failed=1
+    systemctl stop "$service_name.timer" >/dev/null 2>&1 || {
+        systemctl is-active --quiet "$service_name.timer" 2>/dev/null && failed=1
     }
-    systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 || {
-        systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null && failed=1
+    systemctl stop "$service_name.service" >/dev/null 2>&1 || {
+        systemctl is-active --quiet "$service_name.service" 2>/dev/null && failed=1
     }
-    systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 || {
-        systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null && failed=1
+    systemctl disable "$service_name.timer" >/dev/null 2>&1 || {
+        systemctl is-enabled --quiet "$service_name.timer" 2>/dev/null && failed=1
     }
-    systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 || {
-        systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null && failed=1
+    systemctl disable "$service_name.service" >/dev/null 2>&1 || {
+        systemctl is-enabled --quiet "$service_name.service" 2>/dev/null && failed=1
     }
-    restore_persistence_unit_snapshot "$SVC_FILE" "$stage_dir/previous.service" "$service_existed" || failed=1
-    restore_persistence_unit_snapshot "$TIMER_FILE" "$stage_dir/previous.timer" "$timer_existed" || failed=1
+    restore_persistence_unit_snapshot "$service_file" "$stage_dir/previous.service" "$service_existed" || failed=1
+    restore_persistence_unit_snapshot "$timer_file" "$stage_dir/previous.timer" "$timer_existed" || failed=1
     systemctl daemon-reload >/dev/null 2>&1 || failed=1
-    restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || failed=1
+    if [ "$service_enabled" = enabled ]; then systemctl enable "$service_name.service" >/dev/null 2>&1 || failed=1; else systemctl disable "$service_name.service" >/dev/null 2>&1 || failed=1; fi
+    if [ "$timer_enabled" = enabled ]; then systemctl enable "$service_name.timer" >/dev/null 2>&1 || failed=1; else systemctl disable "$service_name.timer" >/dev/null 2>&1 || failed=1; fi
+    if [ "$service_active" = active ]; then systemctl start "$service_name.service" >/dev/null 2>&1 || failed=1; else systemctl stop "$service_name.service" >/dev/null 2>&1 || failed=1; fi
+    if [ "$timer_active" = active ]; then systemctl start "$service_name.timer" >/dev/null 2>&1 || failed=1; else systemctl stop "$service_name.timer" >/dev/null 2>&1 || failed=1; fi
     if [ "$failed" -eq 0 ]; then
         rm -rf "$stage_dir"
         err "自愈服务更新失败，已恢复原 unit 文件和服务状态"
@@ -2406,7 +2410,6 @@ rollback_persistence_install() {
     err "严重：自愈服务更新失败且回滚不完整；原始快照保留于 $stage_dir"
     return 1
 }
-
 install_persistence_service() {
     info "安装自愈服务..."
 
