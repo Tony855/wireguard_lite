@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Client-scoped SNAT persistence helpers for wireguard-lite.sh.
+
+wg_client_snat_validate() {
+    local client_ip="${1:-}" nat_ip="${2:-}" ext_if="${3:-}"
+    wg_ip_pool_validate_ipv4 "$client_ip" &&
+        wg_ip_pool_validate_ipv4 "$nat_ip" &&
+        [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]]
+}
+
+wg_client_snat_rule() {
+    local client_ip="$1" nat_ip="$2" ext_if="$3"
+    printf '%s\n' "-s $client_ip/32 -o $ext_if -j SNAT --to-source $nat_ip"
+}
+
+wg_client_snat_add_config() {
+    local config="$1" client_ip="$2" nat_ip="$3" ext_if="$4"
+    wg_client_snat_validate "$client_ip" "$nat_ip" "$ext_if" || return 2
+    [[ -f "$config" ]] || return 1
+    local tmp marker
+    tmp="$(mktemp "${config}.XXXXXX")" || return 1
+    marker="# WG_CLIENT_SNAT client=$client_ip nat=$nat_ip iface=$ext_if"
+    awk -v client="$client_ip" -v marker="$marker" -v ext="$ext_if" -v nat="$nat_ip" '
+        index($0, "# WG_CLIENT_SNAT client=" client " ") { skip=3; next }
+        skip > 0 { skip--; next }
+        /^\[Peer\][[:space:]]*$/ && !inserted {
+            print marker
+            print "PostUp = iptables -t nat -C POSTROUTING -s " client "/32 -o " ext " -j SNAT --to-source " nat " || iptables -t nat -I POSTROUTING 1 -s " client "/32 -o " ext " -j SNAT --to-source " nat
+            print "PostDown = iptables -t nat -D POSTROUTING -s " client "/32 -o " ext " -j SNAT --to-source " nat " 2>/dev/null || true"
+            inserted=1
+        }
+        { print }
+        END {
+            if (!inserted) {
+                print marker
+                print "PostUp = iptables -t nat -C POSTROUTING -s " client "/32 -o " ext " -j SNAT --to-source " nat " || iptables -t nat -I POSTROUTING 1 -s " client "/32 -o " ext " -j SNAT --to-source " nat
+                print "PostDown = iptables -t nat -D POSTROUTING -s " client "/32 -o " ext " -j SNAT --to-source " nat " 2>/dev/null || true"
+            }
+        }
+    ' "$config" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" && mv -f "$tmp" "$config"
+}
+
+wg_client_snat_remove_config() {
+    local config="$1" client_ip="$2"
+    wg_ip_pool_validate_ipv4 "$client_ip" || return 2
+    [[ -f "$config" ]] || return 1
+    local tmp
+    tmp="$(mktemp "${config}.XXXXXX")" || return 1
+    awk -v client="$client_ip" '
+        index($0, "# WG_CLIENT_SNAT client=" client " ") { skip=3; next }
+        skip > 0 { skip--; next }
+        { print }
+    ' "$config" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" && mv -f "$tmp" "$config"
+}
+
+wg_client_snat_apply() {
+    local client_ip="$1" nat_ip="$2" ext_if="$3"
+    wg_client_snat_validate "$client_ip" "$nat_ip" "$ext_if" || return 2
+    iptables -t nat -C POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" 2>/dev/null ||
+        iptables -t nat -I POSTROUTING 1 -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip"
+}
+
+wg_client_snat_remove_runtime() {
+    local client_ip="$1" nat_ip="$2" ext_if="$3"
+    wg_client_snat_validate "$client_ip" "$nat_ip" "$ext_if" || return 2
+    while iptables -t nat -C POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" 2>/dev/null; do
+        iptables -t nat -D POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip" || return 1
+    done
+}
