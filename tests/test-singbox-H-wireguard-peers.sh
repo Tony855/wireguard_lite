@@ -111,4 +111,21 @@ if build_wireguard_endpoint <<<"$duplicate_input" >/dev/null 2>&1; then
   echo "duplicate WireGuard peer public key unexpectedly accepted" >&2
   exit 1
 fi
+# Existing client-side WireGuard outbound remains a single peer with family defaults.
+INBOUND_TYPE=mixed
+OUTBOUND_TYPE=wireguard
+client_input=$(cat <<EOF
+$KEY_LOCAL
+10.66.0.1/32,fd66::1/128
+
+1408
+25
+peer.example.net
+51820
+$KEY_PEER1
+
+EOF
+)
+config=$(build_wireguard_endpoint <<<"$client_input")
+jq -e '(.peers|length)==1 and .peers[0].allowed_ips==["0.0.0.0/0","::/0"] and .listen_port==null and .domain_resolver.server=="wg-bootstrap"' <<<"$config" >/dev/null
 printf '%s\n' 'WireGuard multi-peer generation and validation tests passed'
