@@ -141,6 +141,7 @@ jq -e '.endpoints[] | select(.tag == "wg-endpoint") | .domain_resolver.server ==
 jq -e 'all(.outbounds[]; .tag != "direct" or (.domain_resolver | not))' "$ROOT/tests/fixtures/singbox-H-smoke.json" >/dev/null
 
 bash "$ROOT/tests/test-singbox-H-egress-runtime.sh"
+bash "$ROOT/tests/test-singbox-H-wireguard-peers.sh"
 bash "$ROOT/tests/test-singbox-H-status.sh"
 bash -c '
   set -Eeuo pipefail
