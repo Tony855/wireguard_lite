@@ -55,3 +55,44 @@ cat >> "$CONF" <<'EOF'
 PostDown = iptables -t nat -D POSTROUTING -s 10.20.0.4/32 -o eth0 -j SNAT --to-source 203.0.113.14
 EOF
 [[ "$(wg_client_snat_find_iface "$CONF" 10.20.0.4 203.0.113.14)" == "eth0" ]]
+
+# Runtime rule deletion distinguishes "not present" from iptables errors.
+MOCK_BIN="$TMP/mock-bin"
+mkdir -p "$MOCK_BIN"
+cat > "$MOCK_BIN/iptables" <<'MOCK'
+#!/usr/bin/env bash
+case "${IPTABLES_MODE:-absent}" in
+  present)
+    if [[ "${1:-}" == "-t" && "${3:-}" == "-C" ]]; then exit 0; fi
+    if [[ "${1:-}" == "-t" && "${3:-}" == "-D" ]]; then
+      [[ "${IPTABLES_DELETE_FAIL:-0}" == "1" ]] && exit 2
+      exit 0
+    fi
+    ;;
+  absent)
+    if [[ "${1:-}" == "-t" && "${3:-}" == "-C" ]]; then exit 1; fi
+    ;;
+  check-error)
+    if [[ "${1:-}" == "-t" && "${3:-}" == "-C" ]]; then exit 2; fi
+    ;;
+esac
+exit 2
+MOCK
+chmod +x "$MOCK_BIN/iptables"
+PATH="$MOCK_BIN:$PATH"
+IPTABLES_MODE=absent
+export IPTABLES_MODE
+wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0
+IPTABLES_MODE=check-error
+export IPTABLES_MODE
+if wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0; then
+  echo "iptables check operational error was incorrectly treated as absent" >&2; exit 1
+fi
+IPTABLES_MODE=present
+IPTABLES_DELETE_FAIL=1
+export IPTABLES_MODE IPTABLES_DELETE_FAIL
+if wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0; then
+  echo "iptables delete failure was incorrectly treated as success" >&2; exit 1
+fi
+unset IPTABLES_DELETE_FAIL
+wg_client_snat_remove_runtime 10.20.0.2 203.0.113.10 eth0
