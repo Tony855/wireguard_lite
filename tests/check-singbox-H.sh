@@ -106,6 +106,24 @@ grep -q 'restore_managed_file egress-service' "$SCRIPT"
 grep -q 'restore_managed_file service' "$SCRIPT"
 grep -q 'restore_unit_enablement' "$SCRIPT"
 grep -q 'commit_transaction' "$SCRIPT"
+python3 - "$SCRIPT" <<'PY'
+import sys
+source = open(sys.argv[1], encoding="utf-8").read()
+main = source.split("main(){", 1)[1]
+positions = {
+    "active": main.find('local active_config="$CONFIG_FILE"'),
+    "candidate": main.find('local temp_config="${active_config}.new"'),
+    "egress": main.find("prepare_egress"),
+    "candidate_config": main.find('CONFIG_FILE="$temp_config"'),
+    "create": main.find("create_config"),
+    "restore_active": main.find('CONFIG_FILE="$active_config"'),
+    "atomic_move": main.find('mv -f -- "$temp_config" "$active_config"'),
+}
+if any(value < 0 for value in positions.values()):
+    raise SystemExit(f"config transaction sequence is incomplete: {positions}")
+if not (positions["active"] < positions["candidate"] < positions["egress"] < positions["candidate_config"] < positions["create"] < positions["restore_active"] < positions["atomic_move"]):
+    raise SystemExit(f"config transaction order is unsafe: {positions}")
+PY
 # Egress cleanup must be limited to resources recorded by this installation.
 grep -q 'egress-owned.tsv' "$SCRIPT"
 grep -q 'OWNED+=(%q)' "$SCRIPT"

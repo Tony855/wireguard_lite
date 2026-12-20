@@ -1120,16 +1120,19 @@ main(){
  [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "Invalid public IPv4 address."
  begin_transaction
  backup_config
- # Keep the active config untouched until the candidate has passed sing-box check.
- local temp_config="$CONFIG_FILE.new"
- CONFIG_FILE="$temp_config"
+ # The egress runtime must keep pointing at the live config, not the candidate.
+ local active_config="$CONFIG_FILE"
+ local temp_config="${active_config}.new"
  prepare_egress
  # Preserve device choices for outbound binding.
  detect_default 4 && DEV4="$DEFAULT_DEV" || DEV4=""
  detect_default 6 && DEV6="$DEFAULT_DEV" || DEV6=""
+ # Keep the active config untouched until sing-box check validates the candidate.
+ # Generate the candidate separately, then atomically replace live config.
+ CONFIG_FILE="$temp_config"
  create_config
- mv "$temp_config" "$CONFIG_FILE"
- CONFIG_FILE="${CONFIG_DIR}/config.json"
+ CONFIG_FILE="$active_config"
+ mv -f -- "$temp_config" "$active_config"
  chmod 0600 "$CONFIG_FILE"
  systemctl stop singbox-H.service 2>/dev/null || true
  mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
