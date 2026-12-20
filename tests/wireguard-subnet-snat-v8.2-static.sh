@@ -804,6 +804,13 @@ mapfile -t owned_ifaces < <(list_managed_interfaces "$owned_config" "$owned_stat
 printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg0 || fail "manifest interface missing"
 printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg1 || fail "legacy mapping interface missing"
 printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg2 || fail "marked config interface missing"
+printf '%s\n' '[Interface]' > "$owned_config/wg0.conf"
+mapfile -t selectable_ifaces < <(list_wg_interfaces "$owned_config" "$owned_state")
+[[ "${#selectable_ifaces[@]}" -eq 2 ]] || fail "interactive selection included an orphan mapping or unowned config"
+printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg0 || fail "manifest-owned existing interface missing from selection"
+printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg2 || fail "marker-owned interface missing from selection"
+if printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg1; then fail "orphan mapping without interface config was selectable"; fi
+if printf '%s\n' "${selectable_ifaces[@]}" | grep -Fxq wg3; then fail "unowned config was selectable"; fi
 if printf '%s\n' "${owned_ifaces[@]}" | grep -Fxq wg3; then fail "unowned WireGuard config was claimed"; fi
 forget_managed_interface wg0 "$owned_state" || fail "cannot forget removed interface"
 if grep -Fxq wg0 "$owned_state/managed_interfaces" 2>/dev/null; then fail "removed interface remains in ownership manifest"; fi
