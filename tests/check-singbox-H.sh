@@ -135,7 +135,7 @@ bash -c '
   set -Eeuo pipefail
   source "$1"
   tmp=$(mktemp)
-  trap "rm -f \\"$tmp\\"" EXIT
+  trap "rm -f $tmp" EXIT
   printf cert >"$tmp"
   [[ "$(validate_service_file "$tmp" "TLS certificate")" == "$(realpath -e "$tmp")" ]]
 ' _ "$SCRIPT"
