@@ -723,7 +723,7 @@ PY
  peer_count=$((10#$peer_count))
  ((peer_count>=1 && peer_count<=256)) || die "WireGuard peer count must be 1..256."
  for ((peer_index=1;peer_index<=peer_count;peer_index++)); do
-   server="" port="" resolver_strategy=""
+   server="" port=""
    read -r -p "Peer $peer_index endpoint (blank for server-side peer): " server
    read -r -p "Peer $peer_index UDP port (blank for server-side peer): " port
    if [[ -n "$server" || -n "$port" ]]; then
