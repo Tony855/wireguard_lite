@@ -1127,7 +1127,8 @@ main(){
  # Preserve device choices for outbound binding.
  detect_default 4 && DEV4="$DEFAULT_DEV" || DEV4=""
  detect_default 6 && DEV6="$DEFAULT_DEV" || DEV6=""
- # Generate and validate the candidate separately, then atomically replace live config.
+ # Keep the active config untouched until sing-box check validates the candidate.
+ # Generate the candidate separately, then atomically replace live config.
  CONFIG_FILE="$temp_config"
  create_config
  CONFIG_FILE="$active_config"
