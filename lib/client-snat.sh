@@ -118,6 +118,23 @@ wg_client_snat_purge_staged_client_files() {
     rm -rf -- "$stage_dir"
 }
 
+# Complete client-file cleanup only after its independent SNAT IP reservation is released.
+# On release failure the hidden staged directory is intentionally retained for recovery.
+wg_client_snat_finalize_client_delete() {
+    local client_file="${1:-}" iface="${2:-}" nat_ip="${3:-}" staged_dir
+    staged_dir="$(wg_client_snat_stage_client_files "$client_file")" || return 1
+    if [[ -n "$nat_ip" ]]; then
+        if ! wg_ip_pool_release "$iface" "$nat_ip"; then
+            printf '公网IP占用记录释放失败；客户端文件暂存于: %s\\n' "$staged_dir" >&2
+            return 1
+        fi
+    fi
+    if ! wg_client_snat_purge_staged_client_files "$staged_dir"; then
+        printf '公网IP已释放，但客户端暂存目录清理失败: %s\\n' "$staged_dir" >&2
+        return 1
+    fi
+}
+
 wg_client_snat_find_iface() {
     local config="${1:-}" client_ip="${2:-}" nat_ip="${3:-}"
     wg_ip_pool_validate_ipv4 "$client_ip" && wg_ip_pool_validate_ipv4 "$nat_ip" || return 2
