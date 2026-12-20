@@ -568,10 +568,9 @@ delete_interface() {
     rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.subnet"
     rm -rf "$CLIENT_DIR/$FIXED_IFACE" "$IP_POOL_DIR/$FIXED_IFACE"
     
-    # 清理iptables规则
-    iptables-save -t nat | grep "SNAT --to-source" | grep " -s $SUBNET " | while read -r line; do
-        iptables -t nat -D POSTROUTING ${line#*-A POSTROUTING }
-    done
+    # systemctl stop 已触发该接口配置中的 PostDown 钩子。
+    # 不再按 SUBNET 扫描全机 NAT 表：不同 WireGuard 接口可能使用重叠子网，
+    # 扫描删除会误删其他接口或宿主机服务拥有的 SNAT 规则。
     
     echo "接口 $FIXED_IFACE 已删除"
     log "接口删除成功"
