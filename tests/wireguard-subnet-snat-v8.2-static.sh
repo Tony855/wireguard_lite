@@ -280,6 +280,43 @@ restore_persistence_unit_snapshot "$unit_restore_fixture/new.timer" "$unit_resto
 [ ! -e "$unit_restore_fixture/new.timer" ] || fail "new timer unit survived rollback despite no previous file"
 rm -rf "$unit_restore_fixture"
 pass "systemd unit snapshot restoration covers replacement and first-install rollback"
+# Exercise the complete systemd rollback path with isolated unit paths and
+# a mocked systemctl, including preservation of snapshots when state recovery fails.
+systemd_rollback_fixture=$(mktemp -d)
+mkdir -p "$systemd_rollback_fixture/stage"
+printf '%s\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
+printf '%s\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
+printf '%s\n' 'new-service' > "$systemd_rollback_fixture/service"
+printf '%s\n' 'new-timer' > "$systemd_rollback_fixture/timer"
+(
+    systemctl_calls=()
+    systemctl() { systemctl_calls+=("$*"); return 0; }
+    rollback_persistence_install "$systemd_rollback_fixture/stage" 1 1 inactive disabled active enabled \
+        "$systemd_rollback_fixture/service" "$systemd_rollback_fixture/timer" wg-subnet-test || exit 1
+    grep -Fqx 'old-service' "$systemd_rollback_fixture/service" || exit 1
+    grep -Fqx 'old-timer' "$systemd_rollback_fixture/timer" || exit 1
+    [[ ! -e "$systemd_rollback_fixture/stage" ]] || exit 1
+    [[ " ${systemctl_calls[*]} " == *" start wg-subnet-test.service "* ]] || exit 1
+    [[ " ${systemctl_calls[*]} " == *" enable wg-subnet-test.service "* ]] || exit 1
+) || fail "systemd rollback did not restore both units and prior active/enabled state"
+mkdir -p "$systemd_rollback_fixture/stage"
+printf '%s\n' 'old-service' > "$systemd_rollback_fixture/stage/previous.service"
+printf '%s\n' 'old-timer' > "$systemd_rollback_fixture/stage/previous.timer"
+printf '%s\n' 'new-service' > "$systemd_rollback_fixture/service"
+printf '%s\n' 'new-timer' > "$systemd_rollback_fixture/timer"
+(
+    fail_restore=1
+    systemctl() {
+        if [[ "$*" == 'enable wg-subnet-test.timer' && "$fail_restore" -eq 1 ]]; then return 1; fi
+        return 0
+    }
+    if rollback_persistence_install "$systemd_rollback_fixture/stage" 1 1 inactive enabled inactive disabled \
+        "$systemd_rollback_fixture/service" "$systemd_rollback_fixture/timer" wg-subnet-test; then exit 1; fi
+    grep -Fqx 'old-service' "$systemd_rollback_fixture/service" || exit 1
+    [ -s "$systemd_rollback_fixture/stage/previous.service" ] || exit 1
+) || fail "incomplete systemd rollback did not retain recovery snapshot"
+rm -rf "$systemd_rollback_fixture"
+pass "systemd rollback restores files and service state, retaining snapshots on incomplete recovery"
 
 install_service_transaction_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 grep -Fq 'rollback_persistence_install' <<< "$install_service_transaction_body" || fail "systemd install transaction rollback helper is not used"
