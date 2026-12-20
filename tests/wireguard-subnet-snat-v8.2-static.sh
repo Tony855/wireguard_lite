@@ -268,6 +268,26 @@ persistence_unit_owned "$unit_fixture/legacy.timer" timer || fail "legacy timer 
 if persistence_unit_owned "$unit_fixture/legacy.timer" service; then fail "timer unit accepted as service"; fi
 rm -rf "$unit_fixture"
 pass "systemd unit ownership accepts managed/legacy units and rejects foreign units"
+# Unit snapshot restoration must atomically restore owned files or remove
+# files that did not exist before a failed first-time installation.
+unit_restore_fixture=$(mktemp -d)
+printf '%s\n' 'old-service-unit' > "$unit_restore_fixture/backup.service"
+printf '%s\n' 'new-service-unit' > "$unit_restore_fixture/current.service"
+restore_persistence_unit_snapshot "$unit_restore_fixture/current.service" "$unit_restore_fixture/backup.service" 1 || fail "existing service unit snapshot restore failed"
+grep -Fqx 'old-service-unit' "$unit_restore_fixture/current.service" || fail "old service unit snapshot was not restored"
+printf '%s\n' 'new-timer-unit' > "$unit_restore_fixture/new.timer"
+restore_persistence_unit_snapshot "$unit_restore_fixture/new.timer" "$unit_restore_fixture/absent.timer" 0 || fail "new timer unit rollback failed"
+[ ! -e "$unit_restore_fixture/new.timer" ] || fail "new timer unit survived rollback despite no previous file"
+rm -rf "$unit_restore_fixture"
+pass "systemd unit snapshot restoration covers replacement and first-install rollback"
+
+install_service_transaction_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
+grep -Fq 'rollback_persistence_install' <<< "$install_service_transaction_body" || fail "systemd install transaction rollback helper is not used"
+grep -Fq 'previous.service' <<< "$install_service_transaction_body" || fail "systemd service unit snapshot missing"
+grep -Fq 'previous.timer' <<< "$install_service_transaction_body" || fail "systemd timer unit snapshot missing"
+grep -Fq 'sync -d "$stage_dir/$SVC_NAME.service"' <<< "$install_service_transaction_body" || fail "staged service unit is not synced before replacement"
+grep -Fq 'activate_persistence_service "$SVC_NAME" ||' <<< "$install_service_transaction_body" || fail "systemd install transaction does not gate commit on first reconcile"
+pass "systemd install/update stages both units and restores prior service state on failure"
 
 install_service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 activation_body=$(sed -n '/^activate_persistence_service() {/,/^}/p' "$script")
@@ -280,7 +300,7 @@ enable_timer_line=$(line_number 'systemctl enable "$service_name.timer"' "$activ
 restart_timer_line=$(line_number 'systemctl restart "$service_name.timer"' "$activation_body")
 [[ -n "$stop_timer_line" && -n "$disable_timer_line" && -n "$start_reconcile_line" && -n "$enable_service_line" && -n "$enable_timer_line" && -n "$restart_timer_line" ]] || fail "persistence lifecycle steps missing"
 (( stop_timer_line < disable_timer_line && start_reconcile_line < enable_service_line && enable_service_line < enable_timer_line && enable_timer_line < restart_timer_line )) || fail "timer enabled before successful first reconcile"
-grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$install_service_body" || fail "installer does not use the tested activation helper"
+grep -Fq 'activate_persistence_service "$SVC_NAME" || {' <<< "$install_service_body" || fail "installer does not roll back when first reconcile/activation fails"
 uninstall_service_body=$(sed -n '/^uninstall_persistence_service() {/,/^}/p' "$script")
 ownership_preflight_line=$(line_number 'persistence_unit_owned "$SVC_FILE" service' "$uninstall_service_body")
 stop_uninstall_line=$(line_number 'systemctl stop "$timer_unit"' "$uninstall_service_body")
@@ -691,7 +711,7 @@ grep -Fq 'nft delete table ip wg_subnet' "$script" || fail "owned IPv4 nftables 
 grep -Fq 'WantedBy=multi-user.target' "$script" || fail "boot-time nftables restore service is not enabled"
 install_service_body=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
 activation_body=$(sed -n '/^activate_persistence_service() {/,/^}/p' "$script")
-grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$install_service_body" || fail "systemd installer bypasses ordered activation helper"
+grep -Fq 'activate_persistence_service "$SVC_NAME" || {' <<< "$install_service_body" || fail "systemd installer does not roll back failed activation"
 for required_cmd in 'systemctl daemon-reload' 'systemctl enable "$service_name.service"' 'systemctl enable "$service_name.timer"' 'systemctl start "$service_name.service"' 'systemctl restart "$service_name.timer"'; do
     grep -Fq "$required_cmd" <<< "$activation_body" || fail "systemd activation command missing: $required_cmd"
 done
@@ -887,7 +907,7 @@ grep -Fq '已尝试恢复 unit 文件及原 active/enabled 状态' <<< "$persist
 ) || fail "systemd uninstall does not safely handle missing/active units"
 pass "systemd uninstall handles absent units and refuses active-unit cleanup"
 persistence_install=$(sed -n '/^install_persistence_service() {/,/^}/p' "$script")
-grep -Fq 'activate_persistence_service "$SVC_NAME" || return 1' <<< "$persistence_install" || fail "persistence installer bypasses gated activation helper"
+grep -Fq 'activate_persistence_service "$SVC_NAME" || {' <<< "$persistence_install" || fail "persistence installer does not roll back failed activation"
 grep -Fq 'After=network-online.target wg-quick.target nftables.service' <<< "$persistence_install" || fail "boot reconcile does not wait for network/WireGuard/nftables ordering"
 grep -Fq 'OnBootSec=2min' <<< "$persistence_install" || fail "boot reconcile timer delay missing"
 grep -Fq 'OnUnitActiveSec=15min' <<< "$persistence_install" || fail "periodic reconcile interval missing"
