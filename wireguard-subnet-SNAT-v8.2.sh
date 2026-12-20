@@ -1390,6 +1390,22 @@ cleanup_new_interface_state() {
     }
 }
 
+restore_new_interface_enable_state() {
+    local iface="$1" enabled_before="$2"
+    [ "$enabled_before" = "1" ] && return 0
+    if systemctl is-enabled "wg-quick@${iface}" >/dev/null 2>&1; then
+        systemctl disable "wg-quick@${iface}" >/dev/null 2>&1 || {
+            err "无法恢复接口创建前的 systemd 禁用状态: $iface"
+            return 1
+        }
+    fi
+    if systemctl is-enabled "wg-quick@${iface}" >/dev/null 2>&1; then
+        err "接口创建失败后 systemd unit 仍处于 enabled: $iface"
+        return 1
+    fi
+    return 0
+}
+
 create_interface_impl() {
     init_resources || return 1
     info "创建 WireGuard 接口"
@@ -1463,6 +1479,9 @@ EOF
         mapping_created=1
     fi
 
+    local service_enabled_before=0
+    systemctl is-enabled "wg-quick@${iface}" >/dev/null 2>&1 && service_enabled_before=1
+
     local stage_started=$SECONDS
     info "创建阶段: 启动 WireGuard 接口"
     if ! start_interface_impl "$iface"; then
@@ -1471,6 +1490,10 @@ EOF
             err "接口启动失败且无法确认接口已停止，保留配置、映射和所有权记录"
             return 1
         fi
+        restore_new_interface_enable_state "$iface" "$service_enabled_before" || {
+            err "接口启动失败且 systemd 状态回滚失败，保留配置、映射和所有权记录"
+            return 1
+        }
         cleanup_new_interface_state "$iface" "$config_file" "$mf" "$client_dir" "$mapping_created" || warn "新接口资源清理未完全完成"
         err "接口启动失败"
         return 1
@@ -1486,6 +1509,10 @@ EOF
             err "新接口无法安全停止，保留配置、映射和所有权记录，禁止删除活动接口文件"
             return 1
         fi
+        restore_new_interface_enable_state "$iface" "$service_enabled_before" || {
+            err "nftables 同步失败且 systemd 状态回滚失败，保留配置、映射和所有权记录"
+            return 1
+        }
         cleanup_new_interface_state "$iface" "$config_file" "$mf" "$client_dir" "$mapping_created" || warn "新接口资源清理未完全完成"
         reconcile_impl 1 || warn "接口回收后 nftables 规则重建仍失败"
         return 1
