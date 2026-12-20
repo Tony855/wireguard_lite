@@ -40,6 +40,12 @@ output="$(status 2>&1)"
 grep -q 'WireGuard Endpoint diagnostics (not a handshake success check)' <<<"$output"
 grep -q 'Peer: wg.example.net:51820' <<<"$output"
 grep -q 'Resolver strategy: ipv4_only' <<<"$output"
+grep -q 'Peer handshake telemetry: unavailable (system=false userspace Endpoint' <<<"$output"
+grep -q 'no matching error does not prove a successful handshake' <<<"$output"
+if grep -Eiq 'Peer handshake (status|success):[[:space:]]*(success|connected)' <<<"$output"; then
+  echo "status must not claim handshake success without a trustworthy data source" >&2
+  exit 1
+fi
 grep -q 'IPv4 Endpoint policy' <<<"$output"
 grep -q 'IPv6 Endpoint policy' <<<"$output"
 grep -q 'IPv4 physical egress probe: success' <<<"$output"
