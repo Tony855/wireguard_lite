@@ -66,90 +66,14 @@ INBOUND_TYPE=mixed
 START_PORT=22080
 for OUTBOUND_TYPE in socks http shadowsocks vmess vless trojan hysteria2 tuic anytls; do
   case "$OUTBOUND_TYPE" in
-    socks) answers=\n1080\nn\n' ;;
-    http) answers=$'n\nproxy.example.com\n8080\nn\nn\n' ;;
-    shadowsocks) answers=$'n\nproxy.example.com\n8388\naes-128-gcm\na-schema-test-password\n' ;;
-    vmess) answers=$'n\nproxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n' ;;
-    vless) answers=$'n\nproxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n\n' ;;
-    trojan|anytls) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    hysteria2) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=$'n\nproxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n1080\nn\n' ;;
-    http) answers=\n8080\nn\nn\n' ;;
-    shadowsocks) answers=$'n\nproxy.example.com\n8388\naes-128-gcm\na-schema-test-password\n' ;;
-    vmess) answers=$'n\nproxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n' ;;
-    vless) answers=$'n\nproxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n\n' ;;
-    trojan|anytls) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    hysteria2) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=$'n\nproxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n8080\nn\nn\n' ;;
-    shadowsocks) answers=\n8388\naes-128-gcm\na-schema-test-password\n' ;;
-    vmess) answers=$'n\nproxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n' ;;
-    vless) answers=$'n\nproxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n\n' ;;
-    trojan|anytls) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    hysteria2) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=$'n\nproxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n8388\naes-128-gcm\na-schema-test-password\n' ;;
-    vmess) answers=\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n' ;;
-    vless) answers=$'n\nproxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n\n' ;;
-    trojan|anytls) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    hysteria2) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=$'n\nproxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n' ;;
-    vless) answers=\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n\n' ;;
-    trojan|anytls) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    hysteria2) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=$'n\nproxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n\n' ;;
-    trojan|anytls) answers=\n443\na-schema-test-password\n\n' ;;
-    hysteria2) answers=$'n\nproxy.example.com\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=$'n\nproxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n443\na-schema-test-password\n\n' ;;
-    hysteria2) answers=\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=$'n\nproxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n443\na-schema-test-password\n\n' ;;
-    tuic) answers=\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
-  esac
-  create_config <<<"$answers"
-  "$BIN" check -c "$CONFIG_FILE"
-  printf 'Generated outbound schema passed: %s\n' "$OUTBOUND_TYPE"
-done
-proxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
+    socks) answers=$'proxy.example.com\n1080\nn\n' ;;
+    http) answers=$'proxy.example.com\n8080\nn\nn\n' ;;
+    shadowsocks) answers=$'proxy.example.com\n8388\naes-128-gcm\na-schema-test-password\n' ;;
+    vmess) answers=$'proxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n' ;;
+    vless) answers=$'proxy.example.com\n443\nbf000d23-0752-40b4-affe-68f7707a9661\nY\n\n\n\n' ;;
+    trojan|anytls) answers=$'proxy.example.com\n443\na-schema-test-password\n\n' ;;
+    hysteria2) answers=$'proxy.example.com\n443\na-schema-test-password\n\n' ;;
+    tuic) answers=$'proxy.example.com\n443\na-schema-test-password\nbf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
   esac
   create_config <<<"$answers"
   "$BIN" check -c "$CONFIG_FILE"
