@@ -504,15 +504,23 @@ delete_interface() {
     echo "正在删除接口..."
     log "开始删除接口"
     
-    # 先读取接口地址，再删除配置；只释放当前接口的占用记录。
-    public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null | tr -d '\r')
+    # 停止接口后，释放该接口记录的全部地址（接口公网IP及客户端独立SNAT IP）。
     systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.subnet"
-    rm -rf "$CLIENT_DIR/$FIXED_IFACE"
-    if [ -n "$public_ip" ]; then
-        wg_ip_pool_release "$FIXED_IFACE" "$public_ip" || log "接口公网IP释放失败: $public_ip"
+    local used_file used_ip
+    used_file="$IP_POOL_DIR/$FIXED_IFACE/used_ips.txt"
+    if [ -f "$used_file" ]; then
+        while IFS= read -r used_ip; do
+            [ -n "$used_ip" ] || continue
+            if ! wg_ip_pool_release "$FIXED_IFACE" "$used_ip"; then
+                echo "错误: 无法释放接口 $FIXED_IFACE 的公网IP $used_ip；保留接口文件以便排查"
+                log "接口公网IP释放失败: $FIXED_IFACE $used_ip"
+                return 1
+            fi
+        done < "$used_file"
     fi
+    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.subnet"
+    rm -rf "$CLIENT_DIR/$FIXED_IFACE" "$IP_POOL_DIR/$FIXED_IFACE"
     
     # 清理iptables规则
     iptables-save -t nat | grep "SNAT --to-source" | grep " -s $SUBNET " | while read -r line; do
