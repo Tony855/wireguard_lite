@@ -48,7 +48,7 @@ wg_client_snat_remove_config() {
     local tmp
     tmp="$(mktemp "${config}.XXXXXX")" || return 1
     awk -v client="$client_ip" '
-        index($0, "# WG_CLIENT_SNAT client=" client " ") { skip=3; next }
+        index($0, "# WG_CLIENT_SNAT client=" client " ") { skip=2; next }
         skip > 0 { skip--; next }
         { print }
     ' "$config" > "$tmp" || { rm -f "$tmp"; return 1; }
