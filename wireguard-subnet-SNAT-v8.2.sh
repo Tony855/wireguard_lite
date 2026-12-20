@@ -485,11 +485,15 @@ iface_address_cidr() {
 }
 
 list_wg_interfaces() {
-    local f
-    for f in "$CONFIG_DIR"/*.conf; do
-        [ -f "$f" ] || continue
-        basename "$f" .conf
-    done
+    local config_root="${1:-$CONFIG_DIR}" state_root="${2:-$STATE_DIR}" iface
+    # Interactive mutating operations must never offer unrelated WireGuard
+    # configs. Keep stale manifest entries out of selection while reconcile
+    # still sees them through list_managed_interfaces and fails closed.
+    while IFS= read -r iface; do
+        [ -n "$iface" ] || continue
+        [ -f "$config_root/$iface.conf" ] || continue
+        printf '%s\\n' "$iface"
+    done < <(list_managed_interfaces "$config_root" "$state_root")
 }
 
 check_dependencies() {
