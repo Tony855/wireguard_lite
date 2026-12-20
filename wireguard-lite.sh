@@ -26,12 +26,10 @@ log() {
 }
 
 validate_ip() {
-    local ip=$1
-    if ! [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "错误: IP格式无效"
+    if ! wg_ip_pool_validate_ipv4 "${1:-}"; then
+        echo "错误: IPv4地址无效"
         return 1
     fi
-    return 0
 }
 
 backup_config() {
@@ -278,6 +276,7 @@ EOF
 # ...（后续函数 add_client、delete_client、delete_interface 等保持不变，请直接参考用户原始代码）
 
 add_client() {
+    local reserved_client_nat_ip=""
     echo "正在添加新客户端..."
     log "开始添加客户端"
     
@@ -340,8 +339,15 @@ EOF
             return 1
         fi
         
-        if ! grep -q "$client_nat_ip" "$PUBLIC_IP_FILE"; then
-            echo "警告: 该IP不在公网IP池中"
+        if grep -qxF "$client_nat_ip" "$PUBLIC_IP_FILE"; then
+            if ! wg_ip_pool_reserve "$FIXED_IFACE" "$client_nat_ip"; then
+                echo "错误: 该公网IP已被当前接口占用，或在 exclusive 模式下被其他接口占用"
+                log "客户端公网IP分配冲突: $client_nat_ip"
+                return 1
+            fi
+            reserved_client_nat_ip="$client_nat_ip"
+        else
+            echo "警告: 该IP不在全局公网IP池中，不会纳入接口占用记录"
             log "使用非池中公网IP: $client_nat_ip"
         fi
         
@@ -349,6 +355,7 @@ EOF
         [ -z "$ext_if" ] && {
             echo "错误: 无法获取物理接口"
             log "物理接口提取失败"
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
             return 1
         }
         
@@ -370,6 +377,7 @@ EOF
         if ! eval "$rule_up"; then
             echo "错误: iptables规则添加失败"
             log "iptables规则添加失败"
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
             return 1
         fi
     fi
@@ -386,6 +394,7 @@ EOF
     client_dns=${client_dns:-"8.8.8.8,9.9.9.9"}
 
     cat > "$client_file" <<EOF
+# PublicIP = $client_nat_ip
 [Interface]
 PrivateKey = $client_private
 Address = $client_ip/32
@@ -444,8 +453,9 @@ delete_client() {
         return 1
     fi
 
-    # 获取客户端IP
+    # 获取客户端IP及其绑定的独立公网SNAT IP
     client_ip=$(grep 'Address = ' "$client_file" | awk '{print $3}' | cut -d'/' -f1)
+    client_nat_ip=$(awk -F' = ' '/^# PublicIP = / {print $2; exit}' "$client_file")
     
     # 备份配置
     backup_config
@@ -473,8 +483,11 @@ delete_client() {
     # 保存配置
     mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
     
-    # 删除客户端文件
+    # 删除客户端文件并释放该客户端独占的池内公网IP
     rm -f "$client_file" "${client_file}.png"
+    if [ -n "$client_nat_ip" ] && grep -qxF "$client_nat_ip" "$PUBLIC_IP_FILE"; then
+        wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip" || log "客户端公网IP释放失败: $client_nat_ip"
+    fi
     
     # 重新加载配置
     wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null
