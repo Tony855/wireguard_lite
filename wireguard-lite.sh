@@ -144,7 +144,7 @@ generate_client_ip() {
     for i in $(seq 2 254); do
         candidate_ip="${network%.*}.$i"
         [[ "$candidate_ip" == "$broadcast" ]] && continue
-        if ! [[ " ${existing_ips[@]} " =~ " $candidate_ip " ]]; then
+        if ! [[ " ${existing_ips[*]} " =~ " $candidate_ip " ]]; then
             echo "$candidate_ip"
             return 0
         fi
