@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT="$ROOT/singbox-H.sh"
+VALIDATOR="${1:?usage: test-singbox-H-generated-config.sh /path/to/sing-box}"
+[[ -x "$VALIDATOR" ]] || { echo "sing-box validator is not executable" >&2; exit 1; }
+
+source "$SCRIPT"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+openssl req -x509 -newkey rsa:2048 -nodes \
+  -keyout "$tmp/key.pem" -out "$tmp/cert.pem" \
+  -subj '/CN=example.com' -days 1 >/dev/null 2>&1
+
+BIN="$VALIDATOR"
+CONFIG_FILE="$tmp/config.json"
+CONFIG_DIR="$tmp"
+LISTEN_ADDRESS=127.0.0.1
+EGRESS_WANT4=false
+EGRESS_WANT6=false
+EGRESS_IPV4=""
+EGRESS_IPV6=""
+OUTBOUND_TYPE=direct
+START_PORT=21080
+PORT_COUNT=1
+
+for INBOUND_TYPE in mixed socks http vmess vless shadowsocks trojan hysteria2 tuic anytls; do
+  case "$INBOUND_TYPE" in
+    mixed|socks|http) answers=$'n\n' ;;
+    vmess) answers=$'bf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
+    vless) answers=$'bf000d23-0752-40b4-affe-68f7707a9661\n\n'"$tmp/cert.pem"$'\n'"$tmp/key.pem"$'\n' ;;
+    shadowsocks) answers=$'\na-schema-test-password\n' ;;
+    trojan|anytls) answers=$'a-schema-test-password\n'"$tmp/cert.pem"$'\n'"$tmp/key.pem"$'\n' ;;
+    hysteria2|tuic) answers=$'bf000d23-0752-40b4-affe-68f7707a9661\na-schema-test-password\n'"$tmp/cert.pem"$'\n'"$tmp/key.pem"$'\n' ;;
+  esac
+  create_config <<<"$answers"
+  "$VALIDATOR" check -c "$CONFIG_FILE"
+  printf 'Generated inbound schema passed: %s\n' "$INBOUND_TYPE"
+done
