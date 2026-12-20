@@ -544,24 +544,42 @@ delete_client() {
         END { flush_peer() }
     ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf" || { rm -f "$tmp_conf"; return 1; }
 
-    # 通过客户端隧道地址移除该客户端的持久化 SNAT 规则；不扫描或删除其他客户端规则。
+    # 先在临时配置中移除该客户端的持久化 SNAT block。
+    # 这一步失败时尚未触碰运行时规则，避免留下“规则已删、配置仍在”的半状态。
     if [ -n "$client_nat_ip" ]; then
         ext_if=$(wg_client_snat_find_iface "$CONFIG_DIR/$FIXED_IFACE.conf" "$client_ip" "$client_nat_ip")
+        wg_client_snat_remove_config "$tmp_conf" "$client_ip" || {
+            echo "错误: 无法更新客户端 SNAT 配置，未修改运行时规则"
+            rm -f "$tmp_conf"
+            return 1
+        }
         if [ -n "$ext_if" ] && ! wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if"; then
             echo "错误: 无法删除客户端 SNAT 规则，保留客户端配置以便恢复"
             rm -f "$tmp_conf"
             return 1
         fi
-        wg_client_snat_remove_config "$tmp_conf" "$client_ip" || { rm -f "$tmp_conf"; return 1; }
     fi
 
-    # 先原子替换服务端配置并验证动态加载；失败时恢复原配置。
+    # 先备份原配置，再原子替换；任何文件提交失败都恢复运行时 SNAT。
     local original_conf="$CONFIG_DIR/$FIXED_IFACE.conf"
     local rollback_conf
-    rollback_conf="$(mktemp "${original_conf}.rollback.XXXXXX")" || { rm -f "$tmp_conf"; return 1; }
-    cp -p "$original_conf" "$rollback_conf" || { rm -f "$tmp_conf" "$rollback_conf"; return 1; }
+    rollback_conf="$(mktemp "${original_conf}.rollback.XXXXXX")" || {
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        rm -f "$tmp_conf"
+        return 1
+    }
+    cp -p "$original_conf" "$rollback_conf" || {
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        rm -f "$tmp_conf" "$rollback_conf"
+        return 1
+    }
     chmod 600 "$tmp_conf"
-    mv "$tmp_conf" "$original_conf"
+    if ! mv "$tmp_conf" "$original_conf"; then
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        rm -f "$tmp_conf" "$rollback_conf"
+        echo "错误: 无法提交接口配置，已尝试恢复客户端 SNAT"
+        return 1
+    fi
     if ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
         mv "$rollback_conf" "$original_conf"
         wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null || true
