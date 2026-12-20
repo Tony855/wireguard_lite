@@ -2459,6 +2459,11 @@ install_persistence_service() {
         err "无法同步 timer unit 备份"
         return 1
     }
+    if ! sync -f "$stage_dir" || ! sync -f "$unit_dir"; then
+        rm -rf "$stage_dir"
+        err "无法持久化 systemd 更新事务快照"
+        return 1
+    fi
 
     # Stop the old schedule before staging replacements. Any later failure
     # restores both files and the exact pre-update active/enabled state.
