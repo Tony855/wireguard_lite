@@ -60,7 +60,7 @@ wg_ip_pool_init() {
     chmod 600 "$WG_IP_POOL_LOCK_FILE" "$WG_IP_POOL_MODE_FILE" 2>/dev/null || :
 }
 
-wg_ip_pool_set_mode() {
+wg_ip_pool_set_mode() (
     local new_mode="${1:-}" file ip duplicate=0
     [[ "$new_mode" == "exclusive" || "$new_mode" == "shared" ]] || {
         echo "Invalid allocation mode: $new_mode" >&2
@@ -87,9 +87,9 @@ wg_ip_pool_set_mode() {
         (( duplicate )) && return 1
     fi
     printf '%s\n' "$new_mode" > "$WG_IP_POOL_MODE_FILE"
-}
+)
 
-wg_ip_pool_reserve() {
+wg_ip_pool_reserve() (
     local iface="${1:-}" ip="${2:-}" mode file other
     wg_ip_pool_init || return 1
     wg_ip_pool_validate_interface "$iface" || { echo "Invalid interface name" >&2; return 2; }
@@ -111,9 +111,9 @@ wg_ip_pool_reserve() {
         done < <(find "$WG_IP_POOL_DIR" -mindepth 2 -maxdepth 2 -type f -name used_ips.txt -print)
     fi
     printf '%s\n' "$ip" >> "$file"
-}
+)
 
-wg_ip_pool_allocate() {
+wg_ip_pool_allocate() (
     local iface="${1:-}" ip mode file other conflict
     wg_ip_pool_init || return 1
     wg_ip_pool_validate_interface "$iface" || { echo "Invalid interface name" >&2; return 2; }
@@ -142,9 +142,9 @@ wg_ip_pool_allocate() {
     done < "$WG_IP_POOL_FILE"
     echo "No available public IP in allocation mode $mode" >&2
     return 1
-}
+)
 
-wg_ip_pool_release() {
+wg_ip_pool_release() (
     local iface="${1:-}" ip="${2:-}" file tmp
     wg_ip_pool_init || return 1
     wg_ip_pool_validate_interface "$iface" || return 2
@@ -158,7 +158,7 @@ wg_ip_pool_release() {
     awk -v target="$ip" '$0 != target' "$file" > "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 600 "$tmp"
     mv -f "$tmp" "$file"
-}
+)
 
 wg_ip_pool_current_mode() {
     wg_ip_pool_init || return 1
