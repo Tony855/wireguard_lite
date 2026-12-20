@@ -1,4 +1,5 @@
 #!/bin/bash
+# Managed-By: wg-subnet
 #===============================================================================
 # WireGuard Subnet SNAT — Standard Routing + SNAT + Conntrack
 #
@@ -2234,20 +2235,80 @@ optimize_system() {
 #-------------------------------------------------------------------------------
 # 自安装
 #-------------------------------------------------------------------------------
-install_self() {
-    local self
-    self=$(readlink -f "$0" 2>/dev/null || echo "")
-    [ -n "$self" ] || { warn "无法定位脚本自身路径"; return 1; }
+self_install_target_owned() {
+    local target="$1"
+    [ -e "$target" ] || [ -L "$target" ] || return 0
+    [ -f "$target" ] && [ ! -L "$target" ] || return 1
+    grep -Fqx '# Managed-By: wg-subnet' "$target" && return 0
+    # Compatibility for pre-marker v8.2 installations: require the exact
+    # project header and version declaration, not a generic shebang alone.
+    sed -n '3p' "$target" | grep -Fqx '# WireGuard Subnet SNAT — Standard Routing + SNAT + Conntrack' &&
+        grep -Fqx 'readonly SCRIPT_VERSION="8.2.2"' "$target"
+}
 
-    if [ "$self" = "$SELF_INSTALL_PATH" ]; then
+install_self() {
+    local target="${1:-$SELF_INSTALL_PATH}" source_path="${2:-$0}"
+    local self dir tmp backup rollback_tmp had_target=0
+    self=$(readlink -f "$source_path" 2>/dev/null || echo "")
+    [ -n "$self" ] && [ -f "$self" ] || { warn "无法定位脚本自身路径"; return 1; }
+
+    if [ "$self" = "$target" ]; then
         return 0
     fi
-
-    install -m 755 "$self" "$SELF_INSTALL_PATH" || {
-        warn "安装到 $SELF_INSTALL_PATH 失败"
+    if [ -L "$target" ]; then
+        err "自安装目标是符号链接，拒绝覆盖: $target"
+        return 1
+    fi
+    self_install_target_owned "$target" || {
+        err "自安装目标已存在但不属于本脚本，拒绝覆盖: $target"
         return 1
     }
-    ok "已部署到 $SELF_INSTALL_PATH"
+
+    dir=$(dirname "$target")
+    mkdir -p "$dir" || return 1
+    tmp=$(mktemp "$dir/.wg-subnet.install.XXXXXX") || return 1
+    backup=""
+    if [ -e "$target" ]; then
+        had_target=1
+        backup=$(mktemp "$dir/.wg-subnet.backup.XXXXXX") || {
+            rm -f "$tmp"
+            return 1
+        }
+        if ! cp -p -- "$target" "$backup" || ! sync -d "$backup"; then
+            rm -f "$tmp" "$backup"
+            err "无法创建自安装回滚备份"
+            return 1
+        fi
+    fi
+
+    if ! install -m 755 "$self" "$tmp" || ! sync -d "$tmp"; then
+        rm -f "$tmp" "$backup"
+        err "无法准备自安装临时文件"
+        return 1
+    fi
+    if ! mv -f -- "$tmp" "$target"; then
+        rm -f "$tmp" "$backup"
+        err "无法原子替换自安装目标"
+        return 1
+    fi
+    if ! sync -f "$dir"; then
+        rollback_tmp=$(mktemp "$dir/.wg-subnet.restore.XXXXXX") || rollback_tmp=""
+        if [ "$had_target" -eq 1 ] && [ -n "$rollback_tmp" ] &&
+           cp -p -- "$backup" "$rollback_tmp" && sync -d "$rollback_tmp" &&
+           mv -f -- "$rollback_tmp" "$target" && sync -f "$dir"; then
+            rm -f "$backup"
+            err "自安装目录同步失败，已恢复原脚本"
+        elif [ "$had_target" -eq 0 ] && rm -f "$target" && sync -f "$dir"; then
+            err "自安装目录同步失败，已撤销新脚本"
+        else
+            [ -z "$rollback_tmp" ] || rm -f "$rollback_tmp"
+            err "严重：自安装目录同步失败且回滚不完整；恢复备份保留于 ${backup:-$dir}"
+        fi
+        return 1
+    fi
+    [ -z "$backup" ] || rm -f "$backup"
+    sync -f "$dir" || warn "自安装成功，但清理备份后的目录同步失败: $dir"
+    ok "已部署到 $target"
 }
 
 #-------------------------------------------------------------------------------
