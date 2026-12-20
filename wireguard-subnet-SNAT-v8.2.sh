@@ -2382,6 +2382,7 @@ rollback_persistence_install() {
     local stage_dir="$1" service_existed="$2" timer_existed="$3"
     local timer_active="$4" timer_enabled="$5" service_active="$6" service_enabled="$7"
     local service_file="${8:-$SVC_FILE}" timer_file="${9:-$TIMER_FILE}" service_name="${10:-$SVC_NAME}"
+    local self_file="${11:-}" self_backup="${12:-}" self_existed="${13:-0}" self_stage_dir="${14:-}"
     local failed=0
     systemctl stop "$service_name.timer" >/dev/null 2>&1 || {
         systemctl is-active --quiet "$service_name.timer" 2>/dev/null && failed=1
@@ -2397,6 +2398,9 @@ rollback_persistence_install() {
     }
     restore_persistence_unit_snapshot "$service_file" "$stage_dir/previous.service" "$service_existed" || failed=1
     restore_persistence_unit_snapshot "$timer_file" "$stage_dir/previous.timer" "$timer_existed" || failed=1
+    if [ -n "$self_file" ]; then
+        restore_persistence_unit_snapshot "$self_file" "$self_backup" "$self_existed" || failed=1
+    fi
     systemctl daemon-reload >/dev/null 2>&1 || failed=1
     if [ "$service_enabled" = enabled ]; then systemctl enable "$service_name.service" >/dev/null 2>&1 || failed=1; else systemctl disable "$service_name.service" >/dev/null 2>&1 || failed=1; fi
     if [ "$timer_enabled" = enabled ]; then systemctl enable "$service_name.timer" >/dev/null 2>&1 || failed=1; else systemctl disable "$service_name.timer" >/dev/null 2>&1 || failed=1; fi
@@ -2404,10 +2408,11 @@ rollback_persistence_install() {
     if [ "$timer_active" = active ]; then systemctl start "$service_name.timer" >/dev/null 2>&1 || failed=1; else systemctl stop "$service_name.timer" >/dev/null 2>&1 || failed=1; fi
     if [ "$failed" -eq 0 ]; then
         rm -rf "$stage_dir"
-        err "自愈服务更新失败，已恢复原 unit 文件和服务状态"
+        [ -z "$self_stage_dir" ] || rm -rf "$self_stage_dir"
+        err "自愈服务更新失败，已恢复原执行文件、unit 文件和服务状态"
         return 0
     fi
-    err "严重：自愈服务更新失败且回滚不完整；原始快照保留于 $stage_dir"
+    err "严重：自愈服务更新失败且回滚不完整；unit 快照保留于 $stage_dir，执行文件快照保留于 ${self_stage_dir:-未创建}"
     return 1
 }
 install_persistence_service() {
@@ -2418,14 +2423,14 @@ install_persistence_service() {
         return 1
     }
 
-    # Refresh the executable only after unit ownership preflight succeeds.
-    install_self || {
-        err "自安装/更新失败, 无法安装自愈服务"
+    # Verify executable ownership before preparing a cross-file transaction.
+    self_install_target_owned "$SELF_INSTALL_PATH" || {
+        err "自安装目标不属于本脚本，拒绝更新自愈服务"
         return 1
     }
 
     local timer_active=inactive timer_enabled=disabled service_active=inactive service_enabled=disabled
-    local service_existed=0 timer_existed=0 stage_dir unit_dir
+    local service_existed=0 timer_existed=0 stage_dir unit_dir self_dir self_stage_dir self_existed=0
     systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null && timer_active=active
     systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null && timer_enabled=enabled
     systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null && service_active=active
@@ -2436,6 +2441,25 @@ install_persistence_service() {
         err "无法创建 systemd 更新事务目录"
         return 1
     }
+    self_dir=$(dirname "$SELF_INSTALL_PATH")
+    self_stage_dir=$(mktemp -d "$self_dir/.wg-subnet-executable-install.XXXXXX") || {
+        rm -rf "$stage_dir"
+        err "无法创建执行文件更新事务目录"
+        return 1
+    }
+    if [ -e "$SELF_INSTALL_PATH" ]; then
+        self_existed=1
+        cp -p -- "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" || {
+            rm -rf "$stage_dir" "$self_stage_dir"
+            err "无法备份现有执行文件"
+            return 1
+        }
+        sync -d "$self_stage_dir/previous.executable" || {
+            rm -rf "$stage_dir" "$self_stage_dir"
+            err "无法同步执行文件备份"
+            return 1
+        }
+    fi
     if [ -e "$SVC_FILE" ]; then
         service_existed=1
         cp -p -- "$SVC_FILE" "$stage_dir/previous.service" || {
@@ -2462,9 +2486,10 @@ install_persistence_service() {
         err "无法同步 timer unit 备份"
         return 1
     }
-    if ! sync -f "$stage_dir" || ! sync -f "$unit_dir"; then
-        rm -rf "$stage_dir"
-        err "无法持久化 systemd 更新事务快照"
+    if ! sync -f "$stage_dir" || ! sync -f "$unit_dir" ||
+       ! sync -f "$self_stage_dir" || ! sync -f "$self_dir"; then
+        rm -rf "$stage_dir" "$self_stage_dir"
+        err "无法持久化 systemd/执行文件更新事务快照"
         return 1
     fi
 
@@ -2473,27 +2498,34 @@ install_persistence_service() {
     if ! systemctl stop "$SVC_NAME.timer" >/dev/null 2>&1 &&
        systemctl is-active --quiet "$SVC_NAME.timer" 2>/dev/null; then
         err "无法停止现有自愈定时器"
-        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" "$SVC_FILE" "$TIMER_FILE" "$SVC_NAME" "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" "$self_existed" "$self_stage_dir" || true
         return 1
     fi
     if ! systemctl stop "$SVC_NAME.service" >/dev/null 2>&1 &&
        systemctl is-active --quiet "$SVC_NAME.service" 2>/dev/null; then
         err "无法停止现有自愈服务"
-        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" "$SVC_FILE" "$TIMER_FILE" "$SVC_NAME" "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" "$self_existed" "$self_stage_dir" || true
         return 1
     fi
     if ! systemctl disable "$SVC_NAME.timer" >/dev/null 2>&1 &&
        systemctl is-enabled --quiet "$SVC_NAME.timer" 2>/dev/null; then
         err "无法禁用现有自愈定时器"
-        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" "$SVC_FILE" "$TIMER_FILE" "$SVC_NAME" "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" "$self_existed" "$self_stage_dir" || true
         return 1
     fi
     if ! systemctl disable "$SVC_NAME.service" >/dev/null 2>&1 &&
        systemctl is-enabled --quiet "$SVC_NAME.service" 2>/dev/null; then
         err "无法禁用现有自愈服务"
-        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" "$SVC_FILE" "$TIMER_FILE" "$SVC_NAME" "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" "$self_existed" "$self_stage_dir" || true
         return 1
     fi
+
+    # Install the new executable only after the old schedule is paused.
+    install_self || {
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" "$SVC_FILE" "$TIMER_FILE" "$SVC_NAME" "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" "$self_existed" "$self_stage_dir" || true
+        err "自安装/更新失败，已恢复旧执行文件和服务状态"
+        return 1
+    }
 
     cat > "$stage_dir/$SVC_NAME.service" <<EOF
 # Managed-By: wg-subnet
@@ -2535,20 +2567,21 @@ EOF
        ! mv -f -- "$stage_dir/$SVC_NAME.service" "$SVC_FILE" ||
        ! mv -f -- "$stage_dir/$SVC_NAME.timer" "$TIMER_FILE" ||
        ! sync -f "$unit_dir"; then
-        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" "$SVC_FILE" "$TIMER_FILE" "$SVC_NAME" "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" "$self_existed" "$self_stage_dir" || true
         return 1
     fi
 
     activate_persistence_service "$SVC_NAME" || {
-        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
+        rollback_persistence_install "$stage_dir" "$service_existed" "$timer_existed" "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" "$SVC_FILE" "$TIMER_FILE" "$SVC_NAME" "$SELF_INSTALL_PATH" "$self_stage_dir/previous.executable" "$self_existed" "$self_stage_dir" || true
         return 1
     }
 
-    rm -rf "$stage_dir" || {
-        warn "自愈服务已更新，但事务备份清理失败: $stage_dir"
+    rm -rf "$stage_dir" "$self_stage_dir" || {
+        warn "自愈服务已更新，但事务备份清理失败: $stage_dir / $self_stage_dir"
         return 1
     }
-    sync -f "$unit_dir" || warn "自愈服务已更新，但备份清理后的目录同步失败"
+    sync -f "$unit_dir" || warn "自愈服务已更新，但 unit 目录清理后的同步失败"
+    sync -f "$self_dir" || warn "自愈服务已更新，但执行文件目录清理后的同步失败"
     ok "自愈服务已安装 (每 15 分钟 reconcile)"
 }
 uninstall_persistence_service() {
