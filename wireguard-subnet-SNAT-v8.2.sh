@@ -2988,19 +2988,25 @@ uninstall_all_impl() {
         stage_index=$((stage_index + 1))
     done
     if [ "$stage_failed" -ne 0 ]; then
-        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：卸载文件回滚不完整，暂存目录: $uninstall_stage"
+        if restore_staged_uninstall_paths "$uninstall_manifest"; then
+            rm -rf "$uninstall_stage" 2>/dev/null || err "卸载回滚已完成，但暂存目录清理失败: $uninstall_stage"
+        else
+            err "严重：卸载文件回滚不完整；为防止数据丢失，保留暂存目录: $uninstall_stage"
+        fi
         restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || err "自愈服务状态恢复失败"
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
-        rm -rf "$uninstall_stage" 2>/dev/null || true
-        err "卸载资源暂存失败；已回滚此前暂存的配置文件"
+        err "卸载资源暂存失败；已尝试回滚此前暂存的配置文件"
         return 1
     fi
     systemctl daemon-reload || {
-        restore_staged_uninstall_paths "$uninstall_manifest" || err "严重：文件回滚不完整，暂存目录: $uninstall_stage"
+        if restore_staged_uninstall_paths "$uninstall_manifest"; then
+            rm -rf "$uninstall_stage" 2>/dev/null || err "文件回滚已完成，但暂存目录清理失败: $uninstall_stage"
+        else
+            err "严重：文件回滚不完整；为防止数据丢失，保留暂存目录: $uninstall_stage"
+        fi
         restore_uninstall_services "$timer_active" "$timer_enabled" "$service_active" "$service_enabled" || true
         restore_uninstall_interfaces interfaces interface_active interface_enabled || true
-        rm -rf "$uninstall_stage" 2>/dev/null || true
-        err "systemd daemon-reload 失败，已回滚卸载文件暂存"
+        err "systemd daemon-reload 失败，已尝试回滚卸载文件暂存"
         return 1
     }
     rm -rf "$uninstall_stage" || {
