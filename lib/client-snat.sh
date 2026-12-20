@@ -125,12 +125,12 @@ wg_client_snat_finalize_client_delete() {
     staged_dir="$(wg_client_snat_stage_client_files "$client_file")" || return 1
     if [[ -n "$nat_ip" ]]; then
         if ! wg_ip_pool_release "$iface" "$nat_ip"; then
-            printf '公网IP占用记录释放失败；客户端文件暂存于: %s\\n' "$staged_dir" >&2
+            printf '公网IP占用记录释放失败；客户端文件暂存于: %s\n' "$staged_dir" >&2
             return 1
         fi
     fi
     if ! wg_client_snat_purge_staged_client_files "$staged_dir"; then
-        printf '公网IP已释放，但客户端暂存目录清理失败: %s\\n' "$staged_dir" >&2
+        printf '公网IP已释放，但客户端暂存目录清理失败: %s\n' "$staged_dir" >&2
         return 1
     fi
 }
