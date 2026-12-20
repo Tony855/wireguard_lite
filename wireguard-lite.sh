@@ -611,7 +611,13 @@ delete_client() {
     fi
     rm -f "$rollback_conf"
 
-    rm -f "$client_file" "${client_file}.png"
+    # The Peer and runtime SNAT are already removed. If local artifacts cannot
+    # be deleted, retain the IP reservation to prevent reuse while stale files remain.
+    if ! wg_client_snat_remove_client_files "$client_file"; then
+        log "客户端 Peer 已删除，但客户端文件清理失败，保留公网IP占用记录: $client_file"
+        echo "警告: 客户端 Peer 已删除，但配置文件或二维码无法删除；为避免公网IP被重复分配，暂不释放 $client_nat_ip"
+        return 1
+    fi
     if [ -n "$client_nat_ip" ]; then
         if ! wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip"; then
             log "客户端已删除，但公网IP占用记录释放失败: $client_nat_ip"
