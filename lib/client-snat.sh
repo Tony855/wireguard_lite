@@ -91,13 +91,31 @@ wg_client_snat_remove_runtime() {
         fi
     done
 }
-# Remove both client artifacts and verify they are actually gone. Callers must
-# retain the allocated public IP if this operation fails.
-wg_client_snat_remove_client_files() {
-    local client_file="${1:-}"
-    [[ -n "$client_file" ]] || return 2
-    rm -f -- "$client_file" "${client_file}.png" || return 1
-    [[ ! -e "$client_file" && ! -e "${client_file}.png" ]]
+# Move client artifacts into a hidden quarantine directory before releasing
+# the public IP. A failed second move restores the first artifact.
+wg_client_snat_stage_client_files() {
+    local client_file="${1:-}" stage_dir
+    [[ -n "$client_file" && -f "$client_file" ]] || return 2
+    stage_dir="$(mktemp -d "${client_file%/*}/.client-delete.XXXXXX")" || return 1
+    mv -- "$client_file" "$stage_dir/client.conf" || {
+        rmdir "$stage_dir" 2>/dev/null || true
+        return 1
+    }
+    if [[ -e "${client_file}.png" || -L "${client_file}.png" ]]; then
+        if ! mv -- "${client_file}.png" "$stage_dir/client.png"; then
+            mv -- "$stage_dir/client.conf" "$client_file" || return 2
+            rmdir "$stage_dir" 2>/dev/null || true
+            return 1
+        fi
+    fi
+    printf '%s\\n' "$stage_dir"
+}
+
+# Finalize the staged deletion only after the IP reservation operation succeeds.
+wg_client_snat_purge_staged_client_files() {
+    local stage_dir="${1:-}"
+    [[ -n "$stage_dir" && -d "$stage_dir" && "${stage_dir##*/}" == .client-delete.* ]] || return 2
+    rm -rf -- "$stage_dir"
 }
 
 wg_client_snat_find_iface() {
