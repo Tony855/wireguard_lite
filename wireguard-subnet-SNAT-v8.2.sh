@@ -2787,12 +2787,14 @@ stage_uninstall_path() {
     local path="$1" backup_dir="$2" index="$3" manifest="$4"
     local slot="${backup_dir}/item.${index}"
     [ -e "$path" ] || [ -L "$path" ] || return 0
-    if ! mv -- "$path" "$slot"; then
-        err "无法暂存卸载资源，未继续删除: $path"
+    # Record the rollback intent before moving the file. If the manifest
+    # cannot be written, the original path remains untouched.
+    if ! printf '%s\t%s\n' "$path" "$slot" >> "$manifest"; then
+        err "无法写入卸载事务清单，未移动原文件: $path"
         return 1
     fi
-    if ! printf '%s\t%s\n' "$path" "$slot" >> "$manifest"; then
-        mv -- "$slot" "$path" || err "严重：暂存清单写入失败且原文件恢复失败: $path"
+    if ! mv -- "$path" "$slot"; then
+        err "无法暂存卸载资源，未继续删除: $path"
         return 1
     fi
 }
