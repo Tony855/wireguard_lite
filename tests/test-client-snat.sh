@@ -173,15 +173,15 @@ cat > "$EXACT_MOCK_BIN/iptables" <<'MOCK_EXACT'
 #!/usr/bin/env bash
 source_ip=""
 args=("$@")
-for ((i=0; i<\${#args[@]}; i++)); do
-  if [[ "\${args[$i]}" == "-s" ]]; then
+for ((i=0; i<${#args[@]}; i++)); do
+  if [[ "${args[$i]}" == "-s" ]]; then
     next=$((i+1))
-    source_ip="\${args[$next]%/32}"
+    source_ip="${args[$next]%/32}"
   fi
 done
 [[ -n "$source_ip" ]] || exit 2
-state="$EXACT_STATE_DIR/\${source_ip//./_}"
-case "\${3:-}" in
+state="$EXACT_STATE_DIR/${source_ip//./_}"
+case "${3:-}" in
   -C) [[ -f "$state" ]] && exit 0 || exit 1 ;;
   -D) printf '%s\n' "$*" >> "$EXACT_DELETE_LOG"; rm -f "$state"; exit 0 ;;
   *) exit 2 ;;
