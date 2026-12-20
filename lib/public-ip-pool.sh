@@ -10,7 +10,7 @@ wg_ip_pool_paths() {
 }
 
 wg_ip_pool_validate_interface() {
-    [[ "${1:-}" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]] && [[ "$1" != "." && "$1" != ".." ]]
+    [[ "${1:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$ ]]
 }
 
 wg_ip_pool_validate_ipv4() {
@@ -61,7 +61,7 @@ wg_ip_pool_init() {
 }
 
 wg_ip_pool_set_mode() (
-    local new_mode="${1:-}" file ip duplicate=0
+    local new_mode="${1:-}" file ip duplicate=0 tmp
     [[ "$new_mode" == "exclusive" || "$new_mode" == "shared" ]] || {
         echo "Invalid allocation mode: $new_mode" >&2
         return 2
@@ -73,8 +73,15 @@ wg_ip_pool_set_mode() (
         declare -A owners=()
         while IFS= read -r file; do
             [[ -f "$file" ]] || continue
+            declare -A seen_in_file=()
             while IFS= read -r ip; do
                 [[ -n "$ip" ]] || continue
+                if [[ -n "${seen_in_file[$ip]+x}" ]]; then
+                    printf 'Cannot enable exclusive mode: duplicate record for %s in %s.\n' "$ip" "$file" >&2
+                    duplicate=1
+                    break
+                fi
+                seen_in_file[$ip]=1
                 if [[ -n "${owners[$ip]+x}" && "${owners[$ip]}" != "$file" ]]; then
                     printf 'Cannot enable exclusive mode: %s is used by multiple interfaces.\n' "$ip" >&2
                     duplicate=1
@@ -86,7 +93,10 @@ wg_ip_pool_set_mode() (
         done < <(find "$WG_IP_POOL_DIR" -mindepth 2 -maxdepth 2 -type f -name used_ips.txt -print)
         (( duplicate )) && return 1
     fi
-    printf '%s\n' "$new_mode" > "$WG_IP_POOL_MODE_FILE"
+    tmp="$(mktemp "${WG_IP_POOL_MODE_FILE}.XXXXXX")" || return 1
+    printf '%s\n' "$new_mode" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$WG_IP_POOL_MODE_FILE"
 )
 
 wg_ip_pool_reserve() (
