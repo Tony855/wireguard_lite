@@ -7,6 +7,7 @@ IP_POOL_DIR="$CONFIG_DIR/ip-pools"
 PUBLIC_IP_FILE="$IP_POOL_DIR/public_ips.txt"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/public-ip-pool.sh"
+source "$SCRIPT_DIR/lib/client-snat.sh"
 WG_IP_POOL_DIR="$IP_POOL_DIR"
 FIXED_IFACE="wg0"  # 固定接口名称
 SUBNET="10.199.199.0/24"  # 固定子网
@@ -299,11 +300,17 @@ add_client() {
     
     read -p "输入客户端名称（默认 $default_name）: " client_name
     client_name=${client_name:-$default_name}
-    [[ "$client_name" =~ [/\\] ]] && { 
-        echo "错误: 名称含非法字符"
+    if ! wg_client_snat_validate_client_name "$client_name"; then
+        echo "错误: 客户端名称无效（不能包含路径分隔符或控制字符）"
         log "非法客户端名称"
-        return 1 
-    }
+        return 1
+    fi
+    local client_dir="$CLIENT_DIR/$FIXED_IFACE"
+    local client_file="$client_dir/$client_name.conf"
+    if [ -e "$client_file" ] || [ -e "$client_file.png" ]; then
+        echo "错误: 客户端配置或二维码已存在，拒绝覆盖"
+        return 1
+    fi
 
     client_ip=$(generate_client_ip "$SUBNET" "$FIXED_IFACE") || { 
         echo "$client_ip"
@@ -314,8 +321,18 @@ add_client() {
     client_public=$(echo "$client_private" | wg pubkey)
     client_preshared=$(wg genpsk)
 
-    # 备份当前配置
-    backup_config
+    # 备份当前配置；事务未完成前保留可恢复副本。
+    backup_config || {
+        echo "错误: 无法备份接口配置，取消添加客户端"
+        return 1
+    }
+    local client_add_backup
+    client_add_backup="$(mktemp "$CONFIG_DIR/$FIXED_IFACE.conf.add-rollback.XXXXXX")" || return 1
+    cp -p "$CONFIG_DIR/$FIXED_IFACE.conf" "$client_add_backup" || {
+        rm -f "$client_add_backup"
+        echo "错误: 无法创建客户端添加回滚副本"
+        return 1
+    }
 
     # 添加Peer配置
     tmp_conf=$(mktemp /tmp/wg_conf.XXXXXX)
@@ -359,41 +376,44 @@ EOF
             return 1
         }
         
-        # 添加独立SNAT规则
-        rule_up="iptables -t nat -I POSTROUTING 1 -s $client_ip/32 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        rule_down="iptables -t nat -D POSTROUTING -s $client_ip/32 -o $ext_if -j SNAT --to-source $client_nat_ip"
-        
-        # 检查规则是否存在
-        if ! grep -qF "PostUp = $rule_up" "$tmp_conf"; then
-            awk -v rule="$rule_up" '/PostUp =/ && !modif {print; print "PostUp = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
+        # 以客户端隧道地址为唯一键，持久化精确的 PostUp/PostDown 规则。
+        if ! wg_client_snat_add_config "$tmp_conf" "$client_ip" "$client_nat_ip" "$ext_if"; then
+            echo "错误: 无法持久化客户端 SNAT 规则"
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
+            return 1
         fi
-        
-        if ! grep -qF "PostDown = $rule_down" "$tmp_conf"; then
-            awk -v rule="$rule_down" '/PostDown =/ && !modif {print; print "PostDown = " rule; modif=1; next}1' "$tmp_conf" > "${tmp_conf}.new"
-            mv "${tmp_conf}.new" "$tmp_conf"
-        fi
-        
-        if ! eval "$rule_up"; then
-            echo "错误: iptables规则添加失败"
-            log "iptables规则添加失败"
+
+        if ! wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if"; then
+            echo "错误: iptables 规则添加失败"
+            wg_client_snat_remove_config "$tmp_conf" "$client_ip"
             [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip"
             return 1
         fi
     fi
 
-    # 保存配置
-    chmod 600 "$tmp_conf"
-    mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
-
-    # 生成客户端配置
-    mkdir -p "$CLIENT_DIR/$FIXED_IFACE"
-    client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
-    
+    # 先在最终配置提交前生成客户端文件和二维码，避免产物失败留下孤立 Peer。
+    local client_dir="$CLIENT_DIR/$FIXED_IFACE" client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
+    local client_stage client_png_stage server_public server_port server_private_key
+    if ! mkdir -p "$client_dir"; then
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+        [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+        rm -f "$tmp_conf" "$client_add_backup"
+        echo "错误: 无法创建客户端配置目录"
+        return 1
+    fi
+    client_stage="$(mktemp "$client_dir/.${client_name}.conf.XXXXXX")" || {
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+        [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+        rm -f "$tmp_conf" "$client_add_backup"
+        return 1
+    }
+    client_png_stage="${client_stage}.png"
     read -p "输入客户端DNS服务器（默认 8.8.8.8,9.9.9.9）: " client_dns
     client_dns=${client_dns:-"8.8.8.8,9.9.9.9"}
-
-    cat > "$client_file" <<EOF
+    server_private_key=$(awk -F' = ' '/^PrivateKey[[:space:]]*=/ {print $2; exit}' "$client_add_backup")
+    server_public=$(printf '%s' "$server_private_key" | wg pubkey)
+    server_port=$(awk -F' = ' '/^ListenPort[[:space:]]*=/ {print $2; exit}' "$client_add_backup")
+    if [ -z "$server_public" ] || [ -z "$server_port" ] || ! cat > "$client_stage" <<EOF
 # PublicIP = $client_nat_ip
 [Interface]
 PrivateKey = $client_private
@@ -401,17 +421,50 @@ Address = $client_ip/32
 DNS = $client_dns
 
 [Peer]
-PublicKey = $(grep 'PrivateKey' "$CONFIG_DIR/$FIXED_IFACE.conf" | awk '{print $3}' | wg pubkey)
+PublicKey = $server_public
 PresharedKey = $client_preshared
-Endpoint = ${public_ip}:$(grep ListenPort "$CONFIG_DIR/$FIXED_IFACE.conf" | awk '{print $3}')
+Endpoint = ${public_ip}:$server_port
 AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 EOF
+    then
+        rm -f "$client_stage" "$client_png_stage" "$tmp_conf" "$client_add_backup"
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+        [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+        echo "错误: 客户端配置生成失败，已取消添加"
+        return 1
+    fi
+    if ! chmod 600 "$client_stage" || ! command -v qrencode >/dev/null 2>&1 ||
+       ! qrencode -t ansiutf8 < "$client_stage" ||
+       ! qrencode -o "$client_png_stage" < "$client_stage" ||
+       ! chmod 600 "$client_png_stage"; then
+        rm -f "$client_stage" "$client_png_stage" "$tmp_conf" "$client_add_backup"
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+        [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+        echo "错误: 客户端文件或二维码生成失败，已取消添加"
+        log "客户端文件或二维码生成失败: $client_name"
+        return 1
+    fi
 
-    chmod 600 "$client_file"
-    qrencode -t ansiutf8 < "$client_file"
-    qrencode -o "${client_file}.png" < "$client_file"
-    chmod 600 "${client_file}.png"
+    # 所有客户端产物准备完成后，才提交服务端 Peer 配置。
+    chmod 600 "$tmp_conf"
+    if ! mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"; then
+        rm -f "$client_stage" "$client_png_stage"
+        mv "$client_add_backup" "$CONFIG_DIR/$FIXED_IFACE.conf"
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+        [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+        echo "错误: 保存接口配置失败，已回滚客户端添加"
+        return 1
+    fi
+    if ! mv "$client_stage" "$client_file" || ! mv "$client_png_stage" "${client_file}.png"; then
+        rm -f "$client_stage" "$client_png_stage" "$client_file" "${client_file}.png"
+        mv "$client_add_backup" "$CONFIG_DIR/$FIXED_IFACE.conf"
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+        [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+        wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null || true
+        echo "错误: 安装客户端文件失败，已回滚客户端添加"
+        return 1
+    fi
 
     # 动态加载配置
     if wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
@@ -421,12 +474,18 @@ EOF
         echo "警告: 动态加载失败，尝试重启接口..."
         log "动态加载失败，尝试重启"
         if ! systemctl restart "wg-quick@$FIXED_IFACE"; then
-            echo "错误: 接口重启失败"
-            log "接口重启失败"
+            echo "错误: 接口重启失败，正在回滚客户端添加"
+            log "接口重启失败，回滚客户端添加"
+            mv "$client_add_backup" "$CONFIG_DIR/$FIXED_IFACE.conf"
+            rm -f "$client_file" "${client_file}.png"
+            [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if" || true
+            [ -n "$reserved_client_nat_ip" ] && wg_ip_pool_release "$FIXED_IFACE" "$reserved_client_nat_ip" || true
+            wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null || true
             return 1
         fi
     fi
 
+    rm -f "$client_add_backup"
     echo "客户端 $client_name 添加成功！"
     echo "出口公网IP: ${client_nat_ip:-$public_ip}"
     echo "配置文件: $client_file"
@@ -446,6 +505,11 @@ delete_client() {
     fi
 
     read -p "输入要删除的客户端名称: " client_name
+    if ! wg_client_snat_validate_client_name "$client_name"; then
+        echo "错误: 客户端名称无效（不能包含路径分隔符或控制字符）"
+        log "拒绝使用非法客户端名称删除客户端"
+        return 1
+    fi
     client_file="$CLIENT_DIR/$FIXED_IFACE/$client_name.conf"
     if [ ! -f "$client_file" ]; then
         echo "错误: 客户端不存在"
@@ -457,40 +521,130 @@ delete_client() {
     client_ip=$(grep 'Address = ' "$client_file" | awk '{print $3}' | cut -d'/' -f1)
     client_nat_ip=$(awk -F' = ' '/^# PublicIP = / {print $2; exit}' "$client_file")
     
-    # 备份配置
-    backup_config
+    # 备份配置；备份失败时不得进入删除事务。
+    backup_config || {
+        echo "错误: 无法备份接口配置，取消删除客户端"
+        return 1
+    }
 
-    # 从服务器配置中移除Peer
-    tmp_conf=$(mktemp /tmp/wg_conf.XXXXXX)
+    # 按 Peer 区块删除指定客户端，完整保留 [Interface] 和其他 Peer。
+    tmp_conf=$(mktemp "$CONFIG_DIR/$FIXED_IFACE.conf.delete.XXXXXX") || return 1
     awk -v client="$client_name" '
-        BEGIN { skip = 0 }
-        /^\[Peer\]/ { 
-            if (skip) { skip = 0 }
-            else { save = 1 }
+        function flush_peer(   i, drop) {
+            if (!in_peer) return
+            drop = 0
+            for (i = 1; i <= count; i++) {
+                if (peer[i] == "# " client) drop = 1
+            }
+            if (drop) peer_found = 1
+            if (!drop) for (i = 1; i <= count; i++) print peer[i]
+            delete peer
+            count = 0
+            in_peer = 0
         }
-        /^# '${client_name}'$/ { skip = 1; next }
-        skip { next }
-        { if (save) print }
+        /^\[Peer\][[:space:]]*$/ {
+            flush_peer()
+            in_peer = 1
+            peer[++count] = $0
+            next
+        }
+        in_peer { peer[++count] = $0; next }
+        { print }
+        END {
+            flush_peer()
+            if (!peer_found) exit 3
+        }
     ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf"
-
-    # 删除关联的iptables规则
-    ext_if=$(ip route show default | awk '/default/ {print $5; exit}')
-    nat_ips=$(iptables-save -t nat | grep "SNAT --to-source" | grep " -s $client_ip/32 " | awk '{print $NF}')
-    for nat_ip in $nat_ips; do
-        iptables -t nat -D POSTROUTING -s "$client_ip/32" -o "$ext_if" -j SNAT --to-source "$nat_ip"
-    done
-
-    # 保存配置
-    mv "$tmp_conf" "$CONFIG_DIR/$FIXED_IFACE.conf"
-    
-    # 删除客户端文件并释放该客户端独占的池内公网IP
-    rm -f "$client_file" "${client_file}.png"
-    if [ -n "$client_nat_ip" ]; then
-        wg_ip_pool_release "$FIXED_IFACE" "$client_nat_ip" || log "客户端公网IP释放失败: $client_nat_ip"
+    awk_status=$?
+    if [ "$awk_status" -ne 0 ]; then
+        rm -f "$tmp_conf"
+        if [ "$awk_status" -eq 3 ]; then
+            echo "错误: 接口配置中找不到客户端 $client_name 对应的 Peer，拒绝删除"
+        else
+            echo "错误: 无法生成客户端删除配置"
+        fi
+        return 1
     fi
-    
-    # 重新加载配置
-    wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null
+
+    # 先在临时配置中移除该客户端的持久化 SNAT block。
+    # 这一步失败时尚未触碰运行时规则，避免留下“规则已删、配置仍在”的半状态。
+    if [ -n "$client_nat_ip" ]; then
+        ext_if=$(wg_client_snat_find_iface "$CONFIG_DIR/$FIXED_IFACE.conf" "$client_ip" "$client_nat_ip")
+        if [ -z "$ext_if" ]; then
+            echo "错误: 无法确定客户端 SNAT 出口接口，拒绝删除以避免遗留运行时规则"
+            rm -f "$tmp_conf"
+            return 1
+        fi
+        wg_client_snat_remove_config "$tmp_conf" "$client_ip" || {
+            echo "错误: 无法更新客户端 SNAT 配置，未修改运行时规则"
+            rm -f "$tmp_conf"
+            return 1
+        }
+        if ! wg_client_snat_remove_runtime "$client_ip" "$client_nat_ip" "$ext_if"; then
+            wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || log "客户端 SNAT 删除失败且恢复失败: $client_ip $client_nat_ip $ext_if"
+            echo "错误: 无法完整删除客户端 SNAT 规则，保留客户端配置"
+            rm -f "$tmp_conf"
+            return 1
+        fi
+    fi
+
+    # 先备份原配置，再原子替换；任何文件提交失败都恢复运行时 SNAT。
+    local original_conf="$CONFIG_DIR/$FIXED_IFACE.conf"
+    local rollback_conf
+    rollback_conf="$(mktemp "${original_conf}.rollback.XXXXXX")" || {
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        rm -f "$tmp_conf"
+        return 1
+    }
+    cp -p "$original_conf" "$rollback_conf" || {
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        rm -f "$tmp_conf" "$rollback_conf"
+        return 1
+    }
+    chmod 600 "$tmp_conf"
+    if ! mv "$tmp_conf" "$original_conf"; then
+        [ -n "$client_nat_ip" ] && [ -n "$ext_if" ] && wg_client_snat_apply "$client_ip" "$client_nat_ip" "$ext_if" || true
+        rm -f "$tmp_conf" "$rollback_conf"
+        echo "错误: 无法提交接口配置，已尝试恢复客户端 SNAT"
+        return 1
+    fi
+    if ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE") 2>/dev/null; then
+        local rollback_status
+        if wg_client_snat_restore_delete_transaction "$FIXED_IFACE" "$original_conf" "$rollback_conf" "$client_ip" "$client_nat_ip" "$ext_if"; then
+            rollback_status=0
+        else
+            rollback_status=$?
+        fi
+        case "$rollback_status" in
+            1)
+                log "严重错误: 客户端删除后配置回滚文件无法恢复: $rollback_conf"
+                echo "严重错误: 配置重载失败且原配置恢复失败；回滚副本保留在 $rollback_conf"
+                return 1
+                ;;
+            2)
+                log "严重错误: 客户端删除回滚后的 WireGuard 运行时同步失败: $FIXED_IFACE"
+                echo "严重错误: 原配置已恢复，但 WireGuard 运行时恢复失败；请检查接口状态"
+                return 1
+                ;;
+            3)
+                log "严重错误: 客户端删除回滚后 SNAT 恢复失败: $client_ip $client_nat_ip $ext_if"
+                echo "严重错误: 原配置已恢复，但客户端 SNAT 恢复失败"
+                return 1
+                ;;
+        esac
+        rm -f "$rollback_conf"
+        echo "错误: 配置重载失败，已恢复原配置与客户端 SNAT"
+        return 1
+    fi
+    rm -f "$rollback_conf"
+
+    # Quarantine local artifacts, release the exact client IP reservation,
+    # then purge the staged files. A failed release preserves the quarantine.
+    if ! wg_client_snat_finalize_client_delete "$client_file" "$FIXED_IFACE" "$client_nat_ip"; then
+        log "客户端 Peer 已删除，但客户端文件清理或公网IP释放未完成: $client_name $client_nat_ip"
+        echo "警告: 客户端 Peer 已删除，但文件清理或公网IP释放未完成；请检查隐藏暂存目录及IP占用记录"
+        return 1
+    fi
     
     echo "客户端 $client_name 已删除"
     log "客户端删除成功: $client_name"
@@ -504,9 +658,21 @@ delete_interface() {
     echo "正在删除接口..."
     log "开始删除接口"
     
-    # 停止接口后，释放该接口记录的全部地址（接口公网IP及客户端独立SNAT IP）。
-    systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null
-    systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null
+    # 必须确认接口已停止、PostDown 已执行，才允许释放地址和删除配置。
+    if ! systemctl stop "wg-quick@$FIXED_IFACE"; then
+        echo "错误: 接口停止失败，保留配置与公网IP占用记录"
+        log "接口停止失败，取消删除: $FIXED_IFACE"
+        return 1
+    fi
+    if systemctl is-active --quiet "wg-quick@$FIXED_IFACE"; then
+        echo "错误: 接口仍处于活动状态，保留配置与公网IP占用记录"
+        log "接口仍活动，取消删除: $FIXED_IFACE"
+        return 1
+    fi
+    systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null || {
+        echo "错误: 无法禁用接口服务，保留配置与公网IP占用记录"
+        return 1
+    }
     local used_file used_ip
     used_file="$IP_POOL_DIR/$FIXED_IFACE/used_ips.txt"
     if [ -f "$used_file" ]; then
@@ -522,10 +688,9 @@ delete_interface() {
     rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.subnet"
     rm -rf "$CLIENT_DIR/$FIXED_IFACE" "$IP_POOL_DIR/$FIXED_IFACE"
     
-    # 清理iptables规则
-    iptables-save -t nat | grep "SNAT --to-source" | grep " -s $SUBNET " | while read -r line; do
-        iptables -t nat -D POSTROUTING ${line#*-A POSTROUTING }
-    done
+    # systemctl stop 已触发该接口配置中的 PostDown 钩子。
+    # 不再按 SUBNET 扫描全机 NAT 表：不同 WireGuard 接口可能使用重叠子网，
+    # 扫描删除会误删其他接口或宿主机服务拥有的 SNAT 规则。
     
     echo "接口 $FIXED_IFACE 已删除"
     log "接口删除成功"

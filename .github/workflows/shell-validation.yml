@@ -38,6 +38,8 @@ jobs:
           bash -n wireguard-subnet-SNAT-v8.1.sh
           bash -n lib/network-validation.sh
           bash -n lib/public-ip-pool.sh
+          bash -n lib/client-snat.sh
+          bash -n tests/test-client-snat.sh
           bash -n tests/test-network-validation.sh
           bash -n tests/test-public-ip-pool.sh
           bash -n tests/check-wireguard-subnet-main.sh
@@ -45,13 +47,16 @@ jobs:
 
       - name: ShellCheck critical diagnostics
         run: |
-          shellcheck --severity=error wireguard-lite.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
+          shellcheck --severity=error wireguard-lite.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
 
       - name: Network validation regression tests
         run: bash tests/test-network-validation.sh
 
       - name: Public IP allocation mode regression tests
         run: bash tests/test-public-ip-pool.sh
+
+      - name: Client SNAT lifecycle regression tests
+        run: bash tests/test-client-snat.sh
 
       - name: Main entry point routing regression tests
         run: bash tests/check-wireguard-subnet-main.sh wireguard-subnet-SNAT.sh
