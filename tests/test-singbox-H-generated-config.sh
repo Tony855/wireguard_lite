@@ -13,8 +13,22 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout "$tmp/key.pem" -out "$tmp/cert.pem" \
   -subj '/CN=example.com' -days 1 >/dev/null 2>&1
 
-BIN="$VALIDATOR"
 CONFIG_FILE="$tmp/config.json"
+# Preserve the failing generated document in CI logs for actionable schema diagnostics.
+BIN="$tmp/validator-wrapper"
+cat >"$BIN" <<'WRAPPER'
+#!/usr/bin/env bash
+set +e
+"$REAL_VALIDATOR" "$@"
+status=$?
+if (( status != 0 )); then
+  printf 'Generated config rejected by sing-box; config follows:\n' >&2
+  cat "$CONFIG_FILE" >&2
+fi
+exit "$status"
+WRAPPER
+chmod 0700 "$BIN"
+export REAL_VALIDATOR="$VALIDATOR" CONFIG_FILE
 CONFIG_DIR="$tmp"
 LISTEN_ADDRESS=127.0.0.1
 EGRESS_WANT4=false
