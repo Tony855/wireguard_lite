@@ -54,28 +54,54 @@ grep -Fq -- '4 5898260 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
 check_dynamic_egress 4 5898260 59020 192.0.2.1 eth0 192.0.2.10
 grep -Eq '^4\|5898260\|0\|success\|' "$PROBE_STATE_FILE"
 
-# A persisted fail-closed lock survives repeated timer runs.
-# Recovery probes use mark 0 to bypass the endpoint mark's blackhole route.
+# Simulate repeated timer runs while both address families are locked.
+# Every failed recovery probe must use mark 0 and preserve its own family lock.
 set_probe_failure_count 4 5898260 2 true
+set_probe_failure_count 6 5898260 2 true
 probe_is_locked 4 5898260
+probe_is_locked 6 5898260
 export MOCK_PROBE_RESULT=1
 : >"$MOCK_STATE/probe-calls"
-if check_locked_egress 4 5898260 192.0.2.10; then
-  echo "locked egress unexpectedly recovered" >&2
+for attempt in 1 2 3; do
+  if check_locked_egress 4 5898260 192.0.2.10; then
+    echo "IPv4 locked egress unexpectedly recovered during failed probe" >&2
+    exit 1
+  else
+    [[ $? -eq 2 ]]
+  fi
+  probe_is_locked 4 5898260
+done
+[[ "$(probe_failure_count 4 5898260)" == 5 ]]
+grep -Fq -- '4 0 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
+[[ "$(grep -oF '4 0 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls" | wc -l)" == 3 ]]
+# IPv4 recovery must not clear the independent IPv6 lock.
+export MOCK_PROBE_RESULT=0
+check_locked_egress 4 5898260 192.0.2.10
+if probe_is_locked 4 5898260; then
+  echo "successful IPv4 probe did not clear IPv4 lock" >&2
+  exit 1
+fi
+probe_is_locked 6 5898260
+# IPv6 is independently locked and must also probe outside its own blackhole.
+export MOCK_PROBE_RESULT=1
+if check_locked_egress 6 5898260 2001:db8::10; then
+  echo "IPv6 locked egress unexpectedly recovered" >&2
   exit 1
 else
   [[ $? -eq 2 ]]
 fi
-probe_is_locked 4 5898260
-grep -Fq -- '4 0 192.0.2.10 192.0.2.1:443' "$MOCK_STATE/probe-calls"
+probe_is_locked 6 5898260
+grep -Fq -- '6 0 2001:db8::10 [2001:db8::1]:443' "$MOCK_STATE/probe-calls"
 export MOCK_PROBE_RESULT=0
-check_locked_egress 4 5898260 192.0.2.10
-if probe_is_locked 4 5898260; then
-  echo "successful physical probe did not clear the lock" >&2
+check_locked_egress 6 5898260 2001:db8::10
+if probe_is_locked 6 5898260; then
+  echo "successful IPv6 probe did not clear IPv6 lock" >&2
   exit 1
 fi
-grep -Eq '^4\|5898260\|0\|success\|.*\|false$' "$PROBE_STATE_FILE"
+grep -Eq '^4\\|5898260\\|0\\|success\\|.*\\|false$' "$PROBE_STATE_FILE"
+grep -Eq '^6\\|5898260\\|0\\|success\\|.*\\|false$' "$PROBE_STATE_FILE"
 
+#
 # A single failed probe is tolerated; the second consecutive failure deletes
 # only the exact owned route and leaves the blackhole as the sole route.
 export MOCK_PROBE_RESULT=1
