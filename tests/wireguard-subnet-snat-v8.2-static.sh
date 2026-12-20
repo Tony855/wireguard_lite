@@ -886,6 +886,12 @@ grep -Fq '恢复接口配置失败' <<< "$delete_restore_body" || fail "failed n
 grep -Fq 'mv -- "$staged_mapping" "$mapping_file_path"' <<< "$delete_restore_body" || fail "rollback does not restore staged mapping with checked rename"
 grep -Fq 'mv -- "$staged_config" "${CONFIG_DIR}/${iface}.conf"' <<< "$delete_restore_body" || fail "rollback does not restore staged interface config with checked rename"
 grep -Fq 'restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"' <<< "$delete_order" || fail "failed reconcile does not use checked file restoration"
+grep -Fq 'forget_managed_interface "$iface"' <<< "$delete_order" || fail "interface deletion does not clear manifest ownership before reconcile"
+grep -Fq 'record_managed_interface "$iface"' <<< "$delete_order" || fail "interface deletion rollback does not restore manifest ownership"
+delete_forget_line=$(grep -n 'if ! forget_managed_interface "$iface"' <<< "$delete_order" | cut -d: -f1)
+delete_reconcile_line=$(grep -n 'if ! reconcile_impl 1' <<< "$delete_order" | tail -n1 | cut -d: -f1)
+[[ -n "$delete_forget_line" && -n "$delete_reconcile_line" ]] || fail "interface deletion ownership/reconcile transaction stages missing"
+(( delete_forget_line < delete_reconcile_line )) || fail "interface deletion reconciles before removing stale manifest ownership"
 grep -Fq '接口保持停止' <<< "$delete_order" || fail "rollback failure may start an interface without restored config"
 if grep -Fq 'mv "$staged_mapping" "$mf" || true' <<< "$delete_order"; then fail "mapping restoration failure is still suppressed"; fi
 pass "interface deletion rollback checks both staged-file restores and fails closed before interface restart"
