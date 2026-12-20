@@ -35,6 +35,13 @@ grep -q 'SO_MARK' "$SCRIPT"
 grep -q 'PROBE_FAILURE_THRESHOLD=%q' "$SCRIPT"
 grep -q 'physical egress probe failed' "$SCRIPT"
 grep -q 'delete_working_route' "$SCRIPT"
+awk '
+  /^apply\\(\\)\\{/ { in_apply=1 }
+  in_apply && /check_locked_egress/ && !guard_line { guard_line=NR }
+  in_apply && /route replace default via/ && !route_line { route_line=NR }
+  in_apply && /^}/ { if (guard_line && route_line) { valid=(guard_line < route_line); exit } }
+  END { exit !valid }
+' "$SCRIPT"
 grep -q 'EGRESS_PROBE_TARGETS4=' "$SCRIPT"
 grep -q 'EGRESS_PROBE_TARGETS6=' "$SCRIPT"
 grep -q 'write_probe_state' "$SCRIPT"
