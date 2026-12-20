@@ -7,7 +7,8 @@ on:
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
       - 'tests/test-singbox-H-status.sh'
-      - 'tests/test-singbox-H-wireguard-peers.sh'
+      - 'tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh'
+      - 'tests/test-singbox-H-multiport-routing.sh'
       - 'tests/fixtures/singbox-H-smoke.json'
       - '.github/workflows/singbox-h-ci.yml'
   push:
@@ -18,7 +19,8 @@ on:
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
       - 'tests/test-singbox-H-status.sh'
-      - 'tests/test-singbox-H-wireguard-peers.sh'
+      - 'tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh'
+      - 'tests/test-singbox-H-multiport-routing.sh'
       - 'tests/fixtures/singbox-H-smoke.json'
       - '.github/workflows/singbox-h-ci.yml'
 
@@ -36,9 +38,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck jq openssl
       - name: Bash syntax
-        run: bash -n singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh
+        run: bash -n singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh
       - name: ShellCheck
-        run: shellcheck --severity=error singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh
+        run: shellcheck --severity=error singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
       - name: Download pinned sing-box config validator
