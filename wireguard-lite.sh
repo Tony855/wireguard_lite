@@ -528,6 +528,7 @@ delete_client() {
             for (i = 1; i <= count; i++) {
                 if (peer[i] == "# " client) drop = 1
             }
+            if (drop) peer_found = 1
             if (!drop) for (i = 1; i <= count; i++) print peer[i]
             delete peer
             count = 0
@@ -541,8 +542,21 @@ delete_client() {
         }
         in_peer { peer[++count] = $0; next }
         { print }
-        END { flush_peer() }
-    ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf" || { rm -f "$tmp_conf"; return 1; }
+        END {
+            flush_peer()
+            if (!peer_found) exit 3
+        }
+    ' "$CONFIG_DIR/$FIXED_IFACE.conf" > "$tmp_conf"
+    awk_status=$?
+    if [ "$awk_status" -ne 0 ]; then
+        rm -f "$tmp_conf"
+        if [ "$awk_status" -eq 3 ]; then
+            echo "错误: 接口配置中找不到客户端 $client_name 对应的 Peer，拒绝删除"
+        else
+            echo "错误: 无法生成客户端删除配置"
+        fi
+        return 1
+    fi
 
     # 先在临时配置中移除该客户端的持久化 SNAT block。
     # 这一步失败时尚未触碰运行时规则，避免留下“规则已删、配置仍在”的半状态。
