@@ -85,6 +85,15 @@ wg_client_snat_remove_runtime() {
         fi
     done
 }
+# Remove both client artifacts and verify they are actually gone. Callers must
+# retain the allocated public IP if this operation fails.
+wg_client_snat_remove_client_files() {
+    local client_file="${1:-}"
+    [[ -n "$client_file" ]] || return 2
+    rm -f -- "$client_file" "${client_file}.png" || return 1
+    [[ ! -e "$client_file" && ! -e "${client_file}.png" ]]
+}
+
 wg_client_snat_find_iface() {
     local config="${1:-}" client_ip="${2:-}" nat_ip="${3:-}"
     wg_ip_pool_validate_ipv4 "$client_ip" && wg_ip_pool_validate_ipv4 "$nat_ip" || return 2
