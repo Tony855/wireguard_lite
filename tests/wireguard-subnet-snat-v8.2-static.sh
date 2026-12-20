@@ -212,6 +212,42 @@ grep -Fq '9>>"$LOCK_FILE"' <<< "$lock_body" || fail "lock descriptor truncates t
 grep -Fq '无法安全准备操作锁文件' <<< "$lock_body" || fail "lock preparation failures are not fail-closed"
 grep -Fq '1)  with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_dependencies' "$script" || fail "first-install resource initialization is not serialized"
 pass "interface startup and persistence lifecycle fail-closed/locking regressions"
+# Self-install must reject foreign files and symlinks, replace owned copies
+# atomically, and restore the previous executable when the directory sync fails.
+self_install_fixture=$(mktemp -d)
+foreign_target="$self_install_fixture/foreign"
+printf '%s\\n' '#!/bin/sh' 'echo foreign' > "$foreign_target"
+if install_self "$foreign_target" "$script" >/dev/null 2>&1; then
+    fail "self-install overwrote an unowned executable"
+fi
+grep -Fq 'echo foreign' "$foreign_target" || fail "foreign self-install target was modified"
+owned_target="$self_install_fixture/wg-subnet"
+cp "$script" "$owned_target"
+install_self "$owned_target" "$script" || fail "owned self-install target update failed"
+cmp -s "$script" "$owned_target" || fail "self-install did not atomically publish current script"
+ln -s "$foreign_target" "$self_install_fixture/symlink"
+if install_self "$self_install_fixture/symlink" "$script" >/dev/null 2>&1; then
+    fail "self-install accepted a symlink target"
+fi
+grep -Fq 'echo foreign' "$foreign_target" || fail "symlink target was modified"
+rollback_target="$self_install_fixture/rollback"
+cp "$script" "$rollback_target"
+printf '\\n# previous-installed-copy\\n' >> "$rollback_target"
+rollback_before=$(sha256sum "$rollback_target" | awk '{print $1}')
+(
+    sync_calls=0
+    sync() {
+        sync_calls=$((sync_calls + 1))
+        if [ "$sync_calls" -eq 3 ]; then return 1; fi
+        command sync "$@"
+    }
+    if install_self "$rollback_target" "$script" >/dev/null 2>&1; then exit 1; fi
+    exit 0
+) || fail "self-install directory-sync failure unexpectedly succeeded"
+rollback_after=$(sha256sum "$rollback_target" | awk '{print $1}')
+[[ "$rollback_before" = "$rollback_after" ]] || fail "self-install did not restore previous executable after sync failure"
+rm -rf "$self_install_fixture"
+pass "self-install ownership checks, atomic replacement and rollback"
 # Ensure helper functions are loaded before exercising their failure paths.
 type atomic_jq >/dev/null 2>&1 || fail "atomic_jq function was not loaded"
 type atomic_write_str >/dev/null 2>&1 || fail "atomic_write_str function was not loaded"
