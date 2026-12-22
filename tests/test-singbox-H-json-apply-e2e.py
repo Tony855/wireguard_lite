@@ -209,10 +209,61 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
         self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
-        self.assertEqual(len(self.owned.read_text().splitlines()), 2, self.owned.read_text() + "\nSYSTEMCTL:\n" + self.systemctl_log.read_text() + "\nIP:\n" + self.ip_log.read_text() + "\nEGRESS SCRIPT:\n" + self.egress.read_text())
+        self.assertEqual(len(self.owned.read_text().splitlines()), 2)
         self.assertFalse(any(self.state.glob("apply.*")))
         self.assertIn("restart singbox-H-egress.service", self.systemctl_log.read_text())
         self.assertIn("restart singbox-H.service", self.systemctl_log.read_text())
+
+
+    def test_reapplying_same_model_is_idempotent(self):
+        first = self.apply()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        first_config = self.config.read_bytes()
+        first_owned = self.owned.read_text().splitlines()
+        first_egress_script = self.egress.read_text()
+
+        second = self.apply()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.config.read_bytes(), first_config)
+        self.assertEqual(self.owned.read_text().splitlines(), first_owned)
+        self.assertEqual(len(first_owned), 2)
+        self.assertEqual(len(set(first_owned)), 2)
+        self.assertEqual(self.egress.read_text(), first_egress_script)
+        self.assertTrue((self.state / "singbox-H.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
+        self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\\n")
+        self.assertFalse(any(self.state.glob("apply.*")))
+        systemctl_calls = self.systemctl_log.read_text().splitlines()
+        self.assertEqual(systemctl_calls.count("restart singbox-H-egress.service"), 2)
+        self.assertEqual(systemctl_calls.count("restart singbox-H.service"), 2)
+
+    def test_failed_reapply_preserves_previous_active_configuration(self):
+        first = self.apply()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        previous = {
+            "config": self.config.read_bytes(),
+            "service": self.service.read_bytes(),
+            "egress_service": self.egress_service.read_bytes(),
+            "timer": self.timer.read_bytes(),
+            "egress_script": self.egress.read_bytes(),
+            "owned": self.owned.read_bytes(),
+        }
+
+        failed = self.apply(SINGBOX_CHECK_FAIL="1")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        self.assertEqual(self.config.read_bytes(), previous["config"])
+        self.assertEqual(self.service.read_bytes(), previous["service"])
+        self.assertEqual(self.egress_service.read_bytes(), previous["egress_service"])
+        self.assertEqual(self.timer.read_bytes(), previous["timer"])
+        self.assertEqual(self.egress.read_bytes(), previous["egress_script"])
+        self.assertEqual(self.owned.read_bytes(), previous["owned"])
+        self.assertTrue((self.state / "singbox-H.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
+        self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\\n")
+        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(Path(str(self.config) + ".new").exists())
 
 
 if __name__ == "__main__":
