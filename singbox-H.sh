@@ -16,6 +16,7 @@ EGRESS_TIMER="/etc/systemd/system/singbox-H-egress.timer"
 STATE_DIR="/var/lib/singbox-H"
 PROBE_STATE_FILE="${STATE_DIR}/egress-probe-state.tsv"
 LOG_DIR="/var/log/singbox-H"
+PREVIEW_DIR=""
 MARK_BASE=5898240
 TABLE_BASE=59000
 PRIORITY_BASE=19000
@@ -63,6 +64,18 @@ collect_addresses(){
  local family="$1" manual="$2" dev="$3" addr
  local -n output="$4"
  output=()
+ if [[ "${PREVIEW_MODE:-false}" == true ]]; then
+   [[ -n "$manual" ]] || return 1
+   IFS=',' read -r -a raw <<<"$manual"
+   for addr in "${raw[@]}"; do
+     addr="${addr//[[:space:]]/}"
+     if [[ "$family" == 4 ]] && valid_ipv4 "$addr"; then output+=("$addr")
+     elif [[ "$family" == 6 ]] && valid_ipv6 "$addr"; then output+=("$addr")
+     else die "Invalid preview IPv$family egress address: $addr"; fi
+   done
+   (("${#output[@]}" > 0))
+   return
+ fi
  if [[ -n "$manual" ]]; then
    IFS=',' read -r -a raw <<<"$manual"
    for addr in "${raw[@]}"; do
@@ -1088,6 +1101,41 @@ uninstall(){
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 main(){
+ if [[ "${1:-}" == --validate-json ]]; then
+   [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --validate-json FILE"
+   need python3; need jq
+   local normalized_model
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
+   printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" - >/dev/null || return 2
+   log INFO "JSON model and legacy-builder compatibility validation passed."
+   return 0
+ fi
+ if [[ "${1:-}" == --preview-json ]]; then
+   [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
+   need python3; need jq
+   local normalized_model answers_json preview_dir
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
+   answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || return 2
+   BIN="${3:-$BIN}"
+   [[ -x "$BIN" ]] || die "Preview requires an executable sing-box binary; pass it as the third argument."
+   PREVIEW_DIR=$(mktemp -d); chmod 0700 "$PREVIEW_DIR"
+   trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
+   CONFIG_DIR="$PREVIEW_DIR/etc"; CONFIG_FILE="$CONFIG_DIR/config.json"
+   SERVICE="$PREVIEW_DIR/systemd/singbox-H.service"
+   EGRESS_SCRIPT="$PREVIEW_DIR/libexec/singbox-H-egress"
+   EGRESS_SERVICE="$PREVIEW_DIR/systemd/singbox-H-egress.service"
+   EGRESS_TIMER="$PREVIEW_DIR/systemd/singbox-H-egress.timer"
+   STATE_DIR="$PREVIEW_DIR/state"; PROBE_STATE_FILE="$STATE_DIR/egress-probe-state.tsv"
+   LOG_DIR="$PREVIEW_DIR/log"; PREVIEW_MODE=true
+   LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
+   EGRESS_MODE=$(jq -r '.egress.mode' <<<"$normalized_model")
+   EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' <<<"$normalized_model")
+   EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
+   PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
+   export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
+   main --json-input < <(jq -r '.[]' <<<"$answers_json")
+   return
+ fi
  if [[ "${1:-}" == --config-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --config-json FILE"
    root
@@ -1108,15 +1156,17 @@ main(){
  case "${1:-}" in
    --version) echo "$VERSION"; return;;
  esac
- root
+ if [[ "${PREVIEW_MODE:-false}" != true ]]; then root; fi
  case "${1:-}" in
    --version) echo "$VERSION"; return;;
    status) status; return;;
    uninstall) uninstall; return;;
  esac
  validate_mode
- install_service
- if [[ "${1:-}" == install ]]; then log INFO "sing-box installed. Run without arguments to configure."; return; fi
+ if [[ "${PREVIEW_MODE:-false}" != true ]]; then
+   install_service
+   if [[ "${1:-}" == install ]]; then log INFO "sing-box installed. Run without arguments to configure."; return; fi
+ fi
  read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard): " INBOUND_TYPE
  case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported inbound protocol."; esac
  read -r -p "First listen port: " START_PORT; valid_port "$START_PORT" || die "Invalid port."
@@ -1135,23 +1185,34 @@ main(){
  if [[ "$INBOUND_TYPE" == wireguard && "$PORT_COUNT" -ne 1 ]]; then
    die "WireGuard inbound provides one UDP listener; set the port count to 1."
  fi
- if command -v ss >/dev/null 2>&1; then
+ if [[ "${PREVIEW_MODE:-false}" != true ]] && command -v ss >/dev/null 2>&1; then
    for ((i=0;i<PORT_COUNT;i++)); do
      if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((START_PORT+i)) is already in use."; fi
    done
  fi
  read -r -p "Public IPv4 address for client sharing (blank=auto): " PUBLIC_IPV4
- if [[ -z "$PUBLIC_IPV4" ]]; then PUBLIC_IPV4=$(detect_public || true); fi
+ if [[ -z "$PUBLIC_IPV4" && "${PREVIEW_MODE:-false}" != true ]]; then PUBLIC_IPV4=$(detect_public || true); fi
  [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "Invalid public IPv4 address."
- begin_transaction
- backup_config
- # The egress runtime must keep pointing at the live config, not the candidate.
  local active_config="$CONFIG_FILE"
  local temp_config="${active_config}.new"
- prepare_egress
- # Preserve device choices for outbound binding.
- detect_default 4 && DEV4="$DEFAULT_DEV" || DEV4=""
- detect_default 6 && DEV6="$DEFAULT_DEV" || DEV6=""
+ if [[ "${PREVIEW_MODE:-false}" == true ]]; then
+   mkdir -p "$CONFIG_DIR"
+   DEV4=preview0; DEV6=preview0
+   EGRESS_WANT4=false; EGRESS_WANT6=false
+   case "$EGRESS_MODE" in
+     ipv4) EGRESS_WANT4=true;;
+     ipv6) EGRESS_WANT6=true;;
+     dual) EGRESS_WANT4=true; EGRESS_WANT6=true;;
+     auto) [[ -z "$EGRESS_IPV4" ]] || EGRESS_WANT4=true; [[ -z "$EGRESS_IPV6" ]] || EGRESS_WANT6=true;;
+   esac
+   [[ "$EGRESS_WANT4" == true && -n "$EGRESS_IPV4" || "$EGRESS_WANT6" == true && -n "$EGRESS_IPV6" ]] || die "Preview requires explicit addresses for the selected egress mode."
+ else
+   begin_transaction
+   backup_config
+   prepare_egress
+   detect_default 4 && DEV4="$DEFAULT_DEV" || DEV4=""
+   detect_default 6 && DEV6="$DEFAULT_DEV" || DEV6=""
+ fi
  # Keep the active config untouched until sing-box check validates the candidate.
  # Generate the candidate separately, then atomically replace live config.
  CONFIG_FILE="$temp_config"
@@ -1159,6 +1220,7 @@ main(){
  CONFIG_FILE="$active_config"
  mv -f -- "$temp_config" "$active_config"
  chmod 0600 "$CONFIG_FILE"
+ if [[ "${PREVIEW_MODE:-false}" == true ]]; then cat "$CONFIG_FILE"; return 0; fi
  systemctl stop singbox-H.service 2>/dev/null || true
  mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
  systemctl enable singbox-H-egress.service
