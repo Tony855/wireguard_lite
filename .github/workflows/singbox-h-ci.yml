@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'singbox-H.sh'
+      - 'singbox-H-manager.sh'
+      - 'docs/singbox-H-中文交互管理.md'
+      - 'singbox-H-manager.sh'
+      - 'docs/singbox-H-中文交互管理.md'
       - 'scripts/singbox-H-config-model.py'
       - 'scripts/singbox-H-config-cli.py'
       - 'tests/test-singbox-H-config-cli.py'
@@ -54,9 +58,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck jq openssl
       - name: Bash syntax
-        run: bash -n singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
+        run: bash -n singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
       - name: ShellCheck
-        run: shellcheck --severity=error singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
+        run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
       - name: Apply transaction rollback tests
