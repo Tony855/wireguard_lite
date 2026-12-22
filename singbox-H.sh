@@ -461,7 +461,7 @@ apply(){
    cleanup_file "$tmp"
    restore_file "$old_file"
    if [[ -f "$old_file" ]]; then mv -f "$old_file" "$OWNED_FILE"; else rm -f "$OWNED_FILE"; fi
-   rm -f "$tmp" "$tmp.resolved" "$obsolete"
+   rm -f "$tmp" "$tmp.resolved" "$resolved.update" "$obsolete"
    exit "$rc"
  }
  trap on_error ERR
