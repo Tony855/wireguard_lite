@@ -27,6 +27,7 @@ on:
       - 'scripts/singbox-H-config-cli.py'
       - 'tests/test-singbox-H-config-cli.py'
       - 'tests/test-singbox-H-json-preview.py'
+      - 'tests/test-singbox-H-json-apply-e2e.py'
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-config-model.py'
       - 'singbox-H.sh'
