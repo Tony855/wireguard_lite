@@ -59,8 +59,6 @@ jobs:
         run: python3 tests/test-singbox-H-config-model.py
       - name: JSON CLI adapter tests
         run: python3 tests/test-singbox-H-config-cli.py
-      - name: JSON validate and preview safety tests
-        run: python3 tests/test-singbox-H-json-preview.py
       - name: Download pinned sing-box config validator
         shell: bash
         run: |
@@ -77,6 +75,10 @@ jobs:
           binary="$(find "$RUNNER_TEMP/sing-box" -type f -name sing-box -perm -u+x -print -quit)"
           [[ -n "$binary" ]]
           install -m 0755 "$binary" "$RUNNER_TEMP/sing-box-bin"
+      - name: JSON validate and real sing-box preview safety tests
+        env:
+          SINGBOX_TEST_BIN: ${{ runner.temp }}/sing-box-bin
+        run: python3 tests/test-singbox-H-json-preview.py
       - name: Validate protocol config schema with sing-box
         run: |
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/singbox-H-key.pem -out /tmp/singbox-H-cert.pem -subj '/CN=example.com' -days 1 >/dev/null 2>&1
