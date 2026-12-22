@@ -6,8 +6,6 @@ on:
       - 'singbox-H.sh'
       - 'singbox-H-manager.sh'
       - 'docs/singbox-H-中文交互管理.md'
-      - 'singbox-H-manager.sh'
-      - 'docs/singbox-H-中文交互管理.md'
       - 'scripts/singbox-H-config-model.py'
       - 'scripts/singbox-H-config-cli.py'
       - 'tests/test-singbox-H-config-cli.py'
