@@ -1097,6 +1097,32 @@ main(){
    log INFO "JSON model and legacy-builder compatibility validation passed."
    return 0
  fi
+ if [[ "\${1:-}" == --preview-json ]]; then
+   [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
+   need python3; need jq
+   local normalized_model answers_json preview_dir
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
+   answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || return 2
+   BIN="\${3:-$BIN}"
+   [[ -x "$BIN" ]] || die "Preview requires an executable sing-box binary; pass it as the third argument."
+   preview_dir=$(mktemp -d); chmod 0700 "$preview_dir"
+   trap 'rm -rf -- "$preview_dir"' EXIT
+   CONFIG_DIR="$preview_dir/etc"; CONFIG_FILE="$CONFIG_DIR/config.json"
+   SERVICE="$preview_dir/systemd/singbox-H.service"
+   EGRESS_SCRIPT="$preview_dir/libexec/singbox-H-egress"
+   EGRESS_SERVICE="$preview_dir/systemd/singbox-H-egress.service"
+   EGRESS_TIMER="$preview_dir/systemd/singbox-H-egress.timer"
+   STATE_DIR="$preview_dir/state"; PROBE_STATE_FILE="$STATE_DIR/egress-probe-state.tsv"
+   LOG_DIR="$preview_dir/log"; PREVIEW_MODE=true
+   LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
+   EGRESS_MODE=$(jq -r '.egress.mode' <<<"$normalized_model")
+   EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' <<<"$normalized_model")
+   EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
+   PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
+   export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
+   main --json-input < <(jq -r '.[]' <<<"$answers_json")
+   return
+ fi
  if [[ "${1:-}" == --config-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --config-json FILE"
    root
