@@ -27,7 +27,7 @@ def base_model():
             },
         },
         "outbound": {"protocol": "direct", "options": {}},
-        "egress": {"mode": "dual", "ipv4_addresses": ["192.0.2.10"], "ipv6_addresses": ["2001:db8::10"]},
+        "egress": {"mode": "dual", "ipv4_addresses": ["1.1.1.1"], "ipv6_addresses": ["2606:4700:4700::1111"]},
     }
 
 
