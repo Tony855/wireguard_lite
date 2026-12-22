@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-set -x
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT/singbox-H.sh"
 [[ -s "$SCRIPT" ]]
@@ -78,9 +77,9 @@ grep -q 'An unavailable family must retain only the blackhole route' "$SCRIPT"
 grep -Fq 'if [[ -z "$dev" || -z "$addr" ]]; then' "$SCRIPT"
 grep -Fq 'OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"' "$SCRIPT"
 grep -q 'wireguard):' "$SCRIPT"
-grep -q 'WireGuard inbound requires a listen UDP port' "$SCRIPT"
-grep -q 'one endpoint cannot safely represent two independent tunnel roles' "$SCRIPT"
-grep -q 'WireGuard inbound provides one UDP listener' "$SCRIPT"
+grep -q 'WireGuard 入站必填' "$SCRIPT"
+grep -q '单个 Endpoint 无法安全承担两个独立隧道角色' "$SCRIPT"
+grep -q 'WireGuard 入站仅提供一个 UDP 监听端口' "$SCRIPT"
 grep -q 'Server-side WireGuard requires explicit AllowedIPs for every client peer' "$SCRIPT"
 grep -q 'default routes for configured address families' "$SCRIPT"
 grep -q 'IPv4 AllowedIPs .* require an IPv4 local tunnel address' "$SCRIPT"
