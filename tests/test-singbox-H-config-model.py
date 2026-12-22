@@ -83,6 +83,51 @@ class ConfigModelTests(unittest.TestCase):
     def test_rejects_duplicate_egress_addresses(self):
         self.assert_invalid(lambda m: m["egress"].update({"ipv4_addresses": ["1.1.1.1", "1.1.1.1"]}), "duplicate address")
 
+    def test_inbound_protocol_options_are_required_and_typed(self):
+        model = valid_model()
+        model["inbound"]["options"] = {}
+        with self.assertRaisesRegex(MODULE.ModelError, "missing required fields: uuid"):
+            MODULE.validate_model(model)
+
+    def test_inbound_tls_protocol_requires_certificate_and_key(self):
+        model = valid_model()
+        model["inbound"]["protocol"] = "trojan"
+        model["inbound"]["options"] = {"password": "secret"}
+        with self.assertRaisesRegex(MODULE.ModelError, "missing required fields"):
+            MODULE.validate_model(model)
+
+    def test_outbound_protocol_requires_server_and_port(self):
+        model = valid_model()
+        model["outbound"] = {"protocol": "socks", "options": {"server": "proxy.example"}}
+        with self.assertRaisesRegex(MODULE.ModelError, "missing required fields: server_port"):
+            MODULE.validate_model(model)
+
+    def test_outbound_username_password_must_be_paired(self):
+        model = valid_model()
+        model["outbound"] = {
+            "protocol": "http",
+            "options": {"server": "proxy.example", "server_port": 8080, "username": "alice"},
+        }
+        with self.assertRaisesRegex(MODULE.ModelError, "provided together"):
+            MODULE.validate_model(model)
+
+    def test_rejects_unsupported_protocol_option(self):
+        model = valid_model()
+        model["inbound"]["options"]["shell_command"] = "id"
+        with self.assertRaisesRegex(MODULE.ModelError, "unsupported fields"):
+            MODULE.validate_model(model)
+
+    def test_vless_vision_requires_tls(self):
+        model = valid_model()
+        model["outbound"] = {
+            "protocol": "vless",
+            "options": {"server": "proxy.example", "server_port": 443,
+                        "uuid": "00000000-0000-4000-8000-000000000001",
+                        "tls_enabled": False, "flow": "xtls-rprx-vision"},
+        }
+        with self.assertRaisesRegex(MODULE.ModelError, "requires TLS"):
+            MODULE.validate_model(model)
+
     def test_cli_emits_normalized_json(self):
         completed = subprocess.run(
             [sys.executable, str(MODULE_PATH), "-"],

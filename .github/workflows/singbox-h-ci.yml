@@ -18,6 +18,8 @@ on:
     branches:
       - 'refactor/**'
     paths:
+      - 'scripts/singbox-H-config-model.py'
+      - 'tests/test-singbox-H-config-model.py'
       - 'singbox-H.sh'
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
