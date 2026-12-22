@@ -33,7 +33,17 @@ EGRESS_PROBE_FAILURE_THRESHOLD="${EGRESS_PROBE_FAILURE_THRESHOLD:-2}"
 log(){ printf '[%s] %s\n' "$1" "$2"; }
 die(){ log ERROR "$*"; exit 1; }
 need(){ command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"; }
-root(){ [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]] && return 0; (( EUID == 0 )) || die "Run as root."; }
+root(){
+ if [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]]; then
+   [[ -n "${SINGBOX_H_TEST_ROOT:-}" ]] || die "Test mode requires SINGBOX_H_TEST_ROOT."
+   local path
+   for path in "$BIN" "$CONFIG_DIR" "$CONFIG_FILE" "$SERVICE" "$EGRESS_SCRIPT" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$STATE_DIR" "$LOG_DIR"; do
+     case "$path" in "${SINGBOX_H_TEST_ROOT}"/*) ;; *) die "Test mode path escapes SINGBOX_H_TEST_ROOT: $path";; esac
+   done
+   return 0
+ fi
+ (( EUID == 0 )) || die "Run as root."
+}
 valid_port(){ [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1>=1 && 10#$1<=65535)); }
 valid_ipv4(){ python3 - "$1" <<'PY'
 import ipaddress,sys
