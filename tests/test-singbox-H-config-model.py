@@ -149,5 +149,71 @@ class ConfigModelTests(unittest.TestCase):
         self.assertIn("invalid singbox-H config model", completed.stderr)
 
 
+
+    def test_wireguard_validates_nested_peers(self):
+        model = valid_model()
+        model["inbound"] = {"protocol": "wireguard", "listen_address": "::", "start_port": 51820, "port_count": 1,
+            "options": {"private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "addresses": ["10.66.0.1/24", "fd66::1/64"], "mtu": 1408, "keepalive": 25, "listen_port": 51820,
+                "peers": [{"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["10.66.0.2/32", "fd66::2/128"]}]}}
+        self.assertEqual(MODULE.validate_model(model)["inbound"]["options"]["peers"][0]["allowed_ips"],
+                         ["10.66.0.2/32", "fd66::2/128"])
+
+    def test_wireguard_rejects_bad_key(self):
+        model = valid_model()
+        model["inbound"].update({"protocol": "wireguard", "port_count": 1})
+        model["inbound"]["options"] = {"private_key": "AA==", "addresses": ["10.66.0.1/24"], "mtu": 1408,
+            "keepalive": 25, "listen_port": 51820,
+            "peers": [{"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["10.66.0.2/32"]}]}
+        with self.assertRaisesRegex(MODULE.ModelError, "32-byte key"):
+            MODULE.validate_model(model)
+
+    def test_wireguard_rejects_overlapping_allowed_ips(self):
+        model = valid_model()
+        model["inbound"].update({"protocol": "wireguard", "port_count": 1})
+        model["inbound"]["options"] = {"private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "addresses": ["10.66.0.1/24"], "mtu": 1408, "keepalive": 25, "listen_port": 51820,
+            "peers": [{"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["10.66.0.0/24"]},
+                      {"public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=", "allowed_ips": ["10.66.0.2/32"]}]}
+        with self.assertRaisesRegex(MODULE.ModelError, "AllowedIPs overlap"):
+            MODULE.validate_model(model)
+
+    def test_wireguard_outbound_requires_endpoint(self):
+        model = valid_model()
+        model["outbound"] = {"protocol": "wireguard", "options": {
+            "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "addresses": ["10.66.0.2/32"],
+            "mtu": 1408, "keepalive": 25,
+            "peers": [{"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["0.0.0.0/0"]}]}}
+        with self.assertRaisesRegex(MODULE.ModelError, "required for WireGuard outbound"):
+            MODULE.validate_model(model)
+
+    def test_wireguard_inbound_requires_listen_port(self):
+        model = valid_model()
+        model["inbound"].update({"protocol": "wireguard", "port_count": 1})
+        model["inbound"]["options"] = {"private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "addresses": ["10.66.0.1/24"], "mtu": 1408, "keepalive": 25,
+            "peers": [{"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["10.66.0.2/32"]}]}
+        with self.assertRaisesRegex(MODULE.ModelError, "listen_port is required"):
+            MODULE.validate_model(model)
+
+    def test_wireguard_rejects_allowed_ip_family_mismatch(self):
+        model = valid_model()
+        model["inbound"].update({"protocol": "wireguard", "port_count": 1})
+        model["inbound"]["options"] = {"private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "addresses": ["10.66.0.1/24"], "mtu": 1408, "keepalive": 25, "listen_port": 51820,
+            "peers": [{"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["fd66::2/128"]}]}
+        with self.assertRaisesRegex(MODULE.ModelError, "matching local WireGuard address"):
+            MODULE.validate_model(model)
+
+    def test_wireguard_rejects_duplicate_public_key(self):
+        model = valid_model()
+        model["inbound"].update({"protocol": "wireguard", "port_count": 1})
+        model["inbound"]["options"] = {"private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "addresses": ["10.66.0.1/24"], "mtu": 1408, "keepalive": 25, "listen_port": 51820,
+            "peers": [{"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["10.66.0.2/32"]},
+                      {"public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "allowed_ips": ["10.66.0.3/32"]}]}
+        with self.assertRaisesRegex(MODULE.ModelError, "duplicate public_key"):
+            MODULE.validate_model(model)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
