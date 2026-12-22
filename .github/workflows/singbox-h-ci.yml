@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'singbox-H.sh'
+      - 'scripts/singbox-H-config-model.py'
+      - 'tests/test-singbox-H-config-model.py'
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
       - 'tests/test-singbox-H-status.sh'
@@ -45,6 +47,8 @@ jobs:
         run: shellcheck --severity=error singbox-H.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
+      - name: Typed config model tests
+        run: python3 tests/test-singbox-H-config-model.py
       - name: Download pinned sing-box config validator
         shell: bash
         run: |
