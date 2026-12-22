@@ -21,7 +21,7 @@ case "$1" in
     esac
     ;;
   is-enabled)
-    printf 'enabled\n'
+    if [[ "$2" == singbox-H-egress.timer ]]; then printf 'disabled\n'; else printf 'enabled\n'; fi
     exit 0
     ;;
   *) exit 0;;
