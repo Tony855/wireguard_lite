@@ -976,8 +976,11 @@ rollback_transaction(){
  systemctl stop singbox-H.service >/dev/null 2>&1
  # A timer may already have launched its oneshot; stop it before route cleanup.
  systemctl stop singbox-H-egress.service >/dev/null 2>&1
- # Remove routes created by the failed candidate before restoring prior ownership.
- if [[ -x "$EGRESS_SCRIPT" ]]; then "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :; fi
+ # Only clean candidate routes after its egress apply completed successfully.
+ # A failed egress script rolls itself back; before activation the live script is still old.
+ if [[ -f "$TRANSACTION_DIR/egress-started" && -x "$EGRESS_SCRIPT" ]]; then
+   "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :
+ fi
  restore_managed_file egress-owned "$STATE_DIR/egress-owned.tsv"
  restore_managed_file config "${CONFIG_DIR}/config.json"
  rm -f "${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
@@ -1232,6 +1235,7 @@ main(){
  mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
  systemctl enable singbox-H-egress.service
  systemctl restart singbox-H-egress.service
+ : >"$TRANSACTION_DIR/egress-started"
  systemctl enable --now singbox-H-egress.timer
  write_service
  systemctl enable singbox-H.service
