@@ -232,7 +232,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
-        self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\\n")
+        self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
         self.assertFalse(any(self.state.glob("apply.*")))
         systemctl_calls = self.systemctl_log.read_text().splitlines()
         self.assertEqual(systemctl_calls.count("restart singbox-H-egress.service"), 2)
@@ -261,7 +261,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
-        self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\\n")
+        self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
         self.assertFalse(any(self.state.glob("apply.*")))
         self.assertFalse(Path(str(self.config) + ".new").exists())
 
