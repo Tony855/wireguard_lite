@@ -16,7 +16,7 @@ printf '%s\n' "$*" >>"$SYSTEMCTL_LOG"
 case "$1" in
   is-active)
     case "$3" in
-      singbox-H.service|singbox-H-egress.service|singbox-H-egress.timer) exit 0;;
+      singbox-H.service|singbox-H-egress.service) exit 0;;
       *) exit 3;;
     esac
     ;;
@@ -84,7 +84,19 @@ trap cleanup_tmp EXIT
 [[ -z "$TRANSACTION_DIR" ]] || { echo "transaction snapshot was not removed" >&2; exit 1; }
 grep -q '^restart singbox-H.service$' "$SYSTEMCTL_LOG" || { echo "previous active service was not restarted" >&2; exit 1; }
 grep -q '^restart singbox-H-egress.service$' "$SYSTEMCTL_LOG" || { echo "previous active egress service was not restarted" >&2; exit 1; }
-grep -q '^start singbox-H-egress.timer$' "$SYSTEMCTL_LOG" || { echo "previous active timer was not restored" >&2; exit 1; }
+grep -q '^stop singbox-H-egress.timer
+
+# A successful commit must discard the snapshot without restoring old files.
+begin_transaction
+trap 'rollback_transaction $?; cleanup_tmp' EXIT
+printf 'committed-config\n' >"$CONFIG_FILE"
+commit_transaction
+trap cleanup_tmp EXIT
+[[ "$(cat "$CONFIG_FILE")" == committed-config ]] || { echo "commit unexpectedly restored old config" >&2; exit 1; }
+[[ -z "$TRANSACTION_DIR" ]] || { echo "commit left a transaction snapshot" >&2; exit 1; }
+
+echo "singbox-H transaction rollback tests passed"
+ "$SYSTEMCTL_LOG" || { echo "previous inactive timer was not kept stopped" >&2; exit 1; }
 
 # A successful commit must discard the snapshot without restoring old files.
 begin_transaction
