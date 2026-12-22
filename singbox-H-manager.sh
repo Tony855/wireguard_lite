@@ -54,7 +54,7 @@ show_menu() {
   printf '%s\n' '  1. 新建 / 修改服务配置（交互式向导）'
   printf '%s\n' '  2. 查看当前配置（敏感信息仅在本机终端显示）'
   printf '%s\n' '  3. 校验当前 JSON 配置'
-  printf '%s\n' '  4. 查看完整show_service_status与 WireGuard 诊断'
+  printf '%s\n' '  4. 查看服务状态与 WireGuard 诊断'
   printf '%s\n' '  5. 启动服务'
   printf '%s\n' '  6. 重启服务'
   printf '%s\n' '  7. 停止服务'
@@ -93,7 +93,7 @@ validate_config() {
 control_service() {
   local action="$1"
   if ! systemctl list-unit-files "$SERVICE" --no-legend 2>/dev/null | grep -q "$SERVICE"; then
-    say '服务尚未安装，请先run_config_wizard。'
+    say '服务尚未安装，请先选择“新建 / 修改服务配置”。'
     return 1
   fi
   case "$action" in
