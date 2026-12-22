@@ -48,6 +48,59 @@ def _port(value: Any, name: str) -> int:
     return value
 
 
+INBOUND_OPTION_SCHEMAS = {
+    "mixed": ({"username", "password"}, set()), "socks": ({"username", "password"}, set()),
+    "http": ({"username", "password"}, set()),
+    "vmess": ({"uuid", "websocket_path"}, {"uuid"}), "vless": ({"uuid", "websocket_path"}, {"uuid"}),
+    "trojan": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
+    "anytls": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
+    "shadowsocks": ({"method", "password"}, {"method", "password"}),
+    "hysteria2": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
+    "tuic": ({"uuid", "password", "certificate_path", "key_path"}, {"uuid", "password", "certificate_path", "key_path"}),
+}
+OUTBOUND_OPTION_SCHEMAS = {
+    "direct": (set(), set()),
+    "socks": ({"server", "server_port", "username", "password"}, {"server", "server_port"}),
+    "http": ({"server", "server_port", "username", "password", "tls_server_name"}, {"server", "server_port"}),
+    "shadowsocks": ({"server", "server_port", "method", "password"}, {"server", "server_port", "method", "password"}),
+    "vmess": ({"server", "server_port", "uuid", "tls_enabled", "tls_server_name", "websocket_path"}, {"server", "server_port", "uuid"}),
+    "vless": ({"server", "server_port", "uuid", "tls_enabled", "tls_server_name", "websocket_path", "flow"}, {"server", "server_port", "uuid"}),
+    "trojan": ({"server", "server_port", "password", "tls_server_name"}, {"server", "server_port", "password", "tls_server_name"}),
+    "hysteria2": ({"server", "server_port", "password", "tls_server_name"}, {"server", "server_port", "password", "tls_server_name"}),
+    "tuic": ({"server", "server_port", "uuid", "password", "tls_server_name"}, {"server", "server_port", "uuid", "password", "tls_server_name"}),
+    "anytls": ({"server", "server_port", "password", "tls_server_name"}, {"server", "server_port", "password", "tls_server_name"}),
+}
+
+
+def _validate_protocol_options(protocol: str, options: Any, name: str, schemas: dict) -> dict:
+    if protocol == "wireguard":
+        if not isinstance(options, dict):
+            raise ModelError(f"{name}.options must be an object")
+        return options  # Nested WireGuard peer validation is isolated to its adapter.
+    allowed, required = schemas[protocol]
+    result = _object(options, f"{name}.options", allowed, required)
+    for field in ("username", "password", "uuid", "method", "server", "tls_server_name",
+                  "certificate_path", "key_path", "websocket_path"):
+        if field in result and (not isinstance(result[field], str) or not result[field].strip()):
+            raise ModelError(f"{name}.options.{field} must be a non-empty string")
+    if "server_port" in result:
+        _port(result["server_port"], f"{name}.options.server_port")
+    if "tls_enabled" in result and not isinstance(result["tls_enabled"], bool):
+        raise ModelError(f"{name}.options.tls_enabled must be a boolean")
+    if "flow" in result:
+        if protocol != "vless" or result["flow"] != "xtls-rprx-vision":
+            raise ModelError(f"{name}.options.flow is unsupported")
+        if result.get("tls_enabled") is False:
+            raise ModelError(f"{name}.options.flow requires TLS")
+    if ("username" in result) != ("password" in result):
+        raise ModelError(f"{name}.options username and password must be provided together")
+    if name == "inbound" and protocol in {"trojan", "vless", "hysteria2", "tuic", "anytls"}:
+        for field in ("certificate_path", "key_path"):
+            if not result[field].startswith("/"):
+                raise ModelError(f"{name}.options.{field} must be an absolute path")
+    return dict(result)
+
+
 def _address_list(value: Any, version: int, name: str) -> list[str]:
     if not isinstance(value, list):
         raise ModelError(f"{name} must be an array")
@@ -93,8 +146,7 @@ def validate_model(value: Any) -> dict:
         raise ModelError("inbound port range exceeds 65535")
     if inbound["protocol"] == "wireguard" and count != 1:
         raise ModelError("WireGuard inbound supports exactly one UDP listener")
-    if not isinstance(inbound["options"], dict):
-        raise ModelError("inbound.options must be an object")
+    inbound_options = _validate_protocol_options(inbound["protocol"], inbound["options"], "inbound", INBOUND_OPTION_SCHEMAS)
 
     outbound = _object(
         model["outbound"], "outbound",
@@ -103,8 +155,7 @@ def validate_model(value: Any) -> dict:
     )
     if not isinstance(outbound["protocol"], str) or outbound["protocol"] not in OUTBOUND_PROTOCOLS:
         raise ModelError("outbound.protocol is unsupported")
-    if not isinstance(outbound["options"], dict):
-        raise ModelError("outbound.options must be an object")
+    outbound_options = _validate_protocol_options(outbound["protocol"], outbound["options"], "outbound", OUTBOUND_OPTION_SCHEMAS)
     if inbound["protocol"] == outbound["protocol"] == "wireguard":
         raise ModelError("WireGuard cannot be both inbound and outbound in one endpoint")
 
@@ -144,9 +195,9 @@ def validate_model(value: Any) -> dict:
             "listen_address": inbound["listen_address"],
             "start_port": start_port,
             "port_count": count,
-            "options": inbound["options"],
+            "options": inbound_options,
         },
-        "outbound": {"protocol": outbound["protocol"], "options": outbound["options"]},
+        "outbound": {"protocol": outbound["protocol"], "options": outbound_options},
         "egress": {"mode": egress["mode"], "ipv4_addresses": ipv4, "ipv6_addresses": ipv6},
         **({"public_ipv4": public_ipv4} if public_ipv4 is not None else {}),
     }
