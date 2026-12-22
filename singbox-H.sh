@@ -616,7 +616,7 @@ build_inbound(){
    mixed|socks|http)
      read -r -p "是否启用身份验证？[默认是，输入 n 禁用]：" answer
      if [[ ! "$answer" =~ ^[Nn]$ ]]; then
-       read -r -p "用户名：" username; password=$(prompt_secret "Password: ")
+       read -r -p "用户名：" username; password=$(prompt_secret "密码：")
        [[ -n "$username" && -n "$password" ]] || die "Username/password cannot be empty."
        obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --argjson port "$port" --arg u "$username" --arg p "$password" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{username:$u,password:$p}]}')
      else
@@ -630,17 +630,17 @@ build_inbound(){
        (if $ws=="" then {} else {transport:{type:"ws",path:(if ($ws|startswith("/")) then $ws else "/"+$ws end)}} end)')
      ;;
    trojan|anytls)
-     password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
+     password=$(prompt_secret "密码："); [[ -n "$password" ]] || die "Password cannot be empty."
      obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
      ;;
    shadowsocks)
      read -r -p "加密算法 [默认 aes-128-gcm]：" method; method="${method:-aes-128-gcm}"
-     password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
+     password=$(prompt_secret "密码："); [[ -n "$password" ]] || die "Password cannot be empty."
      obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg method "$method" --arg p "$password" --argjson port "$port" '{type:"shadowsocks",tag:$tag,listen:$listen,listen_port:$port,method:$method,password:$p}')
      ;;
    hysteria2|tuic)
      read -r -p "UUID（留空自动生成；TUIC 使用 UUID）：" uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
-     password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
+     password=$(prompt_secret "密码："); [[ -n "$password" ]] || die "Password cannot be empty."
      if [[ "$type" == hysteria2 ]]; then
        obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:"hysteria2",tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
      else
@@ -669,10 +669,10 @@ build_outbound_template(){
    socks|http)
      obj=$(jq -n --arg type "$type" --arg server "$server" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port}')
      read -r -p "是否启用上游身份验证？[默认否]：" tls_choice
-     if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "用户名：" user; pass=$(prompt_secret "Password: "); [[ -n "$user" && -n "$pass" ]] || die "Credentials cannot be empty."; obj=$(jq --arg u "$user" --arg p "$pass" '. + {username:$u,password:$p}' <<<"$obj"); fi
+     if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "用户名：" user; pass=$(prompt_secret "密码："); [[ -n "$user" && -n "$pass" ]] || die "Credentials cannot be empty."; obj=$(jq --arg u "$user" --arg p "$pass" '. + {username:$u,password:$p}' <<<"$obj"); fi
      if [[ "$type" == http ]]; then read -r -p "HTTPS 代理是否启用 TLS？[默认否]：" tls_choice; if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "TLS 服务器名称 [默认 ${server}]：" sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi; fi ;;
    shadowsocks)
-     read -r -p "加密算法 [默认 aes-128-gcm]：" method; method="${method:-aes-128-gcm}"; pass=$(prompt_secret "Shadowsocks password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
+     read -r -p "加密算法 [默认 aes-128-gcm]：" method; method="${method:-aes-128-gcm}"; pass=$(prompt_secret "Shadowsocks 密码："); [[ -n "$pass" ]] || die "Password cannot be empty."
      obj=$(jq -n --arg server "$server" --arg method "$method" --arg p "$pass" --argjson port "$port" '{type:"shadowsocks",tag:"outbound-template",server:$server,server_port:$port,method:$method,password:$p}') ;;
    vmess|vless)
      read -r -p "UUID：" uuid; [[ -n "$uuid" ]] || die "UUID cannot be empty."
@@ -688,7 +688,7 @@ build_outbound_template(){
          obj=$(jq --arg flow "$flow" '. + {flow:$flow}' <<<"$obj")
        fi ;;
    trojan|hysteria2|tuic|anytls)
-     pass=$(prompt_secret "Upstream password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
+     pass=$(prompt_secret "上游密码："); [[ -n "$pass" ]] || die "Password cannot be empty."
      if [[ "$type" == tuic ]]; then read -r -p "上游 UUID：" uuid; [[ -n "$uuid" ]] || die "TUIC UUID cannot be empty."; obj=$(jq -n --arg server "$server" --arg uuid "$uuid" --arg p "$pass" --argjson port "$port" '{type:"tuic",tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid,password:$p}')
      elif [[ "$type" == hysteria2 ]]; then obj=$(jq -n --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:"hysteria2",tag:"outbound-template",server:$server,server_port:$port,password:$p}')
      else obj=$(jq -n --arg type "$type" --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,password:$p}'); fi
@@ -703,7 +703,7 @@ build_wireguard_endpoint(){
  local peer_count peer_index server port public_key psk allowed_ips peer_obj
  local -a addresses=() allowed=() all_allowed=() peer_configs=()
  local has4=false has6=false
- private_key=$(prompt_secret "Local WireGuard private key (base64): ")
+ private_key=$(prompt_secret "本地 WireGuard 私钥（Base64）：")
  [[ -n "$private_key" ]] || die "Local WireGuard private key is required."
  python3 - "$private_key" <<'PY'
 import base64,sys
@@ -781,7 +781,7 @@ PY
    elif [[ "$OUTBOUND_TYPE" == wireguard ]]; then
      die "A peer endpoint and UDP port are required for WireGuard outbound."
    fi
-   public_key=$(prompt_secret "Peer $peer_index public key (base64): ")
+   public_key=$(prompt_secret "Peer $peer_index 公钥（Base64）：")
    [[ -n "$public_key" ]] || die "Peer $peer_index public key is required."
    python3 - "$public_key" <<'PY'
 import base64,sys
@@ -793,7 +793,7 @@ PY
    for peer_obj in "${peer_configs[@]}"; do
      [[ "$(jq -r '.public_key' <<<"$peer_obj")" != "$public_key" ]] || die "Duplicate WireGuard peer public key."
    done
-   psk=$(prompt_secret "Peer $peer_index preshared key (blank=none): ")
+   psk=$(prompt_secret "Peer $peer_index 预共享密钥（留空不启用）：")
    if [[ -n "$psk" ]]; then
      python3 - "$psk" <<'PY'
 import base64,sys
