@@ -266,5 +266,36 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertFalse(Path(str(self.config) + ".new").exists())
 
 
+    def test_reapply_with_smaller_port_range_removes_obsolete_egress_resources(self):
+        first = self.apply()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(len(self.owned.read_text().splitlines()), 2)
+
+        changed = json.loads(self.model.read_text())
+        changed["inbound"]["port_count"] = 1
+        self.model.write_text(json.dumps(changed))
+        second = self.apply()
+        self.assertEqual(second.returncode, 0, second.stderr)
+
+        generated = json.loads(self.config.read_text())
+        self.assertEqual(len(generated["inbounds"]), 1)
+        owned = self.owned.read_text().splitlines()
+        self.assertEqual(len(owned), 1)
+        self.assertTrue(owned[0].startswith("4|5898240|59000|19000|"))
+        self.assertTrue((self.state / "singbox-H.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
+        self.assertFalse(any(self.state.glob("apply.*")))
+
+        route_cleanup = (
+            "-4 route del default via 1.1.1.254 dev test0 src 1.1.1.1 "
+            "metric 100 proto 99 table 59001"
+        )
+        rule_cleanup = "-4 rule del priority 19001 fwmark 5898241 lookup 59001 protocol 99"
+        ip_calls = self.ip_log.read_text()
+        self.assertIn(route_cleanup, ip_calls)
+        self.assertIn(rule_cleanup, ip_calls)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
