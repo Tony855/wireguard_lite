@@ -669,16 +669,16 @@ build_outbound_template(){
    socks|http)
      obj=$(jq -n --arg type "$type" --arg server "$server" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port}')
      read -r -p "是否启用上游身份验证？[默认否]：" tls_choice
-     if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "Username: " user; pass=$(prompt_secret "Password: "); [[ -n "$user" && -n "$pass" ]] || die "Credentials cannot be empty."; obj=$(jq --arg u "$user" --arg p "$pass" '. + {username:$u,password:$p}' <<<"$obj"); fi
+     if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "用户名：" user; pass=$(prompt_secret "Password: "); [[ -n "$user" && -n "$pass" ]] || die "Credentials cannot be empty."; obj=$(jq --arg u "$user" --arg p "$pass" '. + {username:$u,password:$p}' <<<"$obj"); fi
      if [[ "$type" == http ]]; then read -r -p "HTTPS 代理是否启用 TLS？[默认否]：" tls_choice; if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "TLS 服务器名称 [默认 ${server}]：" sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi; fi ;;
    shadowsocks)
-     read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"; pass=$(prompt_secret "Shadowsocks password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
+     read -r -p "加密算法 [默认 aes-128-gcm]：" method; method="${method:-aes-128-gcm}"; pass=$(prompt_secret "Shadowsocks password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
      obj=$(jq -n --arg server "$server" --arg method "$method" --arg p "$pass" --argjson port "$port" '{type:"shadowsocks",tag:"outbound-template",server:$server,server_port:$port,method:$method,password:$p}') ;;
    vmess|vless)
      read -r -p "UUID：" uuid; [[ -n "$uuid" ]] || die "UUID cannot be empty."
      obj=$(jq -n --arg type "$type" --arg server "$server" --arg uuid "$uuid" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid}')
      if [[ "$type" == vmess ]]; then obj=$(jq '. + {security:"auto",alter_id:0}' <<<"$obj"); fi
-     read -r -p "是否启用 TLS？[默认是，输入 n 禁用]：" tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
+     read -r -p "是否启用 TLS？[默认是，输入 n 禁用]：" tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS 服务器名称 [默认 ${server}]：" sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
      read -r -p "WebSocket 路径（留空使用 TCP）：" ws; if [[ -n "$ws" ]]; then [[ "$ws" == /* ]] || ws="/$ws"; obj=$(jq --arg ws "$ws" '. + {transport:{type:"ws",path:$ws}}' <<<"$obj"); fi
      flow=""
      if [[ "$type" == vless ]]; then read -r -p "VLESS 流控（留空不启用，可选 xtls-rprx-vision）：" flow; fi
@@ -692,7 +692,7 @@ build_outbound_template(){
      if [[ "$type" == tuic ]]; then read -r -p "上游 UUID：" uuid; [[ -n "$uuid" ]] || die "TUIC UUID cannot be empty."; obj=$(jq -n --arg server "$server" --arg uuid "$uuid" --arg p "$pass" --argjson port "$port" '{type:"tuic",tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid,password:$p}')
      elif [[ "$type" == hysteria2 ]]; then obj=$(jq -n --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:"hysteria2",tag:"outbound-template",server:$server,server_port:$port,password:$p}')
      else obj=$(jq -n --arg type "$type" --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,password:$p}'); fi
-     read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj") ;;
+     read -r -p "TLS 服务器名称 [默认 ${server}]：" sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj") ;;
    *) die "Unsupported upstream protocol: $type" ;;
  esac
  printf "%s" "$obj"
