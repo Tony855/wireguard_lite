@@ -70,6 +70,8 @@ printf '%s\n' "$1" >>"$EGRESS_CLEANUP_LOG"
 NEW
 chmod 0750 "$EGRESS_SCRIPT"
 export EGRESS_CLEANUP_LOG="$TMP_ROOT/egress-cleanup.log"
+# Model a candidate egress script whose apply completed before a later failure.
+: >"$TRANSACTION_DIR/egress-started"
 
 rollback_transaction 1
 trap cleanup_tmp EXIT
