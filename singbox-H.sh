@@ -6,16 +6,16 @@ IFS=$'\n\t'
 
 VERSION="1.0.0"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-BIN="/usr/local/bin/singbox-H"
-CONFIG_DIR="/etc/singbox-H"
-CONFIG_FILE="${CONFIG_DIR}/config.json"
-SERVICE="/etc/systemd/system/singbox-H.service"
-EGRESS_SCRIPT="/usr/local/libexec/singbox-H-egress"
-EGRESS_SERVICE="/etc/systemd/system/singbox-H-egress.service"
-EGRESS_TIMER="/etc/systemd/system/singbox-H-egress.timer"
-STATE_DIR="/var/lib/singbox-H"
-PROBE_STATE_FILE="${STATE_DIR}/egress-probe-state.tsv"
-LOG_DIR="/var/log/singbox-H"
+BIN="${SINGBOX_H_BIN:-/usr/local/bin/singbox-H}"
+CONFIG_DIR="${SINGBOX_H_CONFIG_DIR:-/etc/singbox-H}"
+CONFIG_FILE="${SINGBOX_H_CONFIG_FILE:-${CONFIG_DIR}/config.json}"
+SERVICE="${SINGBOX_H_SERVICE_FILE:-/etc/systemd/system/singbox-H.service}"
+EGRESS_SCRIPT="${SINGBOX_H_EGRESS_SCRIPT:-/usr/local/libexec/singbox-H-egress}"
+EGRESS_SERVICE="${SINGBOX_H_EGRESS_SERVICE_FILE:-/etc/systemd/system/singbox-H-egress.service}"
+EGRESS_TIMER="${SINGBOX_H_EGRESS_TIMER_FILE:-/etc/systemd/system/singbox-H-egress.timer}"
+STATE_DIR="${SINGBOX_H_STATE_DIR:-/var/lib/singbox-H}"
+PROBE_STATE_FILE="${SINGBOX_H_PROBE_STATE_FILE:-${STATE_DIR}/egress-probe-state.tsv}"
+LOG_DIR="${SINGBOX_H_LOG_DIR:-/var/log/singbox-H}"
 PREVIEW_DIR=""
 MARK_BASE=5898240
 TABLE_BASE=59000
@@ -33,7 +33,7 @@ EGRESS_PROBE_FAILURE_THRESHOLD="${EGRESS_PROBE_FAILURE_THRESHOLD:-2}"
 log(){ printf '[%s] %s\n' "$1" "$2"; }
 die(){ log ERROR "$*"; exit 1; }
 need(){ command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"; }
-root(){ (( EUID == 0 )) || die "Run as root."; }
+root(){ [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]] && return 0; (( EUID == 0 )) || die "Run as root."; }
 valid_port(){ [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1>=1 && 10#$1<=65535)); }
 valid_ipv4(){ python3 - "$1" <<'PY'
 import ipaddress,sys
@@ -1016,6 +1016,13 @@ commit_transaction(){
  TRANSACTION_DIR=""
 }
 install_service(){
+ if [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]]; then
+   need jq; need python3; need ip; need systemctl
+   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+   chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
+   [[ -x "$BIN" ]] || die "Test mode requires an executable SINGBOX_H_BIN."
+   return 0
+ fi
  install_dependencies
  need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl
  mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
