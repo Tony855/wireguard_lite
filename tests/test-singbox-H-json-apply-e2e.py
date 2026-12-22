@@ -137,7 +137,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.env = os.environ.copy()
         self.env.update({
             "PATH": str(self.bin) + os.pathsep + self.env.get("PATH", ""),
-            "SINGBOX_H_TEST_MODE": "1", "SINGBOX_H_BIN": str(fake),
+            "SINGBOX_H_TEST_MODE": "1", "SINGBOX_H_TEST_ROOT": str(self.root), "SINGBOX_H_BIN": str(fake),
             "SINGBOX_H_CONFIG_DIR": str(self.etc), "SINGBOX_H_CONFIG_FILE": str(self.config),
             "SINGBOX_H_SERVICE_FILE": str(self.service), "SINGBOX_H_EGRESS_SCRIPT": str(self.egress),
             "SINGBOX_H_EGRESS_SERVICE_FILE": str(self.egress_service),
