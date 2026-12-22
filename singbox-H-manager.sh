@@ -132,22 +132,35 @@ uninstall_service() {
   bash "$CORE_SCRIPT" uninstall
 }
 
+run_menu_action() {
+  if "$@"; then
+    return 0
+  else
+    local status=$?
+    say "${RED}操作失败（退出码：$status），请检查上方错误信息和服务日志。管理菜单仍可继续使用。${RESET}"
+    return 0
+  fi
+}
+check_core_and_status() {
+  check_core || return
+  bash "$CORE_SCRIPT" status
+}
 main() {
   require_root || return 1
   while true; do
     show_menu
     read -r -p '请输入菜单编号 [0-10]：' choice || break
     case "$choice" in
-      1) run_config_wizard; pause_menu ;;
-      2) show_config; pause_menu ;;
-      3) validate_config; pause_menu ;;
-      4) check_core && bash "$CORE_SCRIPT" status; pause_menu ;;
-      5) control_service start; pause_menu ;;
-      6) control_service restart; pause_menu ;;
-      7) control_service stop; pause_menu ;;
-      8) show_logs || true ;;
-      9) backup_config; pause_menu ;;
-      10) uninstall_service; pause_menu ;;
+      1) run_menu_action run_config_wizard; pause_menu ;;
+      2) run_menu_action show_config; pause_menu ;;
+      3) run_menu_action validate_config; pause_menu ;;
+      4) run_menu_action check_core_and_status; pause_menu ;;
+      5) run_menu_action control_service start; pause_menu ;;
+      6) run_menu_action control_service restart; pause_menu ;;
+      7) run_menu_action control_service stop; pause_menu ;;
+      8) run_menu_action show_logs ;;
+      9) run_menu_action backup_config; pause_menu ;;
+      10) run_menu_action uninstall_service; pause_menu ;;
       0) say '已退出管理菜单。'; break ;;
       *) say "${YELLOW}无效选项，请输入 0 到 10。${RESET}"; sleep 1 ;;
     esac
