@@ -16,6 +16,7 @@ EGRESS_TIMER="/etc/systemd/system/singbox-H-egress.timer"
 STATE_DIR="/var/lib/singbox-H"
 PROBE_STATE_FILE="${STATE_DIR}/egress-probe-state.tsv"
 LOG_DIR="/var/log/singbox-H"
+PREVIEW_DIR=""
 MARK_BASE=5898240
 TABLE_BASE=59000
 PRIORITY_BASE=19000
@@ -1117,15 +1118,15 @@ main(){
    answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || return 2
    BIN="${3:-$BIN}"
    [[ -x "$BIN" ]] || die "Preview requires an executable sing-box binary; pass it as the third argument."
-   preview_dir=$(mktemp -d); chmod 0700 "$preview_dir"
-   trap 'rm -rf -- "$preview_dir"' EXIT
-   CONFIG_DIR="$preview_dir/etc"; CONFIG_FILE="$CONFIG_DIR/config.json"
-   SERVICE="$preview_dir/systemd/singbox-H.service"
-   EGRESS_SCRIPT="$preview_dir/libexec/singbox-H-egress"
-   EGRESS_SERVICE="$preview_dir/systemd/singbox-H-egress.service"
-   EGRESS_TIMER="$preview_dir/systemd/singbox-H-egress.timer"
-   STATE_DIR="$preview_dir/state"; PROBE_STATE_FILE="$STATE_DIR/egress-probe-state.tsv"
-   LOG_DIR="$preview_dir/log"; PREVIEW_MODE=true
+   PREVIEW_DIR=$(mktemp -d); chmod 0700 "$PREVIEW_DIR"
+   trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
+   CONFIG_DIR="$PREVIEW_DIR/etc"; CONFIG_FILE="$CONFIG_DIR/config.json"
+   SERVICE="$PREVIEW_DIR/systemd/singbox-H.service"
+   EGRESS_SCRIPT="$PREVIEW_DIR/libexec/singbox-H-egress"
+   EGRESS_SERVICE="$PREVIEW_DIR/systemd/singbox-H-egress.service"
+   EGRESS_TIMER="$PREVIEW_DIR/systemd/singbox-H-egress.timer"
+   STATE_DIR="$PREVIEW_DIR/state"; PROBE_STATE_FILE="$STATE_DIR/egress-probe-state.tsv"
+   LOG_DIR="$PREVIEW_DIR/log"; PREVIEW_MODE=true
    LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
    EGRESS_MODE=$(jq -r '.egress.mode' <<<"$normalized_model")
    EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' <<<"$normalized_model")
