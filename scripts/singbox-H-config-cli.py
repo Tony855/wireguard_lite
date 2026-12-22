@@ -135,7 +135,8 @@ def main() -> int:
         print(f"usage: {Path(sys.argv[0]).name} MODEL.json", file=sys.stderr)
         return 2
     try:
-        raw = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+        source = sys.stdin.read() if sys.argv[1] == "-" else Path(sys.argv[1]).read_text(encoding="utf-8")
+        raw = json.loads(source)
         model = MODEL.validate_model(raw)
         json.dump(answers_for(model), sys.stdout, ensure_ascii=False)
         sys.stdout.write("\n")
