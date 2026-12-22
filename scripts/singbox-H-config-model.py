@@ -81,7 +81,7 @@ def validate_model(value: Any) -> dict:
         {"protocol", "listen_address", "start_port", "port_count", "options"},
         {"protocol", "listen_address", "start_port", "port_count", "options"},
     )
-    if inbound["protocol"] not in INBOUND_PROTOCOLS:
+    if not isinstance(inbound["protocol"], str) or inbound["protocol"] not in INBOUND_PROTOCOLS:
         raise ModelError("inbound.protocol is unsupported")
     if not isinstance(inbound["listen_address"], str) or not inbound["listen_address"]:
         raise ModelError("inbound.listen_address must be a non-empty string")
@@ -101,7 +101,7 @@ def validate_model(value: Any) -> dict:
         {"protocol", "options"},
         {"protocol", "options"},
     )
-    if outbound["protocol"] not in OUTBOUND_PROTOCOLS:
+    if not isinstance(outbound["protocol"], str) or outbound["protocol"] not in OUTBOUND_PROTOCOLS:
         raise ModelError("outbound.protocol is unsupported")
     if not isinstance(outbound["options"], dict):
         raise ModelError("outbound.options must be an object")
@@ -113,7 +113,7 @@ def validate_model(value: Any) -> dict:
         {"mode", "ipv4_addresses", "ipv6_addresses"},
         {"mode", "ipv4_addresses", "ipv6_addresses"},
     )
-    if egress["mode"] not in EGRESS_MODES:
+    if not isinstance(egress["mode"], str) or egress["mode"] not in EGRESS_MODES:
         raise ModelError("egress.mode must be auto, ipv4, ipv6, or dual")
     ipv4 = _address_list(egress["ipv4_addresses"], 4, "egress.ipv4_addresses")
     ipv6 = _address_list(egress["ipv6_addresses"], 6, "egress.ipv6_addresses")
