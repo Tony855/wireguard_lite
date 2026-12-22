@@ -1093,19 +1093,16 @@ main(){
    root
    need python3
    need jq
-   local json_tmpdir
-   json_tmpdir=$(mktemp -d)
-   chmod 0700 "$json_tmpdir"
-   trap "rm -rf -- $(printf '%q' "$json_tmpdir")" EXIT
-   python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2" >"$json_tmpdir/model.json" || die "JSON configuration validation failed; no system changes were made."
-   python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" "$json_tmpdir/model.json" >"$json_tmpdir/answers.json" || die "JSON configuration cannot be represented by the existing builder; no system changes were made."
-   LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' "$json_tmpdir/model.json")
-   EGRESS_MODE=$(jq -r '.egress.mode' "$json_tmpdir/model.json")
-   EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' "$json_tmpdir/model.json")
-   EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' "$json_tmpdir/model.json")
-   PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' "$json_tmpdir/model.json")
+   local normalized_model answers_json
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || die "JSON configuration validation failed; no system changes were made."
+   answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || die "JSON configuration cannot be represented by the existing builder; no system changes were made."
+   LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
+   EGRESS_MODE=$(jq -r '.egress.mode' <<<"$normalized_model")
+   EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' <<<"$normalized_model")
+   EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
+   PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
    export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
-   main --json-input < <(jq -r '.[]' "$json_tmpdir/answers.json")
+   main --json-input < <(jq -r '.[]' <<<"$answers_json")
    return
  fi
  case "${1:-}" in
