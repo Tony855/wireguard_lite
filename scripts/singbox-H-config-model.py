@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Validate the versioned, non-interactive singbox-H panel configuration model.
+"""Validate the versioned, non-interactive singbox-H CLI configuration model.
 
 This module validates the control-plane envelope only. Protocol-specific option
 schemas and translation to sing-box objects are deliberately handled by the
-subsequent adapter layer; arbitrary options are never executed as shell input.
+CLI adapter layer; arbitrary options are never executed as shell input.
 """
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def _validate_protocol_options(protocol: str, options: Any, name: str, schemas: 
         raise ModelError(f"{name}.options username and password must be provided together")
     if name == "inbound" and protocol in {"trojan", "vless", "hysteria2", "tuic", "anytls"}:
         for field in ("certificate_path", "key_path"):
-            if not result[field].startswith("/"):
+            if field in result and not result[field].startswith("/"):
                 raise ModelError(f"{name}.options.{field} must be an absolute path")
     return dict(result)
 
