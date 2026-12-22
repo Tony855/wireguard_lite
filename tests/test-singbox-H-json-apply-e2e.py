@@ -55,9 +55,16 @@ printf '%s\n' "$*" >>"$IP_LOG"
 if [[ "$1" == -4 && "$2" == route && "$3" == show && "$4" == default ]]; then
   echo "default via 1.1.1.254 dev test0"; exit 0
 fi
-if [[ "$1" == -6 && "$2" == route && "$3" == show && "$4" == default ]]; then exit 1; fi
+if [[ "$1" == -6 && "$2" == route && "$3" == show && "$4" == default ]]; then
+  [[ "$IPV6_AVAILABLE" == 1 ]] || exit 1
+  echo "default via fe80::1 dev test0"; exit 0
+fi
 if [[ "$1" == -o && "$2" == -4 && "$3" == addr ]]; then
   echo "2: test0 inet 1.1.1.1/24 scope global test0"; exit 0
+fi
+if [[ "$1" == -o && "$2" == -6 && "$3" == addr ]]; then
+  [[ "$IPV6_AVAILABLE" == 1 ]] || exit 1
+  echo "2: test0 inet6 2001:4860:4860::8888/64 scope global"; exit 0
 fi
 if [[ "$2" == route && "$3" == replace && "$IP_ROUTE_REPLACE_FAIL_ONCE" == 1 && ! -e "$IP_FAIL_MARKER" ]]; then
   : >"$IP_FAIL_MARKER"; exit 44
@@ -147,7 +154,7 @@ class JsonApplyE2ETests(unittest.TestCase):
             "IP_LOG": str(self.ip_log), "IP_FAIL_MARKER": str(self.ip_fail_marker),
             "OLD_EGRESS_LOG": str(self.old_egress_log), "SINGBOX_CHECK_LOG": str(self.logs / "check.log"),
             "SINGBOX_CHECK_FAIL": "0", "IP_ROUTE_REPLACE_FAIL_ONCE": "0",
-            "EGRESS_SERVICE_FAIL_ONCE": "0", "MAIN_SERVICE_FAIL_ONCE": "0",
+            "EGRESS_SERVICE_FAIL_ONCE": "0", "MAIN_SERVICE_FAIL_ONCE": "0", "IPV6_AVAILABLE": "0",
         })
 
     def tearDown(self):
@@ -295,6 +302,50 @@ class JsonApplyE2ETests(unittest.TestCase):
         ip_calls = self.ip_log.read_text()
         self.assertIn(route_cleanup, ip_calls)
         self.assertIn(rule_cleanup, ip_calls)
+
+
+    def test_egress_expansion_and_ipv4_dual_ipv6_family_reconciliation(self):
+        first = self.apply()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(len(self.owned.read_text().splitlines()), 2)
+
+        expanded = json.loads(self.model.read_text())
+        expanded["inbound"]["port_count"] = 3
+        expanded["egress"] = {
+            "mode": "dual",
+            "ipv4_addresses": ["1.1.1.1"],
+            "ipv6_addresses": ["2001:4860:4860::8888"],
+        }
+        self.model.write_text(json.dumps(expanded))
+        dual = self.apply(IPV6_AVAILABLE="1")
+        self.assertEqual(dual.returncode, 0, dual.stderr)
+        dual_owned = self.owned.read_text().splitlines()
+        self.assertEqual(len(dual_owned), 6)
+        self.assertEqual(sum(line.startswith("4|") for line in dual_owned), 3)
+        self.assertEqual(sum(line.startswith("6|") for line in dual_owned), 3)
+        self.assertEqual(len(json.loads(self.config.read_text())["inbounds"]), 3)
+        self.assertTrue(any(line.startswith("6|5898242|59002|19002|fe80::1|test0|2001:4860:4860::8888") for line in dual_owned))
+
+        ipv6_only = json.loads(self.model.read_text())
+        ipv6_only["egress"]["mode"] = "ipv6"
+        ipv6_only["egress"]["ipv4_addresses"] = []
+        self.model.write_text(json.dumps(ipv6_only))
+        switched = self.apply(IPV6_AVAILABLE="1")
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+        final_owned = self.owned.read_text().splitlines()
+        self.assertEqual(len(final_owned), 3)
+        self.assertTrue(all(line.startswith("6|") for line in final_owned))
+        self.assertEqual(len(json.loads(self.config.read_text())["inbounds"]), 3)
+
+        ip_calls = self.ip_log.read_text()
+        self.assertIn("-4 route del default via 1.1.1.254 dev test0 src 1.1.1.1 metric 100 proto 99 table 59000", ip_calls)
+        self.assertIn("-4 rule del priority 19000 fwmark 5898240 lookup 59000 protocol 99", ip_calls)
+        self.assertIn("-4 route del default via 1.1.1.254 dev test0 src 1.1.1.1 metric 100 proto 99 table 59002", ip_calls)
+        self.assertIn("-4 rule del priority 19002 fwmark 5898242 lookup 59002 protocol 99", ip_calls)
+        self.assertTrue((self.state / "singbox-H.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
+        self.assertFalse(any(self.state.glob("apply.*")))
 
 
 if __name__ == "__main__":
