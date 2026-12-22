@@ -1088,6 +1088,15 @@ uninstall(){
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 main(){
+ if [[ "\${1:-}" == --validate-json ]]; then
+   [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --validate-json FILE"
+   need python3; need jq
+   local normalized_model
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
+   printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" - >/dev/null || return 2
+   log INFO "JSON model and legacy-builder compatibility validation passed."
+   return 0
+ fi
  if [[ "${1:-}" == --config-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --config-json FILE"
    root
