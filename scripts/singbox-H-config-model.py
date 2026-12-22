@@ -72,11 +72,119 @@ OUTBOUND_OPTION_SCHEMAS = {
 }
 
 
+def _wireguard_key(value: Any, name: str) -> str:
+    import base64
+    if not isinstance(value, str) or not value:
+        raise ModelError(f"{name} must be a base64-encoded 32-byte key")
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (ValueError, base64.binascii.Error) as exc:
+        raise ModelError(f"{name} must be a base64-encoded 32-byte key") from exc
+    if len(decoded) != 32:
+        raise ModelError(f"{name} must be a base64-encoded 32-byte key")
+    return value
+
+
+def _wireguard_endpoint_host(value: Any, name: str) -> str:
+    import re
+    if not isinstance(value, str) or not value or len(value) > 253:
+        raise ModelError(f"{name} must be an IP address or DNS hostname")
+    try:
+        ipaddress.ip_address(value)
+        return value
+    except ValueError:
+        hostname = value[:-1] if value.endswith(".") else value
+        if not hostname or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part) for part in hostname.split(".")):
+            raise ModelError(f"{name} must be an IP address or DNS hostname")
+        return value
+
+
+def _validate_wireguard_options(options: Any, name: str) -> dict:
+    allowed = {"private_key", "addresses", "mtu", "keepalive", "listen_port", "peers"}
+    result = _object(options, f"{name}.options", allowed, {"private_key", "addresses", "mtu", "keepalive", "peers"})
+    _wireguard_key(result["private_key"], f"{name}.options.private_key")
+    if not isinstance(result["addresses"], list) or not result["addresses"]:
+        raise ModelError(f"{name}.options.addresses must be a non-empty array")
+    local_families, addresses = set(), []
+    for value in result["addresses"]:
+        try:
+            interface = ipaddress.ip_interface(value) if isinstance(value, str) else None
+        except ValueError as exc:
+            raise ModelError(f"{name}.options.addresses contains an invalid interface CIDR: {value}") from exc
+        if interface is None:
+            raise ModelError(f"{name}.options.addresses entries must be interface CIDRs")
+        canonical = str(interface)
+        if canonical in addresses:
+            raise ModelError(f"{name}.options.addresses contains a duplicate interface")
+        addresses.append(canonical)
+        local_families.add(interface.version)
+    mtu, keepalive = result["mtu"], result["keepalive"]
+    if isinstance(mtu, bool) or not isinstance(mtu, int) or not 576 <= mtu <= 9000:
+        raise ModelError(f"{name}.options.mtu must be an integer from 576 to 9000")
+    if isinstance(keepalive, bool) or not isinstance(keepalive, int) or not 0 <= keepalive <= 65535:
+        raise ModelError(f"{name}.options.keepalive must be an integer from 0 to 65535")
+    listen_port = result.get("listen_port")
+    if name == "inbound" and listen_port is None:
+        raise ModelError("inbound.options.listen_port is required for a WireGuard listener")
+    if listen_port is not None:
+        _port(listen_port, f"{name}.options.listen_port")
+    peers = result["peers"]
+    if not isinstance(peers, list) or not 1 <= len(peers) <= 256:
+        raise ModelError(f"{name}.options.peers must contain 1 to 256 peers")
+    peer_fields = {"address", "port", "public_key", "pre_shared_key", "allowed_ips", "persistent_keepalive_interval"}
+    keys, claimed, normalized_peers = set(), [], []
+    for index, peer in enumerate(peers, 1):
+        label = f"{name}.options.peers[{index}]"
+        peer = _object(peer, label, peer_fields, {"public_key", "allowed_ips"})
+        public_key = _wireguard_key(peer["public_key"], f"{label}.public_key")
+        if public_key in keys:
+            raise ModelError(f"{name}.options.peers contains a duplicate public_key")
+        keys.add(public_key)
+        has_address, has_port = "address" in peer, "port" in peer
+        if has_address != has_port:
+            raise ModelError(f"{label}.address and port must be provided together")
+        if name == "outbound" and not has_address:
+            raise ModelError(f"{label}.address and port are required for WireGuard outbound")
+        normalized = {"public_key": public_key}
+        if has_address:
+            normalized["address"] = _wireguard_endpoint_host(peer["address"], f"{label}.address")
+            normalized["port"] = _port(peer["port"], f"{label}.port")
+        if "pre_shared_key" in peer:
+            normalized["pre_shared_key"] = _wireguard_key(peer["pre_shared_key"], f"{label}.pre_shared_key")
+        allowed_ips = peer["allowed_ips"]
+        if not isinstance(allowed_ips, list) or not allowed_ips:
+            raise ModelError(f"{label}.allowed_ips must be a non-empty array")
+        normalized_allowed = []
+        for cidr in allowed_ips:
+            try:
+                network = ipaddress.ip_network(cidr, strict=False) if isinstance(cidr, str) else None
+            except ValueError as exc:
+                raise ModelError(f"{label}.allowed_ips contains an invalid CIDR: {cidr}") from exc
+            if network is None:
+                raise ModelError(f"{label}.allowed_ips entries must be CIDR strings")
+            if network.version not in local_families:
+                raise ModelError(f"{label}.allowed_ips family requires a matching local WireGuard address")
+            for old_text, old_network in claimed:
+                if network.version == old_network.version and network.overlaps(old_network):
+                    raise ModelError(f"{name}.options.peers AllowedIPs overlap: {old_text} and {cidr}")
+            claimed.append((cidr, network))
+            normalized_allowed.append(str(network))
+        normalized["allowed_ips"] = normalized_allowed
+        interval = peer.get("persistent_keepalive_interval", keepalive)
+        if isinstance(interval, bool) or not isinstance(interval, int) or not 0 <= interval <= 65535:
+            raise ModelError(f"{label}.persistent_keepalive_interval must be an integer from 0 to 65535")
+        normalized["persistent_keepalive_interval"] = interval
+        normalized_peers.append(normalized)
+    normalized = {"private_key": result["private_key"], "addresses": addresses,
+                  "mtu": mtu, "keepalive": keepalive, "peers": normalized_peers}
+    if listen_port is not None:
+        normalized["listen_port"] = listen_port
+    return normalized
+
+
 def _validate_protocol_options(protocol: str, options: Any, name: str, schemas: dict) -> dict:
     if protocol == "wireguard":
-        if not isinstance(options, dict):
-            raise ModelError(f"{name}.options must be an object")
-        return options  # Nested WireGuard peer validation is isolated to its adapter.
+        return _validate_wireguard_options(options, name)
     allowed, required = schemas[protocol]
     result = _object(options, f"{name}.options", allowed, required)
     for field in ("username", "password", "uuid", "method", "server", "tls_server_name",
@@ -136,6 +244,9 @@ def validate_model(value: Any) -> dict:
     )
     if not isinstance(inbound["protocol"], str) or inbound["protocol"] not in INBOUND_PROTOCOLS:
         raise ModelError("inbound.protocol is unsupported")
+    outbound_protocol = model.get("outbound", {}).get("protocol") if isinstance(model.get("outbound"), dict) else None
+    if inbound["protocol"] == outbound_protocol == "wireguard":
+        raise ModelError("WireGuard cannot be both inbound and outbound in one endpoint")
     if not isinstance(inbound["listen_address"], str) or not inbound["listen_address"]:
         raise ModelError("inbound.listen_address must be a non-empty string")
     start_port = _port(inbound["start_port"], "inbound.start_port")
@@ -156,8 +267,6 @@ def validate_model(value: Any) -> dict:
     if not isinstance(outbound["protocol"], str) or outbound["protocol"] not in OUTBOUND_PROTOCOLS:
         raise ModelError("outbound.protocol is unsupported")
     outbound_options = _validate_protocol_options(outbound["protocol"], outbound["options"], "outbound", OUTBOUND_OPTION_SCHEMAS)
-    if inbound["protocol"] == outbound["protocol"] == "wireguard":
-        raise ModelError("WireGuard cannot be both inbound and outbound in one endpoint")
 
     egress = _object(
         model["egress"], "egress",
