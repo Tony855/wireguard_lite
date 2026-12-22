@@ -483,7 +483,6 @@ apply(){
    # any managed working route. A failed probe must never briefly reopen egress.
    if [[ "$role" == dynamic ]] && probe_is_locked "$family" "$mark"; then
      if ! check_locked_egress "$family" "$mark" "$addr"; then
-       printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
        continue
      fi
    fi
@@ -491,7 +490,6 @@ apply(){
    if [[ -z "$dev" || -z "$addr" ]]; then
      ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
      echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
-     printf '%s\n' "$family|$mark|$table|$prio||||$role" >>"$resolved"
      continue
    fi
    # Avoid periodic route churn: refresh only when the managed working path differs.
@@ -516,7 +514,11 @@ apply(){
      check_dynamic_egress "$family" "$mark" "$table" "$gw" "$dev" "$addr" || probe_rc=$?
      if (( probe_rc == 2 )); then gw="" dev="" addr=""; fi
    fi
-   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
+   # Replace the pre-mutation recovery record for this resource instead of
+   # appending a duplicate after the final route state is known.
+   awk -F'|' -v f="$family" -v m="$mark" '$1 != f || $2 != m' "$resolved" >"$resolved.update"
+   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved.update"
+   mv -f "$resolved.update" "$resolved"
  done <"$tmp"
  mv -f "$resolved" "$tmp"
  : >"$obsolete"
