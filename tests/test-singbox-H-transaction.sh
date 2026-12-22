@@ -4,7 +4,8 @@ set -Eeuo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf -- "$TMP_ROOT"' EXIT
+cleanup_tmp(){ rm -rf -- "$TMP_ROOT"; }
+trap cleanup_tmp EXIT
 
 mkdir -p "$TMP_ROOT/bin" "$TMP_ROOT/etc" "$TMP_ROOT/libexec" "$TMP_ROOT/state" "$TMP_ROOT/log"
 export SYSTEMCTL_LOG="$TMP_ROOT/systemctl.log"
@@ -55,6 +56,7 @@ chmod 0750 "$EGRESS_SCRIPT"
 # The timer unit intentionally does not exist before the transaction.
 
 begin_transaction
+trap 'rollback_transaction $?; cleanup_tmp' EXIT
 [[ -d "$TRANSACTION_DIR" ]] || { echo "transaction snapshot directory missing" >&2; exit 1; }
 
 printf 'candidate-config\n' >"$CONFIG_FILE"
@@ -70,6 +72,7 @@ chmod 0750 "$EGRESS_SCRIPT"
 export EGRESS_CLEANUP_LOG="$TMP_ROOT/egress-cleanup.log"
 
 rollback_transaction 1
+trap cleanup_tmp EXIT
 
 [[ "$(cat "$CONFIG_FILE")" == old-config ]] || { echo "config snapshot was not restored" >&2; exit 1; }
 [[ "$(cat "$SERVICE")" == old-service ]] || { echo "service snapshot was not restored" >&2; exit 1; }
@@ -85,8 +88,10 @@ grep -q '^start singbox-H-egress.timer$' "$SYSTEMCTL_LOG" || { echo "previous ac
 
 # A successful commit must discard the snapshot without restoring old files.
 begin_transaction
+trap 'rollback_transaction $?; cleanup_tmp' EXIT
 printf 'committed-config\n' >"$CONFIG_FILE"
 commit_transaction
+trap cleanup_tmp EXIT
 [[ "$(cat "$CONFIG_FILE")" == committed-config ]] || { echo "commit unexpectedly restored old config" >&2; exit 1; }
 [[ -z "$TRANSACTION_DIR" ]] || { echo "commit left a transaction snapshot" >&2; exit 1; }
 
