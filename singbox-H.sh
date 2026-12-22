@@ -731,7 +731,7 @@ PY
    valid_port "$listen_port" || die "Invalid WireGuard listen port."
    listen_port=$((10#$listen_port))
    if (( listen_port >= START_PORT && listen_port <= START_PORT + PORT_COUNT - 1 )); then die "WireGuard listen port overlaps the proxy listener port range."; fi
-   if command -v ss >/dev/null 2>&1 && ss -H -lun 2>/dev/null | awk -v p="$listen_port" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "WireGuard listen UDP port is already in use."; fi
+   if command -v ss >/dev/null 2>&1 && ss -H -lun 2>/dev/null | awk -v p="$listen_port" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "WireGuard listen UDP port 已被占用。"; fi
  fi
  read -r -p "WireGuard MTU [1408]: " mtu; mtu="${mtu:-1408}"
  [[ "$mtu" =~ ^[0-9]+$ ]] && ((10#$mtu>=576 && 10#$mtu<=9000)) || die "WireGuard MTU must be 576..9000."
@@ -1190,32 +1190,32 @@ main(){
    install_service
    if [[ "${1:-}" == install ]]; then log INFO "sing-box installed. Run without arguments to configure."; return; fi
  fi
- read -r -p "Inbound protocol (mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard): " INBOUND_TYPE
- case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported inbound protocol."; esac
- read -r -p "First listen port: " START_PORT; valid_port "$START_PORT" || die "Invalid port."
+ read -r -p "入站协议（mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard）：" INBOUND_TYPE
+ case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "不支持该入站协议。"; esac
+ read -r -p "起始监听端口（1–65535）：" START_PORT; valid_port "$START_PORT" || die "端口无效，请输入 1–65535 之间的数字。"
  START_PORT=$((10#$START_PORT))
- read -r -p "Number of consecutive ports [1]: " PORT_COUNT; PORT_COUNT="${PORT_COUNT:-1}"
- [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] || die "Port count must be numeric."
+ read -r -p "连续端口数量 [默认 1，最多 100]：" PORT_COUNT; PORT_COUNT="${PORT_COUNT:-1}"
+ [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] || die "端口数量必须是数字。"
  PORT_COUNT=$((10#$PORT_COUNT))
- ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "Port count must be 1..100."
- ((START_PORT + PORT_COUNT - 1 <= 65535)) || die "Port range exceeds 65535."
- read -r -p "Outbound protocol (direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard) [direct]: " OUTBOUND_TYPE
+ ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "端口数量必须在 1 到 100 之间。"
+ ((START_PORT + PORT_COUNT - 1 <= 65535)) || die "端口范围超出 65535。"
+ read -r -p "出站协议（direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard）[默认 direct]：" OUTBOUND_TYPE
  OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
- case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "Unsupported outbound protocol.";; esac
+ case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "不支持该出站协议。";; esac
  if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" == wireguard ]]; then
-   die "WireGuard cannot currently be selected for both inbound and outbound: one endpoint cannot safely represent two independent tunnel roles."
+   die "当前不支持同时将 WireGuard 设为入站和出站：单个 Endpoint 无法安全承担两个独立隧道角色。"
  fi
  if [[ "$INBOUND_TYPE" == wireguard && "$PORT_COUNT" -ne 1 ]]; then
-   die "WireGuard inbound provides one UDP listener; set the port count to 1."
+   die "WireGuard 入站仅提供一个 UDP 监听端口，请将端口数量设为 1。"
  fi
  if [[ "${PREVIEW_MODE:-false}" != true ]] && command -v ss >/dev/null 2>&1; then
    for ((i=0;i<PORT_COUNT;i++)); do
-     if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "Port $((START_PORT+i)) is already in use."; fi
+     if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "端口 $((START_PORT+i)) is already in use."; fi
    done
  fi
- read -r -p "Public IPv4 address for client sharing (blank=auto): " PUBLIC_IPV4
+ read -r -p "客户端连接使用的公网 IPv4（留空自动检测）：" PUBLIC_IPV4
  if [[ -z "$PUBLIC_IPV4" && "${PREVIEW_MODE:-false}" != true ]]; then PUBLIC_IPV4=$(detect_public || true); fi
- [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "Invalid public IPv4 address."
+ [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "公网 IPv4 地址格式无效。"
  local active_config="$CONFIG_FILE"
  local temp_config="${active_config}.new"
  if [[ "${PREVIEW_MODE:-false}" == true ]]; then
