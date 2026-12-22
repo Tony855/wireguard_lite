@@ -14,6 +14,7 @@ on:
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-config-model.py'
       - 'tests/check-singbox-H.sh'
+      - 'tests/test-singbox-H-manager.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
       - 'tests/test-singbox-H-status.sh'
       - 'tests/test-singbox-H-wireguard-peers.sh'
@@ -56,11 +57,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck jq openssl
       - name: Bash syntax
-        run: bash -n singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
+        run: bash -n singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
       - name: ShellCheck
         run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
+      - name: Chinese terminal manager interaction tests
+        run: bash tests/test-singbox-H-manager.sh
       - name: Apply transaction rollback tests
         run: bash tests/test-singbox-H-transaction.sh
       - name: Typed config model tests
