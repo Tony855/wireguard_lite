@@ -6,16 +6,16 @@ IFS=$'\n\t'
 
 VERSION="1.0.0"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-BIN="/usr/local/bin/singbox-H"
-CONFIG_DIR="/etc/singbox-H"
-CONFIG_FILE="${CONFIG_DIR}/config.json"
-SERVICE="/etc/systemd/system/singbox-H.service"
-EGRESS_SCRIPT="/usr/local/libexec/singbox-H-egress"
-EGRESS_SERVICE="/etc/systemd/system/singbox-H-egress.service"
-EGRESS_TIMER="/etc/systemd/system/singbox-H-egress.timer"
-STATE_DIR="/var/lib/singbox-H"
-PROBE_STATE_FILE="${STATE_DIR}/egress-probe-state.tsv"
-LOG_DIR="/var/log/singbox-H"
+BIN="${SINGBOX_H_BIN:-/usr/local/bin/singbox-H}"
+CONFIG_DIR="${SINGBOX_H_CONFIG_DIR:-/etc/singbox-H}"
+CONFIG_FILE="${SINGBOX_H_CONFIG_FILE:-${CONFIG_DIR}/config.json}"
+SERVICE="${SINGBOX_H_SERVICE_FILE:-/etc/systemd/system/singbox-H.service}"
+EGRESS_SCRIPT="${SINGBOX_H_EGRESS_SCRIPT:-/usr/local/libexec/singbox-H-egress}"
+EGRESS_SERVICE="${SINGBOX_H_EGRESS_SERVICE_FILE:-/etc/systemd/system/singbox-H-egress.service}"
+EGRESS_TIMER="${SINGBOX_H_EGRESS_TIMER_FILE:-/etc/systemd/system/singbox-H-egress.timer}"
+STATE_DIR="${SINGBOX_H_STATE_DIR:-/var/lib/singbox-H}"
+PROBE_STATE_FILE="${SINGBOX_H_PROBE_STATE_FILE:-${STATE_DIR}/egress-probe-state.tsv}"
+LOG_DIR="${SINGBOX_H_LOG_DIR:-/var/log/singbox-H}"
 PREVIEW_DIR=""
 MARK_BASE=5898240
 TABLE_BASE=59000
@@ -33,7 +33,17 @@ EGRESS_PROBE_FAILURE_THRESHOLD="${EGRESS_PROBE_FAILURE_THRESHOLD:-2}"
 log(){ printf '[%s] %s\n' "$1" "$2"; }
 die(){ log ERROR "$*"; exit 1; }
 need(){ command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"; }
-root(){ (( EUID == 0 )) || die "Run as root."; }
+root(){
+ if [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]]; then
+   [[ -n "${SINGBOX_H_TEST_ROOT:-}" ]] || die "Test mode requires SINGBOX_H_TEST_ROOT."
+   local path
+   for path in "$BIN" "$CONFIG_DIR" "$CONFIG_FILE" "$SERVICE" "$EGRESS_SCRIPT" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$STATE_DIR" "$LOG_DIR"; do
+     case "$path" in "${SINGBOX_H_TEST_ROOT}"/*) ;; *) die "Test mode path escapes SINGBOX_H_TEST_ROOT: $path";; esac
+   done
+   return 0
+ fi
+ (( EUID == 0 )) || die "Run as root."
+}
 valid_port(){ [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1>=1 && 10#$1<=65535)); }
 valid_ipv4(){ python3 - "$1" <<'PY'
 import ipaddress,sys
@@ -451,7 +461,7 @@ apply(){
    cleanup_file "$tmp"
    restore_file "$old_file"
    if [[ -f "$old_file" ]]; then mv -f "$old_file" "$OWNED_FILE"; else rm -f "$OWNED_FILE"; fi
-   rm -f "$tmp" "$tmp.resolved" "$obsolete"
+   rm -f "$tmp" "$tmp.resolved" "$resolved.update" "$obsolete"
    exit "$rc"
  }
  trap on_error ERR
@@ -473,7 +483,6 @@ apply(){
    # any managed working route. A failed probe must never briefly reopen egress.
    if [[ "$role" == dynamic ]] && probe_is_locked "$family" "$mark"; then
      if ! check_locked_egress "$family" "$mark" "$addr"; then
-       printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
        continue
      fi
    fi
@@ -481,7 +490,6 @@ apply(){
    if [[ -z "$dev" || -z "$addr" ]]; then
      ip -"$family" route del default metric 100 proto 99 table "$table" 2>/dev/null || :
      echo "IPv$family egress unavailable; retaining blackhole fail-closed route." >&2
-     printf '%s\n' "$family|$mark|$table|$prio||||$role" >>"$resolved"
      continue
    fi
    # Avoid periodic route churn: refresh only when the managed working path differs.
@@ -506,7 +514,11 @@ apply(){
      check_dynamic_egress "$family" "$mark" "$table" "$gw" "$dev" "$addr" || probe_rc=$?
      if (( probe_rc == 2 )); then gw="" dev="" addr=""; fi
    fi
-   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved"
+   # Replace the pre-mutation recovery record for this resource instead of
+   # appending a duplicate after the final route state is known.
+   awk -F'|' -v f="$family" -v m="$mark" '$1 != f || $2 != m' "$resolved" >"$resolved.update"
+   printf '%s\n' "$family|$mark|$table|$prio|$gw|$dev|$addr|$role" >>"$resolved.update"
+   mv -f "$resolved.update" "$resolved"
  done <"$tmp"
  mv -f "$resolved" "$tmp"
  : >"$obsolete"
@@ -976,8 +988,12 @@ rollback_transaction(){
  systemctl stop singbox-H.service >/dev/null 2>&1
  # A timer may already have launched its oneshot; stop it before route cleanup.
  systemctl stop singbox-H-egress.service >/dev/null 2>&1
- # Remove routes created by the failed candidate before restoring prior ownership.
- if [[ -x "$EGRESS_SCRIPT" ]]; then "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :; fi
+ # Remove routes created by the failed candidate before restoring prior ownership,
+ # but only after its egress apply completed successfully. A failed egress script
+ # rolls itself back; before activation the live script is still old.
+ if [[ -f "$TRANSACTION_DIR/egress-started" && -x "$EGRESS_SCRIPT" ]]; then
+   "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :
+ fi
  restore_managed_file egress-owned "$STATE_DIR/egress-owned.tsv"
  restore_managed_file config "${CONFIG_DIR}/config.json"
  rm -f "${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
@@ -1016,6 +1032,13 @@ commit_transaction(){
  TRANSACTION_DIR=""
 }
 install_service(){
+ if [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]]; then
+   need jq; need python3; need ip; need systemctl
+   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+   chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
+   [[ -x "$BIN" ]] || die "Test mode requires an executable SINGBOX_H_BIN."
+   return 0
+ fi
  install_dependencies
  need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl
  mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
@@ -1225,6 +1248,7 @@ main(){
  mv -f "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
  systemctl enable singbox-H-egress.service
  systemctl restart singbox-H-egress.service
+ : >"$TRANSACTION_DIR/egress-started"
  systemctl enable --now singbox-H-egress.timer
  write_service
  systemctl enable singbox-H.service
