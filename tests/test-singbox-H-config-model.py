@@ -215,5 +215,14 @@ class ConfigModelTests(unittest.TestCase):
         with self.assertRaisesRegex(MODULE.ModelError, "duplicate public_key"):
             MODULE.validate_model(model)
 
+    def test_wireguard_both_roles_rejected_before_option_validation(self):
+        model = valid_model()
+        model["inbound"]["protocol"] = "wireguard"
+        model["outbound"]["protocol"] = "wireguard"
+        model["inbound"]["port_count"] = 1
+        with self.assertRaisesRegex(MODULE.ModelError, "both inbound and outbound"):
+            MODULE.validate_model(model)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
