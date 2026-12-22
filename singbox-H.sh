@@ -614,17 +614,17 @@ build_inbound(){
  valid_port "$port" || die "Invalid port: $port"
  case "$type" in
    mixed|socks|http)
-     read -r -p "Enable authentication? [Y/n]: " answer
+     read -r -p "是否启用身份验证？[默认是，输入 n 禁用]：" answer
      if [[ ! "$answer" =~ ^[Nn]$ ]]; then
-       read -r -p "Username: " username; password=$(prompt_secret "Password: ")
+       read -r -p "用户名：" username; password=$(prompt_secret "Password: ")
        [[ -n "$username" && -n "$password" ]] || die "Username/password cannot be empty."
        obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --argjson port "$port" --arg u "$username" --arg p "$password" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{username:$u,password:$p}]}')
      else
        obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port}')
      fi ;;
    vmess|vless)
-     read -r -p "UUID (blank=random): " uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
-     read -r -p "WebSocket path (blank=none): " ws
+     read -r -p "UUID（留空自动生成）：" uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
+     read -r -p "WebSocket 路径（留空不启用）：" ws
      obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg uuid "$uuid" --arg name "user-$port" --arg ws "$ws" --argjson port "$port" '
        {type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[(if $type=="vmess" then {name:$name,uuid:$uuid,alterId:0} else {name:$name,uuid:$uuid} end)]} +
        (if $ws=="" then {} else {transport:{type:"ws",path:(if ($ws|startswith("/")) then $ws else "/"+$ws end)}} end)')
@@ -634,12 +634,12 @@ build_inbound(){
      obj=$(jq -n --arg type "$type" --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:$type,tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
      ;;
    shadowsocks)
-     read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"
+     read -r -p "加密算法 [默认 aes-128-gcm]：" method; method="${method:-aes-128-gcm}"
      password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
      obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg method "$method" --arg p "$password" --argjson port "$port" '{type:"shadowsocks",tag:$tag,listen:$listen,listen_port:$port,method:$method,password:$p}')
      ;;
    hysteria2|tuic)
-     read -r -p "UUID (blank=random; TUIC uses UUID): " uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
+     read -r -p "UUID（留空自动生成；TUIC 使用 UUID）：" uuid; uuid="${uuid:-$(cat /proc/sys/kernel/random/uuid)}"
      password=$(prompt_secret "Password: "); [[ -n "$password" ]] || die "Password cannot be empty."
      if [[ "$type" == hysteria2 ]]; then
        obj=$(jq -n --arg tag "$tag" --arg listen "$listen" --arg p "$password" --arg name "user-$port" --argjson port "$port" '{type:"hysteria2",tag:$tag,listen:$listen,listen_port:$port,users:[{name:$name,password:$p}]}')
@@ -650,8 +650,8 @@ build_inbound(){
  esac
  # TLS server protocols require explicit certificate and key; never generate insecure defaults.
  case "$type" in trojan|vless|hysteria2|tuic|anytls)
-   read -r -p "TLS certificate file: " cert
-   read -r -p "TLS private key file: " key
+   read -r -p "TLS 证书文件路径：" cert
+   read -r -p "TLS 私钥文件路径：" key
    cert=$(validate_service_file "$cert" "TLS certificate")
    key=$(validate_service_file "$key" "TLS private key")
    obj=$(jq --arg cert "$cert" --arg key "$key" '. + {tls:{enabled:true,certificate_path:$cert,key_path:$key}}' <<<"$obj")
@@ -662,26 +662,26 @@ build_inbound(){
 build_outbound_template(){
  local type="$1" server port user pass uuid method sni tls_choice ws flow obj
  if [[ "$type" == direct ]]; then jq -n '{type:"direct",tag:"outbound-template"}'; return; fi
- read -r -p "Upstream server (IP or hostname): " server
+ read -r -p "上游服务器地址（IP 或域名）：" server
  [[ "$server" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid upstream server address."
- read -r -p "Upstream server port: " port; valid_port "$port" || die "Invalid upstream port."; port=$((10#$port))
+ read -r -p "上游服务器端口：" port; valid_port "$port" || die "Invalid upstream port."; port=$((10#$port))
  case "$type" in
    socks|http)
      obj=$(jq -n --arg type "$type" --arg server "$server" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port}')
-     read -r -p "Enable upstream authentication? [y/N]: " tls_choice
+     read -r -p "是否启用上游身份验证？[默认否]：" tls_choice
      if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "Username: " user; pass=$(prompt_secret "Password: "); [[ -n "$user" && -n "$pass" ]] || die "Credentials cannot be empty."; obj=$(jq --arg u "$user" --arg p "$pass" '. + {username:$u,password:$p}' <<<"$obj"); fi
-     if [[ "$type" == http ]]; then read -r -p "Use TLS for HTTPS proxy? [y/N]: " tls_choice; if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi; fi ;;
+     if [[ "$type" == http ]]; then read -r -p "HTTPS 代理是否启用 TLS？[默认否]：" tls_choice; if [[ "$tls_choice" =~ ^[Yy]$ ]]; then read -r -p "TLS 服务器名称 [默认 ${server}]：" sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi; fi ;;
    shadowsocks)
      read -r -p "Cipher [aes-128-gcm]: " method; method="${method:-aes-128-gcm}"; pass=$(prompt_secret "Shadowsocks password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
      obj=$(jq -n --arg server "$server" --arg method "$method" --arg p "$pass" --argjson port "$port" '{type:"shadowsocks",tag:"outbound-template",server:$server,server_port:$port,method:$method,password:$p}') ;;
    vmess|vless)
-     read -r -p "UUID: " uuid; [[ -n "$uuid" ]] || die "UUID cannot be empty."
+     read -r -p "UUID：" uuid; [[ -n "$uuid" ]] || die "UUID cannot be empty."
      obj=$(jq -n --arg type "$type" --arg server "$server" --arg uuid "$uuid" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid}')
      if [[ "$type" == vmess ]]; then obj=$(jq '. + {security:"auto",alter_id:0}' <<<"$obj"); fi
-     read -r -p "Enable TLS? [Y/n]: " tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
-     read -r -p "WebSocket path (blank=TCP): " ws; if [[ -n "$ws" ]]; then [[ "$ws" == /* ]] || ws="/$ws"; obj=$(jq --arg ws "$ws" '. + {transport:{type:"ws",path:$ws}}' <<<"$obj"); fi
+     read -r -p "是否启用 TLS？[默认是，输入 n 禁用]：" tls_choice; if [[ ! "$tls_choice" =~ ^[Nn]$ ]]; then read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj"); fi
+     read -r -p "WebSocket 路径（留空使用 TCP）：" ws; if [[ -n "$ws" ]]; then [[ "$ws" == /* ]] || ws="/$ws"; obj=$(jq --arg ws "$ws" '. + {transport:{type:"ws",path:$ws}}' <<<"$obj"); fi
      flow=""
-     if [[ "$type" == vless ]]; then read -r -p "VLESS flow (blank=none; xtls-rprx-vision): " flow; fi
+     if [[ "$type" == vless ]]; then read -r -p "VLESS 流控（留空不启用，可选 xtls-rprx-vision）：" flow; fi
        if [[ -n "$flow" ]]; then
          [[ "$flow" == xtls-rprx-vision ]] || die "Unsupported VLESS flow."
          jq -e '.tls.enabled == true' <<<"$obj" >/dev/null || die "VLESS Vision flow requires TLS."
@@ -689,7 +689,7 @@ build_outbound_template(){
        fi ;;
    trojan|hysteria2|tuic|anytls)
      pass=$(prompt_secret "Upstream password: "); [[ -n "$pass" ]] || die "Password cannot be empty."
-     if [[ "$type" == tuic ]]; then read -r -p "Upstream UUID: " uuid; [[ -n "$uuid" ]] || die "TUIC UUID cannot be empty."; obj=$(jq -n --arg server "$server" --arg uuid "$uuid" --arg p "$pass" --argjson port "$port" '{type:"tuic",tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid,password:$p}')
+     if [[ "$type" == tuic ]]; then read -r -p "上游 UUID：" uuid; [[ -n "$uuid" ]] || die "TUIC UUID cannot be empty."; obj=$(jq -n --arg server "$server" --arg uuid "$uuid" --arg p "$pass" --argjson port "$port" '{type:"tuic",tag:"outbound-template",server:$server,server_port:$port,uuid:$uuid,password:$p}')
      elif [[ "$type" == hysteria2 ]]; then obj=$(jq -n --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:"hysteria2",tag:"outbound-template",server:$server,server_port:$port,password:$p}')
      else obj=$(jq -n --arg type "$type" --arg server "$server" --arg p "$pass" --argjson port "$port" '{type:$type,tag:"outbound-template",server:$server,server_port:$port,password:$p}'); fi
      read -r -p "TLS server name [${server}]: " sni; sni="${sni:-$server}"; obj=$(jq --arg sni "$sni" '. + {tls:{enabled:true,server_name:$sni}}' <<<"$obj") ;;
@@ -712,7 +712,7 @@ try:
 except Exception:
  raise SystemExit("WireGuard private key must be valid base64-encoded 32-byte key.")
 PY
- read -r -p "Local tunnel addresses (comma-separated CIDRs, e.g. 10.66.0.2/32,fd66::2/128): " local_address
+ read -r -p "本地隧道地址（多个 CIDR 用逗号分隔，例如 10.66.0.2/32,fd66::2/128）：" local_address
  IFS=',' read -r -a addresses <<<"$local_address"
  (("${#addresses[@]}" > 0)) || die "At least one WireGuard interface address is required."
  for address in "${addresses[@]}"; do
@@ -725,7 +725,7 @@ try:
  for value in sys.argv[1:]: ipaddress.ip_interface(value.strip())
 except ValueError as e: raise SystemExit(f"Invalid WireGuard interface address: {e}")
 PY
- read -r -p "WireGuard listen UDP port (required for WireGuard inbound): " listen_port
+ read -r -p "WireGuard 监听 UDP 端口（WireGuard 入站必填）：" listen_port
  if [[ "$INBOUND_TYPE" == wireguard && -z "$listen_port" ]]; then die "WireGuard inbound requires a listen UDP port."; fi
  if [[ -n "$listen_port" ]]; then
    valid_port "$listen_port" || die "Invalid WireGuard listen port."
@@ -733,14 +733,14 @@ PY
    if (( listen_port >= START_PORT && listen_port <= START_PORT + PORT_COUNT - 1 )); then die "WireGuard listen port overlaps the proxy listener port range."; fi
    if command -v ss >/dev/null 2>&1 && ss -H -lun 2>/dev/null | awk -v p="$listen_port" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "WireGuard listen UDP port 已被占用。"; fi
  fi
- read -r -p "WireGuard MTU [1408]: " mtu; mtu="${mtu:-1408}"
+ read -r -p "WireGuard MTU [默认 1408]：" mtu; mtu="${mtu:-1408}"
  [[ "$mtu" =~ ^[0-9]+$ ]] && ((10#$mtu>=576 && 10#$mtu<=9000)) || die "WireGuard MTU must be 576..9000."
  mtu=$((10#$mtu))
- read -r -p "Persistent keepalive seconds [25]: " keepalive; keepalive="${keepalive:-25}"
+ read -r -p "持久保活间隔秒数 [默认 25]：" keepalive; keepalive="${keepalive:-25}"
  [[ "$keepalive" =~ ^[0-9]+$ ]] && ((10#$keepalive<=65535)) || die "Invalid WireGuard keepalive interval."
  keepalive=$((10#$keepalive))
  if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" != wireguard ]]; then
-   read -r -p "Number of WireGuard client peers [1]: " peer_count
+   read -r -p "WireGuard 客户端 Peer 数量 [默认 1]：" peer_count
    peer_count="${peer_count:-1}"
  else
    peer_count=1
@@ -750,8 +750,8 @@ PY
  ((peer_count>=1 && peer_count<=256)) || die "WireGuard peer count must be 1..256."
  for ((peer_index=1;peer_index<=peer_count;peer_index++)); do
    server="" port=""
-   read -r -p "Peer $peer_index endpoint (blank for server-side peer): " server
-   read -r -p "Peer $peer_index UDP port (blank for server-side peer): " port
+   read -r -p "Peer $peer_index 对端地址（服务端 Peer 留空）：" server
+   read -r -p "Peer $peer_index UDP 端口（服务端 Peer 留空）：" port
    if [[ -n "$server" || -n "$port" ]]; then
      [[ -n "$server" && -n "$port" ]] || die "Peer $peer_index endpoint and UDP port must be provided together."
      python3 - "$server" <<'PY'
@@ -803,7 +803,7 @@ except Exception:
  raise SystemExit("WireGuard preshared key must be a base64-encoded 32-byte key.")
 PY
    fi
-   read -r -p "Peer $peer_index AllowedIPs (comma-separated CIDRs; blank=default routes for configured address families): " allowed_ips
+   read -r -p "Peer $peer_index AllowedIPs（CIDR 用逗号分隔；留空使用已配置地址族的默认路由）：" allowed_ips
    if [[ -z "$allowed_ips" ]]; then
      if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" != wireguard ]]; then
        die "Server-side WireGuard requires explicit AllowedIPs for every client peer."
@@ -1112,7 +1112,7 @@ status(){
  diagnose_wireguard
 }
 uninstall(){
- read -r -p "Type YES to remove only singbox-H managed files/services: " answer
+ read -r -p "输入 YES 确认仅删除 singbox-H 管理的文件和服务：" answer
  [[ "$answer" == YES ]] || return 1
  systemctl disable --now singbox-H.service 2>/dev/null || true
  systemctl disable --now singbox-H-egress.timer 2>/dev/null || true
@@ -1188,7 +1188,7 @@ main(){
  validate_mode
  if [[ "${PREVIEW_MODE:-false}" != true ]]; then
    install_service
-   if [[ "${1:-}" == install ]]; then log INFO "sing-box installed. Run without arguments to configure."; return; fi
+   if [[ "${1:-}" == install ]]; then log INFO "sing-box 已安装。请重新运行脚本进入配置向导。"; return; fi
  fi
  read -r -p "入站协议（mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard）：" INBOUND_TYPE
  case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "不支持该入站协议。"; esac
@@ -1210,7 +1210,7 @@ main(){
  fi
  if [[ "${PREVIEW_MODE:-false}" != true ]] && command -v ss >/dev/null 2>&1; then
    for ((i=0;i<PORT_COUNT;i++)); do
-     if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "端口 $((START_PORT+i)) is already in use."; fi
+     if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "端口 $((START_PORT+i)) 已被占用。"; fi
    done
  fi
  read -r -p "客户端连接使用的公网 IPv4（留空自动检测）：" PUBLIC_IPV4
@@ -1255,9 +1255,9 @@ main(){
  systemctl restart singbox-H.service
  systemctl is-active --quiet singbox-H.service || die "sing-box failed to start; inspect journalctl -u singbox-H."
  commit_transaction
- log INFO "sing-box is active. Config: $CONFIG_FILE"
- log INFO "Inbound type: $INBOUND_TYPE; outbound type: $OUTBOUND_TYPE."
- log INFO "Client IPv4 endpoint: ${PUBLIC_IPV4:-not detected}; ports: $START_PORT-$((START_PORT+PORT_COUNT-1))."
- log INFO "Egress mode: $EGRESS_MODE; each listener has a dedicated mark/table."
+ log INFO "sing-box 服务已启动。配置文件：$CONFIG_FILE"
+ log INFO "入站协议：$INBOUND_TYPE；出站协议：$OUTBOUND_TYPE。"
+ log INFO "客户端 IPv4 连接地址：${PUBLIC_IPV4:-未检测到}；端口范围：$START_PORT-$((START_PORT+PORT_COUNT-1))。"
+ log INFO "出站模式：$EGRESS_MODE；每个监听端口使用独立的 mark/路由表。"
 }
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
