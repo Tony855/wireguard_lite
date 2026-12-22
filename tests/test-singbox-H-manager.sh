@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+MANAGER="$ROOT/singbox-H-manager.sh"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "${1:-}" == list-unit-files ]]; then
+  printf '%s\n' 'singbox-H.service enabled'
+elif [[ "${1:-}" == is-active ]]; then
+  printf '%s\n' active
+else
+  printf '%s\n' "$*" >>"$SINGBOX_MANAGER_TEST_LOG"
+fi
+STUB
+chmod +x "$tmp/bin/systemctl"
+export SINGBOX_MANAGER_TEST_LOG="$tmp/systemctl.log"
+: >"$SINGBOX_MANAGER_TEST_LOG"
+output="$(
+  printf '5\n\n0\n' |
+    sudo -n env PATH="$tmp/bin:$PATH" SINGBOX_MANAGER_TEST_LOG="$SINGBOX_MANAGER_TEST_LOG" \
+      SINGBOX_H_CONFIG_FILE="$tmp/config.json" SINGBOX_H_BACKUP_DIR="$tmp/backups" \
+      bash "$MANAGER" 2>&1
+)"
+grep -q 'sing-box 多协议服务 · 中文交互管理' <<<"$output"
+grep -q '操作已执行：start' <<<"$output"
+grep -q '已退出管理菜单。' <<<"$output"
+grep -q '^start singbox-H-egress.service singbox-H-egress.timer singbox-H.service$' "$SINGBOX_MANAGER_TEST_LOG"
+printf '%s\n' 'singbox-H Chinese terminal manager interaction tests passed'
