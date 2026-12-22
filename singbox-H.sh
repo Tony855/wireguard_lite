@@ -5,6 +5,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 VERSION="1.0.0"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BIN="/usr/local/bin/singbox-H"
 CONFIG_DIR="/etc/singbox-H"
 CONFIG_FILE="${CONFIG_DIR}/config.json"
@@ -1087,6 +1088,23 @@ uninstall(){
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 main(){
+ if [[ "${1:-}" == --config-json ]]; then
+   [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --config-json FILE"
+   root
+   need python3
+   need jq
+   local normalized_model answers_json
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || die "JSON configuration validation failed; no system changes were made."
+   answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || die "JSON configuration cannot be represented by the existing builder; no system changes were made."
+   LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
+   EGRESS_MODE=$(jq -r '.egress.mode' <<<"$normalized_model")
+   EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' <<<"$normalized_model")
+   EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
+   PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
+   export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
+   main --json-input < <(jq -r '.[]' <<<"$answers_json")
+   return
+ fi
  case "${1:-}" in
    --version) echo "$VERSION"; return;;
  esac

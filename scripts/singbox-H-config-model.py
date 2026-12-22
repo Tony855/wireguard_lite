@@ -51,7 +51,7 @@ def _port(value: Any, name: str) -> int:
 INBOUND_OPTION_SCHEMAS = {
     "mixed": ({"username", "password"}, set()), "socks": ({"username", "password"}, set()),
     "http": ({"username", "password"}, set()),
-    "vmess": ({"uuid", "websocket_path"}, {"uuid"}), "vless": ({"uuid", "websocket_path"}, {"uuid"}),
+    "vmess": ({"uuid", "websocket_path"}, {"uuid"}), "vless": ({"uuid", "websocket_path", "certificate_path", "key_path"}, {"uuid"}),
     "trojan": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
     "anytls": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
     "shadowsocks": ({"method", "password"}, {"method", "password"}),
