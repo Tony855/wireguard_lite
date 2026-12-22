@@ -74,7 +74,7 @@ class JsonPreviewTests(unittest.TestCase):
     def test_validate_json_does_not_require_root_or_touch_services(self):
         result = self.run_script("--validate-json", self.model_path)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("validation passed", result.stderr)
+        self.assertIn("validation passed", result.stdout)
         self.assertFalse(self.systemctl_log.exists())
 
     def test_preview_generates_and_checks_real_builder_config_without_host_changes(self):
