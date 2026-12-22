@@ -348,5 +348,51 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertFalse(any(self.state.glob("apply.*")))
 
 
+    def test_unavailable_ipv6_switch_rolls_back_previous_dual_stack_state(self):
+        first = self.apply()
+        self.assertEqual(first.returncode, 0, first.stderr)
+
+        dual_model = json.loads(self.model.read_text())
+        dual_model["egress"] = {
+            "mode": "dual",
+            "ipv4_addresses": ["1.1.1.1"],
+            "ipv6_addresses": ["2001:4860:4860::8888"],
+        }
+        self.model.write_text(json.dumps(dual_model))
+        dual = self.apply(IPV6_AVAILABLE="1")
+        self.assertEqual(dual.returncode, 0, dual.stderr)
+
+        previous = {
+            "config": self.config.read_bytes(),
+            "service": self.service.read_bytes(),
+            "egress_service": self.egress_service.read_bytes(),
+            "timer": self.timer.read_bytes(),
+            "egress_script": self.egress.read_bytes(),
+            "owned": self.owned.read_bytes(),
+        }
+        self.assertEqual(len(previous["owned"].splitlines()), 4)
+        self.assertEqual(sum(line.startswith(b"4|") for line in previous["owned"].splitlines()), 2)
+        self.assertEqual(sum(line.startswith(b"6|") for line in previous["owned"].splitlines()), 2)
+
+        ipv6_only = json.loads(self.model.read_text())
+        ipv6_only["egress"]["mode"] = "ipv6"
+        ipv6_only["egress"]["ipv4_addresses"] = []
+        self.model.write_text(json.dumps(ipv6_only))
+        failed = self.apply(IPV6_AVAILABLE="0")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+
+        self.assertEqual(self.config.read_bytes(), previous["config"])
+        self.assertEqual(self.service.read_bytes(), previous["service"])
+        self.assertEqual(self.egress_service.read_bytes(), previous["egress_service"])
+        self.assertEqual(self.timer.read_bytes(), previous["timer"])
+        self.assertEqual(self.egress.read_bytes(), previous["egress_script"])
+        self.assertEqual(self.owned.read_bytes(), previous["owned"])
+        self.assertTrue((self.state / "singbox-H.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
+        self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
+        self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
+        self.assertFalse(any(self.state.glob("apply.*")))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
