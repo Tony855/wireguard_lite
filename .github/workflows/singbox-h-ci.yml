@@ -5,6 +5,10 @@ on:
     paths:
       - 'singbox-H.sh'
       - 'scripts/singbox-H-config-model.py'
+      - 'scripts/singbox-H-config-cli.py'
+      - 'tests/test-singbox-H-config-cli.py'
+      - 'scripts/singbox-H-config-cli.py'
+      - 'tests/test-singbox-H-config-cli.py'
       - 'tests/test-singbox-H-config-model.py'
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
@@ -51,6 +55,8 @@ jobs:
         run: bash tests/check-singbox-H.sh
       - name: Typed config model tests
         run: python3 tests/test-singbox-H-config-model.py
+      - name: JSON CLI adapter tests
+        run: python3 tests/test-singbox-H-config-cli.py
       - name: Download pinned sing-box config validator
         shell: bash
         run: |
