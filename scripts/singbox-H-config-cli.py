@@ -39,6 +39,15 @@ def answers_for(model: dict) -> list[str]:
     iopt = inbound["options"]
     oopt = outbound["options"]
     itype, otype = inbound["protocol"], outbound["protocol"]
+    if otype == "wireguard" and len(oopt["peers"]) != 1:
+        raise ValueError("the existing WireGuard outbound builder supports exactly one peer")
+    wg_options = iopt if itype == "wireguard" else (oopt if otype == "wireguard" else None)
+    if wg_options is not None and any(
+        peer.get("persistent_keepalive_interval", wg_options["keepalive"]) != wg_options["keepalive"]
+        for peer in wg_options["peers"]
+    ):
+        raise ValueError("the existing WireGuard builder supports one shared keepalive interval")
+
     answers = [
         itype,
         str(inbound["start_port"]),
