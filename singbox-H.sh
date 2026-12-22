@@ -1198,9 +1198,13 @@ main(){
    mkdir -p "$CONFIG_DIR"
    DEV4=preview0; DEV6=preview0
    EGRESS_WANT4=false; EGRESS_WANT6=false
-   [[ -z "$EGRESS_IPV4" ]] || EGRESS_WANT4=true
-   [[ -z "$EGRESS_IPV6" ]] || EGRESS_WANT6=true
-   [[ "$EGRESS_WANT4" == true || "$EGRESS_WANT6" == true ]] || die "Preview requires at least one configured egress address."
+   case "$EGRESS_MODE" in
+     ipv4) EGRESS_WANT4=true;;
+     ipv6) EGRESS_WANT6=true;;
+     dual) EGRESS_WANT4=true; EGRESS_WANT6=true;;
+     auto) [[ -z "$EGRESS_IPV4" ]] || EGRESS_WANT4=true; [[ -z "$EGRESS_IPV6" ]] || EGRESS_WANT6=true;;
+   esac
+   [[ "$EGRESS_WANT4" == true && -n "$EGRESS_IPV4" || "$EGRESS_WANT6" == true && -n "$EGRESS_IPV6" ]] || die "Preview requires explicit addresses for the selected egress mode."
  else
    begin_transaction
    backup_config
