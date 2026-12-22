@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-ROOT="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 MANAGER="$ROOT/singbox-H-manager.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -8,13 +8,13 @@ mkdir -p "$tmp/bin"
 cat >"$tmp/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 set -Eeuo pipefail
-if [[ "\${1:-}" == list-unit-files ]]; then
+if [[ "${1:-}" == list-unit-files ]]; then
   printf '%s\n' 'singbox-H.service enabled'
-elif [[ "\${1:-}" == is-active ]]; then
+elif [[ "${1:-}" == is-active ]]; then
   printf '%s\n' active
 else
   printf '%s\n' "$*" >>"$SINGBOX_MANAGER_TEST_LOG"
-  if [[ "\${SINGBOX_MANAGER_FAIL_START:-0}" == 1 && "\${1:-}" == start ]]; then
+  if [[ "${SINGBOX_MANAGER_FAIL_START:-0}" == 1 && "${1:-}" == start ]]; then
     exit 23
   fi
 fi
