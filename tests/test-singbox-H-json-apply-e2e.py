@@ -140,7 +140,7 @@ class JsonApplyE2ETests(unittest.TestCase):
             "SINGBOX_H_TEST_MODE": "1", "SINGBOX_H_TEST_ROOT": str(self.root), "SINGBOX_H_BIN": str(fake),
             "SINGBOX_H_CONFIG_DIR": str(self.etc), "SINGBOX_H_CONFIG_FILE": str(self.config),
             "SINGBOX_H_SERVICE_FILE": str(self.service), "SINGBOX_H_EGRESS_SCRIPT": str(self.egress),
-            "SINGBOX_H_EGRESS_SERVICE_FILE": str(self.egress_service),
+            "SINGBOX_H_EGRESS_SERVICE_FILE": str(self.egress_service), "EGRESS_SCRIPT": str(self.egress),
             "SINGBOX_H_EGRESS_TIMER_FILE": str(self.timer), "SINGBOX_H_STATE_DIR": str(self.state),
             "SINGBOX_H_PROBE_STATE_FILE": str(self.state / "probe.tsv"), "SINGBOX_H_LOG_DIR": str(self.logs),
             "STUB_STATE": str(self.state), "SYSTEMCTL_LOG": str(self.systemctl_log),
