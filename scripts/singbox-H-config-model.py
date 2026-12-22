@@ -244,6 +244,9 @@ def validate_model(value: Any) -> dict:
     )
     if not isinstance(inbound["protocol"], str) or inbound["protocol"] not in INBOUND_PROTOCOLS:
         raise ModelError("inbound.protocol is unsupported")
+    outbound_protocol = model.get("outbound", {}).get("protocol") if isinstance(model.get("outbound"), dict) else None
+    if inbound["protocol"] == outbound_protocol == "wireguard":
+        raise ModelError("WireGuard cannot be both inbound and outbound in one endpoint")
     if not isinstance(inbound["listen_address"], str) or not inbound["listen_address"]:
         raise ModelError("inbound.listen_address must be a non-empty string")
     start_port = _port(inbound["start_port"], "inbound.start_port")
@@ -264,8 +267,6 @@ def validate_model(value: Any) -> dict:
     if not isinstance(outbound["protocol"], str) or outbound["protocol"] not in OUTBOUND_PROTOCOLS:
         raise ModelError("outbound.protocol is unsupported")
     outbound_options = _validate_protocol_options(outbound["protocol"], outbound["options"], "outbound", OUTBOUND_OPTION_SCHEMAS)
-    if inbound["protocol"] == outbound["protocol"] == "wireguard":
-        raise ModelError("WireGuard cannot be both inbound and outbound in one endpoint")
 
     egress = _object(
         model["egress"], "egress",
