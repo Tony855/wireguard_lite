@@ -209,7 +209,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
         self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
-        self.assertEqual(len(self.owned.read_text().splitlines()), 2, self.owned.read_text() + "\nSYSTEMCTL:\n" + self.systemctl_log.read_text())
+        self.assertEqual(len(self.owned.read_text().splitlines()), 2, self.owned.read_text() + "\nSYSTEMCTL:\n" + self.systemctl_log.read_text() + "\nIP:\n" + self.ip_log.read_text() + "\nEGRESS SCRIPT:\n" + self.egress.read_text())
         self.assertFalse(any(self.state.glob("apply.*")))
         self.assertIn("restart singbox-H-egress.service", self.systemctl_log.read_text())
         self.assertIn("restart singbox-H.service", self.systemctl_log.read_text())
