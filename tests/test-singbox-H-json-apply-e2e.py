@@ -30,10 +30,10 @@ case "$1" in
   enable)
     unit="$2"
     if [[ "$2" == --now ]]; then unit="$3"; fi
-    : >"$(unit_state "$unit" enabled)"
+    printf 'enabled\n' >"$(unit_state "$unit" enabled)"
     if [[ "$2" == --now ]]; then : >"$(unit_state "$unit" active)"; fi
     ;;
-  disable) rm -f "$(unit_state "$2" enabled)";;
+  disable) printf 'disabled\n' >"$(unit_state "$2" enabled)";;
   stop) rm -f "$(unit_state "$2" active)";;
   start|restart)
     unit="$2"
