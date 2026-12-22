@@ -75,9 +75,9 @@ show_config() {
     return
   fi
   if command -v jq >/dev/null 2>&1; then
-    jq . "$CONFIG_FILE"
+    jq . "$CONFIG_FILE" || return $?
   else
-    cat "$CONFIG_FILE"
+    cat "$CONFIG_FILE" || return $?
   fi
   say ''
   say '注意：以上配置可能包含 UUID、密码或密钥，请勿复制给他人。'
@@ -91,15 +91,28 @@ validate_config() {
   bash "$CORE_SCRIPT" --validate-json "$CONFIG_FILE"
 }
 control_service() {
-  local action="$1"
+  local action="$1" status
   if ! systemctl list-unit-files "$SERVICE" --no-legend 2>/dev/null | grep -q "$SERVICE"; then
     say '服务尚未安装，请先选择“新建 / 修改服务配置”。'
     return 1
   fi
   case "$action" in
-    start) systemctl start "$EGRESS_SERVICE" "$EGRESS_TIMER" "$SERVICE" ;;
-    restart) systemctl restart "$EGRESS_SERVICE" "$SERVICE"; systemctl restart "$EGRESS_TIMER" ;;
-    stop) systemctl stop "$SERVICE" "$EGRESS_TIMER" "$EGRESS_SERVICE" ;;
+    start)
+      systemctl start "$EGRESS_SERVICE" "$EGRESS_TIMER" "$SERVICE" || {
+        status=$?; say "${RED}启动服务失败，systemd 返回码：$status。${RESET}"; return "$status";
+      } ;;
+    restart)
+      systemctl restart "$EGRESS_SERVICE" "$SERVICE" || {
+        status=$?; say "${RED}重启服务失败，systemd 返回码：$status。${RESET}"; return "$status";
+      }
+      systemctl restart "$EGRESS_TIMER" || {
+        status=$?; say "${RED}重启出口定时器失败，systemd 返回码：$status。${RESET}"; return "$status";
+      } ;;
+    stop)
+      systemctl stop "$SERVICE" "$EGRESS_TIMER" "$EGRESS_SERVICE" || {
+        status=$?; say "${RED}停止服务失败，systemd 返回码：$status。${RESET}"; return "$status";
+      } ;;
+    *) say '未知的服务操作。'; return 2 ;;
   esac
   say "${GREEN}操作已执行：$action${RESET}"
 }
@@ -116,11 +129,11 @@ backup_config() {
     say '配置文件不存在，无法备份。'
     return 1
   fi
-  mkdir -p "$BACKUP_DIR"
-  chmod 0700 "$BACKUP_DIR"
+  mkdir -p "$BACKUP_DIR" || { say '创建备份目录失败。'; return 1; }
+  chmod 0700 "$BACKUP_DIR" || { say '设置备份目录权限失败。'; return 1; }
   local target
   target="$BACKUP_DIR/config-$(date +%Y%m%d-%H%M%S).json"
-  install -m 0600 "$CONFIG_FILE" "$target"
+  install -m 0600 "$CONFIG_FILE" "$target" || { say '复制配置文件失败，未生成备份。'; return 1; }
   say "${GREEN}配置备份完成：$target${RESET}"
 }
 uninstall_service() {

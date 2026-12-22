@@ -14,6 +14,9 @@ elif [[ "${1:-}" == is-active ]]; then
   printf '%s\n' active
 else
   printf '%s\n' "$*" >>"$SINGBOX_MANAGER_TEST_LOG"
+  if [[ "${SINGBOX_MANAGER_FAIL_START:-0}" == 1 && "${1:-}" == start ]]; then
+    exit 23
+  fi
 fi
 STUB
 chmod +x "$tmp/bin/systemctl"
@@ -30,3 +33,14 @@ grep -q '操作已执行：start' <<<"$output"
 grep -q '已退出管理菜单。' <<<"$output"
 grep -q '^start singbox-H-egress.service singbox-H-egress.timer singbox-H.service$' "$SINGBOX_MANAGER_TEST_LOG"
 printf '%s\n' 'singbox-H Chinese terminal manager interaction tests passed'
+
+# A failed systemd operation must report failure and return to the menu.
+failure_output="$(
+  printf '5\n\n0\n' |
+    sudo -n env PATH="$tmp/bin:$PATH" SINGBOX_MANAGER_TEST_LOG="$SINGBOX_MANAGER_TEST_LOG" \
+      SINGBOX_MANAGER_FAIL_START=1 SINGBOX_H_CONFIG_FILE="$tmp/config.json" \
+      SINGBOX_H_BACKUP_DIR="$tmp/backups" bash "$MANAGER" 2>&1
+)"
+grep -q '启动服务失败' <<<"$failure_output"
+grep -q '操作失败（退出码：23）' <<<"$failure_output"
+grep -q '已退出管理菜单。' <<<"$failure_output"
