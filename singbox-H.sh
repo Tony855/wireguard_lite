@@ -986,8 +986,9 @@ rollback_transaction(){
  systemctl stop singbox-H.service >/dev/null 2>&1
  # A timer may already have launched its oneshot; stop it before route cleanup.
  systemctl stop singbox-H-egress.service >/dev/null 2>&1
- # Only clean candidate routes after its egress apply completed successfully.
- # A failed egress script rolls itself back; before activation the live script is still old.
+ # Remove routes created by the failed candidate before restoring prior ownership,
+ # but only after its egress apply completed successfully. A failed egress script
+ # rolls itself back; before activation the live script is still old.
  if [[ -f "$TRANSACTION_DIR/egress-started" && -x "$EGRESS_SCRIPT" ]]; then
    "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :
  fi
