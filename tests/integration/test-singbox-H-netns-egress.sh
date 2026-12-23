@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Optional privileged integration test: real policy routing and egress recovery
+# CI invokes this through sudo so the namespace/capability check is meaningful.
 # inside a disposable Linux network namespace. Safe to run on a server; no
 # default route or firewall rule in the host namespace is changed.
 set -Eeuo pipefail
