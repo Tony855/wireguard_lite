@@ -90,6 +90,71 @@ class JsonPreviewTests(unittest.TestCase):
         self.assertEqual(generated["outbounds"][0]["inet4_bind_address"], "1.1.1.1")
         self.assertFalse(self.systemctl_log.exists())
 
+    def test_preview_uses_python_renderer_for_password_only_protocols(self):
+        data = model()
+        data["inbound"] = {
+            "protocol": "trojan", "listen_address": "::", "start_port": 24443, "port_count": 1,
+            "options": {"password": "in-secret", "certificate_path": str(self.cert), "key_path": str(self.key)},
+        }
+        data["outbound"] = {
+            "protocol": "shadowsocks",
+            "options": {"server": "proxy.example", "server_port": 8388,
+                        "method": "aes-128-gcm", "password": "out-secret"},
+        }
+        self.model_path.write_text(json.dumps(data))
+        result = self.run_script("--preview-json", self.model_path, self.fake_bin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = json.loads(result.stdout)
+        self.assertEqual(generated["inbounds"][0]["type"], "trojan")
+        self.assertEqual(generated["inbounds"][0]["users"][0]["password"], "in-secret")
+        self.assertEqual(generated["inbounds"][0]["tls"]["certificate_path"], str(self.cert))
+        self.assertEqual(generated["outbounds"][0]["type"], "shadowsocks")
+        self.assertEqual(generated["outbounds"][0]["password"], "out-secret")
+
+    def test_preview_uses_python_renderer_for_wireguard_outbound_endpoint(self):
+        data = model()
+        data["outbound"] = {
+            "protocol": "wireguard",
+            "options": {
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "addresses": ["10.66.0.2/32"], "mtu": 1408, "keepalive": 25,
+                "peers": [{
+                    "address": "198.51.100.10", "port": 51820,
+                    "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                    "allowed_ips": ["0.0.0.0/0"],
+                }],
+            },
+        }
+        self.model_path.write_text(json.dumps(data))
+        result = self.run_script("--preview-json", self.model_path, self.fake_bin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = json.loads(result.stdout)
+        self.assertEqual(generated["endpoints"][0]["type"], "wireguard")
+        self.assertEqual(generated["endpoints"][0]["routing_mark"], 5898242)
+        self.assertEqual(generated["outbounds"][0]["tag"], "wg-peer-egress")
+        self.assertEqual(generated["endpoints"][0]["peers"][0]["address"], "198.51.100.10")
+
+    def test_preview_uses_python_renderer_for_wireguard_inbound_endpoint(self):
+        data = model()
+        data["inbound"] = {
+            "protocol": "wireguard", "listen_address": "::", "start_port": 51820, "port_count": 1,
+            "options": {
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "addresses": ["10.66.0.1/24"], "mtu": 1408, "keepalive": 25, "listen_port": 51820,
+                "peers": [{
+                    "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                    "allowed_ips": ["10.66.0.2/32"],
+                }],
+            },
+        }
+        self.model_path.write_text(json.dumps(data))
+        result = self.run_script("--preview-json", self.model_path, self.fake_bin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = json.loads(result.stdout)
+        self.assertEqual(generated["inbounds"], [])
+        self.assertEqual(generated["endpoints"][0]["type"], "wireguard")
+        self.assertEqual(generated["endpoints"][0]["listen_port"], 51820)
+
     def test_preview_rejects_invalid_model_without_service_changes(self):
         data = model()
         data["egress"]["ipv4_addresses"] = ["not-an-ip"]
