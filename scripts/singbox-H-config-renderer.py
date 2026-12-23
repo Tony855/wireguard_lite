@@ -115,7 +115,7 @@ def _outbound(protocol: str, options: dict) -> dict:
     return obj
 
 
-def _wireguard_endpoint(options: dict, routing_mark: int, egress_mode: str) -> dict:
+def _wireguard_endpoint(options: dict, routing_mark: int, egress: dict) -> dict:
     peers = []
     needs_dns = False
     for peer in options["peers"]:
@@ -143,10 +143,15 @@ def _wireguard_endpoint(options: dict, routing_mark: int, egress_mode: str) -> d
     if "listen_port" in options:
         result["listen_port"] = options["listen_port"]
     if needs_dns:
-        strategy = {
-            "ipv4": "ipv4_only", "ipv6": "ipv6_only",
-            "dual": "prefer_ipv4", "auto": "prefer_ipv4",
-        }[egress_mode]
+        mode = egress["mode"]
+        if mode == "auto":
+            has4 = bool(egress["ipv4_addresses"])
+            has6 = bool(egress["ipv6_addresses"])
+            if not has4 and not has6:
+                raise ValueError("WireGuard hostname endpoint requires at least one configured egress family")
+            strategy = "prefer_ipv4" if has4 and has6 else ("ipv4_only" if has4 else "ipv6_only")
+        else:
+            strategy = {"ipv4": "ipv4_only", "ipv6": "ipv6_only", "dual": "prefer_ipv4"}[mode]
         result["domain_resolver"] = {"server": "wg-bootstrap", "strategy": strategy}
     return result
 
@@ -175,7 +180,7 @@ def render_protocol_objects(model: dict, wireguard_routing_mark: int | None = No
         if isinstance(wireguard_routing_mark, bool) or not isinstance(wireguard_routing_mark, int) or not 1 <= wireguard_routing_mark <= 0xFFFFFFFF:
             raise ValueError("a valid wireguard_routing_mark must be supplied by the server resource allocator")
         wg_options = inbound["options"] if inbound["protocol"] == "wireguard" else outbound["options"]
-        endpoint = _wireguard_endpoint(wg_options, wireguard_routing_mark, normalized["egress"]["mode"])
+        endpoint = _wireguard_endpoint(wg_options, wireguard_routing_mark, normalized["egress"])
 
     return {
         "inbounds": inbounds,
