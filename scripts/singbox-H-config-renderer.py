@@ -73,6 +73,8 @@ def _inbound(protocol: str, options: dict, listen: str, port: int) -> dict:
         raise ValueError(f"unsupported inbound protocol renderer: {protocol}")
 
     if protocol in {"trojan", "vless", "hysteria2", "tuic", "anytls"}:
+        if not options.get("certificate_path") or not options.get("key_path"):
+            raise ValueError(f"inbound {protocol} requires certificate_path and key_path")
         obj["tls"] = _tls(
             certificate_path=options["certificate_path"],
             key_path=options["key_path"],
