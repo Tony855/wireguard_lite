@@ -30,6 +30,7 @@ PUBLIC_IPV4="${PUBLIC_IPV4:-}"
 EGRESS_PROBE_TARGETS4="${EGRESS_PROBE_TARGETS4:-1.1.1.1:443,8.8.8.8:443,9.9.9.9:443}"
 EGRESS_PROBE_TARGETS6="${EGRESS_PROBE_TARGETS6:-[2606:4700:4700::1111]:443,[2001:4860:4860::8888]:443,[2620:fe::fe]:443}"
 EGRESS_PROBE_FAILURE_THRESHOLD="${EGRESS_PROBE_FAILURE_THRESHOLD:-2}"
+EGRESS_PROBE_RECOVERY_THRESHOLD="${EGRESS_PROBE_RECOVERY_THRESHOLD:-2}"
 
 log(){ printf '[%s] %s\n' "$1" "$2"; }
 die(){ log ERROR "$*"; exit 1; }
@@ -278,10 +279,12 @@ prepare_egress(){
    fi
    printf 'CONFIG_FILE=%q\n' "$CONFIG_FILE"
    [[ "$EGRESS_PROBE_FAILURE_THRESHOLD" =~ ^[1-9][0-9]{0,2}$ ]] || die "EGRESS_PROBE_FAILURE_THRESHOLD must be an integer from 1 to 999."
+   [[ "$EGRESS_PROBE_RECOVERY_THRESHOLD" =~ ^[1-9][0-9]{0,2}$ ]] || die "EGRESS_PROBE_RECOVERY_THRESHOLD must be an integer from 1 to 999."
    printf 'PROBE_STATE_FILE=%q\n' "$PROBE_STATE_FILE"
    printf 'PROBE_TARGETS4=%q\n' "$EGRESS_PROBE_TARGETS4"
    printf 'PROBE_TARGETS6=%q\n' "$EGRESS_PROBE_TARGETS6"
    printf 'PROBE_FAILURE_THRESHOLD=%q\n' "$EGRESS_PROBE_FAILURE_THRESHOLD"
+   printf 'PROBE_RECOVERY_THRESHOLD=%q\n' "$EGRESS_PROBE_RECOVERY_THRESHOLD"
    printf 'SINGBOX_BIN=%q\n' "$BIN"
    [[ "$EGRESS_MODE" == ipv6 ]] && endpoint_allow4=false || endpoint_allow4=true
    [[ "$EGRESS_MODE" == ipv4 ]] && endpoint_allow6=false || endpoint_allow6=true
@@ -335,13 +338,19 @@ probe_failure_count(){
  [[ -f "$PROBE_STATE_FILE" ]] || { printf '0'; return; }
  awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {n=$3} END{print n+0}' "$PROBE_STATE_FILE"
 }
+probe_success_count(){
+ local family="$1" mark="$2"
+ [[ -f "$PROBE_STATE_FILE" ]] || { printf '0'; return; }
+ # Older six-column state files remain compatible; an absent seventh column is zero.
+ awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m {n=$7} END{print n+0}' "$PROBE_STATE_FILE"
+}
 probe_is_locked(){
  local family="$1" mark="$2"
  [[ -f "$PROBE_STATE_FILE" ]] || return 1
  awk -F'|' -v f="$family" -v m="$mark" '$1==f && $2==m && $6=="true" {found=1} END{exit !found}' "$PROBE_STATE_FILE"
 }
 write_probe_state(){
- local family="$1" mark="$2" count="$3" result="$4" locked="${5:-false}" tmp checked_at
+ local family="$1" mark="$2" count="$3" result="$4" locked="${5:-false}" successes="${6:-0}" tmp checked_at
  tmp="${PROBE_STATE_FILE}.new"
  checked_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
  mkdir -p "$(dirname "$PROBE_STATE_FILE")"
@@ -350,11 +359,11 @@ write_probe_state(){
  else
    : >"$tmp"
  fi
- printf '%s|%s|%s|%s|%s|%s\n' "$family" "$mark" "$count" "$result" "$checked_at" "$locked" >>"$tmp"
+ printf '%s|%s|%s|%s|%s|%s|%s\n' "$family" "$mark" "$count" "$result" "$checked_at" "$locked" "$successes" >>"$tmp"
  mv -f "$tmp" "$PROBE_STATE_FILE"
 }
 set_probe_failure_count(){
- write_probe_state "$1" "$2" "$3" failed "${4:-false}"
+ write_probe_state "$1" "$2" "$3" failed "${4:-false}" 0
 }
 clear_probe_failure_count(){
  write_probe_state "$1" "$2" 0 success false
@@ -386,13 +395,19 @@ check_dynamic_egress(){
  return 1
 }
 check_locked_egress(){
- local family="$1" mark="$2" addr="$3" failures
+ local family="$1" mark="$2" addr="$3" failures successes threshold="${PROBE_RECOVERY_THRESHOLD:-2}"
  # The managed mark resolves to blackhole while locked. Probe with mark 0 so
  # the socket uses the host's physical main route rather than its own blackhole.
  if probe_egress "$family" 0 "$addr"; then
-   clear_probe_failure_count "$family" "$mark"
-   echo "IPv$family physical egress recovered; clearing fail-closed lock." >&2
-   return 0
+   successes=$(( $(probe_success_count "$family" "$mark") + 1 ))
+   write_probe_state "$family" "$mark" 0 recovering true "$successes"
+   if (( successes >= threshold )); then
+     clear_probe_failure_count "$family" "$mark"
+     echo "IPv$family physical egress recovered after $successes consecutive successful probes; clearing fail-closed lock." >&2
+     return 0
+   fi
+   echo "IPv$family recovery probe succeeded ($successes/$threshold); retaining blackhole until the recovery threshold is met." >&2
+   return 2
  fi
  failures=$(( $(probe_failure_count "$family" "$mark") + 1 ))
  set_probe_failure_count "$family" "$mark" "$failures" true
