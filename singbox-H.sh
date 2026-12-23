@@ -15,6 +15,7 @@ EGRESS_SERVICE="${SINGBOX_H_EGRESS_SERVICE_FILE:-/etc/systemd/system/singbox-H-e
 EGRESS_TIMER="${SINGBOX_H_EGRESS_TIMER_FILE:-/etc/systemd/system/singbox-H-egress.timer}"
 STATE_DIR="${SINGBOX_H_STATE_DIR:-/var/lib/singbox-H}"
 PROBE_STATE_FILE="${SINGBOX_H_PROBE_STATE_FILE:-${STATE_DIR}/egress-probe-state.tsv}"
+APPLY_LOCK_FD=""
 LOG_DIR="${SINGBOX_H_LOG_DIR:-/var/log/singbox-H}"
 PREVIEW_DIR=""
 MARK_BASE=5898240
@@ -152,11 +153,11 @@ install_dependencies(){
  if command -v apt-get >/dev/null 2>&1; then
    validate_supported_os || die "Unsupported operating system for APT installation."
    apt-get update
-   DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq iproute2 ca-certificates python3
+   DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq iproute2 ca-certificates python3 util-linux
  elif command -v dnf >/dev/null 2>&1; then
-   dnf install -y curl jq iproute ca-certificates python3
+   dnf install -y curl jq iproute ca-certificates python3 util-linux
  elif command -v yum >/dev/null 2>&1; then
-   yum install -y curl jq iproute ca-certificates python3
+   yum install -y curl jq iproute ca-certificates python3 util-linux
  else die "Unsupported package manager; install curl jq iproute2 python3 manually."; fi
 }
 install_singbox(){
@@ -569,6 +570,8 @@ apply(){
  trap - ERR
 }
 if [[ "${SINGBOX_EGRESS_LIBRARY_ONLY:-0}" != 1 ]]; then
+ exec 9>"${OWNED_FILE}.lock"
+ flock -n 9 || exit 0
  case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac
 fi
 EGRESS_RUNTIME
@@ -991,6 +994,24 @@ backup_config(){
 
 TRANSACTION_DIR=""
 TRANSACTION_COMMITTED=false
+acquire_apply_lock(){
+ mkdir -p "$STATE_DIR"
+ command -v flock >/dev/null 2>&1 || { log ERROR "flock is required for safe concurrent apply control."; return 1; }
+ exec {APPLY_LOCK_FD}>"$STATE_DIR/apply.lock" || return 1
+ chmod 0600 "$STATE_DIR/apply.lock"
+ if ! flock -n "$APPLY_LOCK_FD"; then
+   exec {APPLY_LOCK_FD}>&-
+   APPLY_LOCK_FD=""
+   log ERROR "Another singbox-H configuration transaction is already running."
+   return 1
+ fi
+}
+release_apply_lock(){
+ if [[ -n "$APPLY_LOCK_FD" ]]; then
+   exec {APPLY_LOCK_FD}>&-
+   APPLY_LOCK_FD=""
+ fi
+}
 snapshot_managed_file(){
  local path="$1" name="$2"
  if [[ -e "$path" ]]; then
@@ -1001,6 +1022,7 @@ snapshot_managed_file(){
  fi
 }
 begin_transaction(){
+ acquire_apply_lock || die "Unable to acquire the singbox-H apply lock."
  TRANSACTION_DIR=$(mktemp -d "$STATE_DIR/apply.XXXXXX")
  chmod 0700 "$TRANSACTION_DIR"
  snapshot_managed_file "$CONFIG_FILE" config
@@ -1016,6 +1038,10 @@ begin_transaction(){
  systemctl is-enabled singbox-H-egress.service >"$TRANSACTION_DIR/egress.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/egress.enabled"
  systemctl is-enabled singbox-H-egress.timer >"$TRANSACTION_DIR/timer.enabled" 2>/dev/null || echo disabled >"$TRANSACTION_DIR/timer.enabled"
  trap 'rollback_transaction $?' EXIT
+ # Stop the periodic worker before replacing its script or route ownership state.
+ # systemctl stop waits for an active oneshot to finish.
+ systemctl stop singbox-H-egress.timer || die "Unable to stop egress timer before configuration transaction."
+ systemctl stop singbox-H-egress.service || die "Unable to stop egress worker before configuration transaction."
 }
 restore_managed_file(){
  local name="$1" path="$2"
@@ -1077,6 +1103,7 @@ rollback_transaction(){
  fi
  rm -rf "$TRANSACTION_DIR"
  TRANSACTION_DIR=""
+ release_apply_lock
  if (( rc != 0 )); then log ERROR "Apply failed; previous config, routing unit, and service state were restored where possible."; fi
  return 0
 }
@@ -1085,17 +1112,18 @@ commit_transaction(){
  trap - EXIT
  [[ -z "$TRANSACTION_DIR" ]] || rm -rf "$TRANSACTION_DIR"
  TRANSACTION_DIR=""
+ release_apply_lock
 }
 install_service(){
  if [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]]; then
-   need jq; need python3; need ip; need systemctl
+   need jq; need python3; need ip; need systemctl; need flock
    mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
    chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
    [[ -x "$BIN" ]] || die "Test mode requires an executable SINGBOX_H_BIN."
    return 0
  fi
  install_dependencies
- need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl
+ need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl; need flock
  mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
  chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
  [[ -x "$BIN" ]] || install_singbox
