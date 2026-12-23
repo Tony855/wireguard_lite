@@ -9,6 +9,7 @@ on:
       - 'docs/singbox-H-python-renderer.md'
       - 'docs/singbox-H-network-locking.md'
       - 'docs/singbox-H-network-resources.md'
+      - 'docs/singbox-H-egress-health.md'
       - 'scripts/singbox-H-config-model.py'
       - 'scripts/singbox-H-config-cli.py'
       - 'scripts/singbox-H-config-renderer.py'
