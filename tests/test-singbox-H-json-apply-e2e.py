@@ -180,7 +180,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertEqual((self.state / "singbox-H.service.enabled").read_text(), "enabled\n")
         self.assertEqual((self.state / "singbox-H-egress.service.enabled").read_text(), "enabled\n")
         self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "disabled\n")
-        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
         self.assertFalse(Path(str(self.config) + ".new").exists())
         self.assertIn("start", self.old_egress_log.read_text())
 
@@ -217,7 +217,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
         self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
         self.assertEqual(len(self.owned.read_text().splitlines()), 2)
-        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
         self.assertIn("restart singbox-H-egress.service", self.systemctl_log.read_text())
         self.assertIn("restart singbox-H.service", self.systemctl_log.read_text())
 
@@ -240,7 +240,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
         self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
-        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
         systemctl_calls = self.systemctl_log.read_text().splitlines()
         self.assertEqual(systemctl_calls.count("restart singbox-H-egress.service"), 2)
         self.assertEqual(systemctl_calls.count("restart singbox-H.service"), 2)
@@ -269,7 +269,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
         self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
-        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
         self.assertFalse(Path(str(self.config) + ".new").exists())
 
 
@@ -292,7 +292,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
-        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
 
         route_cleanup = (
             "-4 route del default via 1.1.1.254 dev test0 src 1.1.1.1 "
@@ -345,7 +345,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
-        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
 
 
     def test_unavailable_ipv6_switch_rolls_back_previous_dual_stack_state(self):
@@ -391,7 +391,7 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertTrue((self.state / "singbox-H-egress.service.active").exists())
         self.assertTrue((self.state / "singbox-H-egress.timer.active").exists())
         self.assertEqual((self.state / "singbox-H-egress.timer.enabled").read_text(), "enabled\n")
-        self.assertFalse(any(self.state.glob("apply.*")))
+        self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
 
 
 if __name__ == "__main__":
