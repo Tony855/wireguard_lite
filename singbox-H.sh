@@ -114,8 +114,43 @@ detect_public(){
  done
  return 1
 }
+validate_supported_os(){
+ local os_release_file="${1:-/etc/os-release}" os_id="" os_version="" major minor
+ [[ -r "$os_release_file" ]] || { printf 'Cannot read operating-system release metadata: %s\\n' "$os_release_file" >&2; return 1; }
+ # shellcheck disable=SC1090
+ . "$os_release_file"
+ os_id="${ID:-}"
+ os_version="${VERSION_ID:-}"
+ [[ "$os_version" =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+   printf 'Unsupported or unrecognized operating-system version: ID=%s VERSION_ID=%s\\n' "$os_id" "$os_version" >&2
+   return 1
+ }
+ major="${os_version%%.*}"
+ minor="${os_version#*.}"
+ [[ "$minor" != "$os_version" ]] || minor=0
+ case "$os_id" in
+   ubuntu)
+     if (( 10#$major < 22 || (10#$major == 22 && 10#$minor < 4) )); then
+       printf 'Ubuntu 22.04 or newer is required; detected Ubuntu %s.\\n' "$os_version" >&2
+       return 1
+     fi
+     ;;
+   debian)
+     if (( 10#$major < 12 )); then
+       printf 'Debian 12 or newer is required; detected Debian %s.\\n' "$os_version" >&2
+       return 1
+     fi
+     ;;
+   *)
+     printf 'APT-based installation supports Ubuntu 22.04+ and Debian 12+; detected ID=%s.\\n' "${os_id:-unknown}" >&2
+     return 1
+     ;;
+ esac
+ return 0
+}
 install_dependencies(){
  if command -v apt-get >/dev/null 2>&1; then
+   validate_supported_os || die "Unsupported operating system for APT installation."
    apt-get update
    DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq iproute2 ca-certificates python3
  elif command -v dnf >/dev/null 2>&1; then
