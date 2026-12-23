@@ -148,7 +148,8 @@ if probe_is_locked 6 5898260; then
   echo "two consecutive IPv6 recovery probes did not clear the lock" >&2
   exit 1
 fi
-grep -Eq '^4\\|5898260\\|0\\|success\\|.*\\|false\\|0
+grep -Eq '^4\|5898260\|0\|success\|.*\|false\|0$' "$PROBE_STATE_FILE"
+grep -Eq '^6\|5898260\|0\|success\|.*\|false\|0$' "$PROBE_STATE_FILE"
 
 #
 # A single failed probe is tolerated; the second consecutive failure deletes
