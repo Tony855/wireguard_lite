@@ -129,6 +129,20 @@ class ProtocolRendererTests(unittest.TestCase):
         endpoint = RENDERER.render_protocol_objects(model, 5898242)["wireguard_endpoint"]
         self.assertEqual(endpoint["domain_resolver"], {"server": "wg-bootstrap", "strategy": "ipv6_only"})
 
+    def test_wireguard_auto_mode_uses_only_configured_egress_family(self):
+        model = base_model()
+        model["egress"] = {"mode": "auto", "ipv4_addresses": [],
+                           "ipv6_addresses": ["2606:4700:4700::1111"]}
+        model["outbound"] = {"protocol": "wireguard", "options": {
+            "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "addresses": ["fd66::2/128"], "mtu": 1408, "keepalive": 25,
+            "peers": [{"address": "wg.example", "port": 51820,
+                       "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                       "allowed_ips": ["::/0"]}],
+        }}
+        endpoint = RENDERER.render_protocol_objects(model, 5898242)["wireguard_endpoint"]
+        self.assertEqual(endpoint["domain_resolver"]["strategy"], "ipv6_only")
+
     def test_wireguard_inbound_is_rendered_as_endpoint_not_proxy_inbound(self):
         model = base_model(inbound="vless")
         model["inbound"] = {"protocol": "wireguard", "listen_address": "::", "start_port": 51820,
