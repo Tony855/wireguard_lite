@@ -220,7 +220,6 @@ cleanup_file "$TMP/rollback-resolved.tsv"
 grep -Fq -- '-4 route del default via 198.51.100.1 dev ens3 src 198.51.100.20 metric 100 proto 99 table 59020' "$MOCK_STATE/deletions"
 
 printf '%s\n' 'WireGuard dynamic egress runtime and exact-cleanup simulation passed'
- "$PROBE_STATE_FILE"
 grep -Eq '^6\\|5898260\\|0\\|success\\|.*\\|false\\|0
 
 #
@@ -292,7 +291,6 @@ cleanup_file "$TMP/rollback-resolved.tsv"
 grep -Fq -- '-4 route del default via 198.51.100.1 dev ens3 src 198.51.100.20 metric 100 proto 99 table 59020' "$MOCK_STATE/deletions"
 
 printf '%s\n' 'WireGuard dynamic egress runtime and exact-cleanup simulation passed'
- "$PROBE_STATE_FILE"
 
 #
 # A single failed probe is tolerated; the second consecutive failure deletes
