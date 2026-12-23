@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import shutil
 import unittest
 from pathlib import Path
 
@@ -79,6 +80,30 @@ class JsonPreviewTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("validation passed", result.stdout)
         self.assertFalse(self.systemctl_log.exists())
+
+    def test_json_validate_and_preview_do_not_require_legacy_prompt_adapter(self):
+        isolated = self.root / "isolated-repo"
+        scripts = isolated / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy2(SCRIPT, isolated / "singbox-H.sh")
+        shutil.copy2(ROOT / "scripts" / "singbox-H-config-model.py", scripts)
+        shutil.copy2(ROOT / "scripts" / "singbox-H-config-renderer.py", scripts)
+        isolated_model = isolated / "model.json"
+        data = model()
+        data["inbound"]["options"]["certificate_path"] = str(self.cert)
+        data["inbound"]["options"]["key_path"] = str(self.key)
+        isolated_model.write_text(json.dumps(data))
+        validate = subprocess.run(
+            ["bash", str(isolated / "singbox-H.sh"), "--validate-json", str(isolated_model)],
+            text=True, capture_output=True, env=self.env, timeout=30,
+        )
+        self.assertEqual(validate.returncode, 0, validate.stderr)
+        preview = subprocess.run(
+            ["bash", str(isolated / "singbox-H.sh"), "--preview-json", str(isolated_model), str(self.fake_bin)],
+            text=True, capture_output=True, env=self.env, timeout=30,
+        )
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(len(json.loads(preview.stdout)["inbounds"]), 2)
 
     def test_preview_generates_and_checks_real_builder_config_without_host_changes(self):
         result = self.run_script("--preview-json", self.model_path, self.fake_bin)

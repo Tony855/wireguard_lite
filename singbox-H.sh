@@ -1252,16 +1252,17 @@ main(){
    need python3; need jq
    local normalized_model
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
-   printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" - >/dev/null || return 2
-   log INFO "JSON model and legacy-builder compatibility validation passed."
+   local wg_mark
+   wg_mark=$((MARK_BASE + $(jq -r '.inbound.port_count' <<<"$normalized_model")))
+   python3 "$SCRIPT_DIR/scripts/singbox-H-config-renderer.py" "$2" --wireguard-routing-mark "$wg_mark" >/dev/null || return 2
+   log INFO "JSON model and Python protocol rendering validation passed."
    return 0
  fi
  if [[ "${1:-}" == --preview-json ]]; then
    [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
    need python3; need jq
-   local normalized_model answers_json preview_dir CONFIG_MODEL_FILE="$2"
+   local normalized_model preview_dir CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
-   answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || return 2
    BIN="${3:-$BIN}"
    [[ -x "$BIN" ]] || die "Preview requires an executable sing-box binary; pass it as the third argument."
    PREVIEW_DIR=$(mktemp -d); chmod 0700 "$PREVIEW_DIR"
@@ -1279,7 +1280,7 @@ main(){
    EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
    PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
    export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
-   main --json-input < <(jq -r '.[]' <<<"$answers_json")
+   main --model-json < <(printf '%s' "$normalized_model")
    return
  fi
  if [[ "${1:-}" == --config-json ]]; then
@@ -1287,16 +1288,15 @@ main(){
    root
    need python3
    need jq
-   local normalized_model answers_json CONFIG_MODEL_FILE="$2"
+   local normalized_model CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || die "JSON configuration validation failed; no system changes were made."
-   answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || die "JSON configuration cannot be represented by the existing builder; no system changes were made."
    LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
    EGRESS_MODE=$(jq -r '.egress.mode' <<<"$normalized_model")
    EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' <<<"$normalized_model")
    EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
    PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
    export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
-   main --json-input < <(jq -r '.[]' <<<"$answers_json")
+   main --model-json < <(printf '%s' "$normalized_model")
    return
  fi
  case "${1:-}" in
@@ -1308,21 +1308,46 @@ main(){
    status) status; return;;
    uninstall) uninstall; return;;
  esac
+ local JSON_MODEL_MODE=false
+ if [[ "${1:-}" == --model-json ]]; then
+   local model_payload
+   model_payload=$(cat) || die "Unable to read normalized JSON model."
+   INBOUND_TYPE=$(jq -r '.inbound.protocol' <<<"$model_payload")
+   START_PORT=$(jq -r '.inbound.start_port' <<<"$model_payload")
+   PORT_COUNT=$(jq -r '.inbound.port_count' <<<"$model_payload")
+   OUTBOUND_TYPE=$(jq -r '.outbound.protocol' <<<"$model_payload")
+   LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$model_payload")
+   EGRESS_MODE=$(jq -r '.egress.mode' <<<"$model_payload")
+   EGRESS_IPV4=$(jq -r '.egress.ipv4_addresses | join(",")' <<<"$model_payload")
+   EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$model_payload")
+   PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$model_payload")
+   JSON_MODEL_MODE=true
+ fi
  validate_mode
  if [[ "${PREVIEW_MODE:-false}" != true ]]; then
    install_service
    if [[ "${1:-}" == install ]]; then log INFO "sing-box 已安装。请重新运行脚本进入配置向导。"; return; fi
  fi
- read -r -p "入站协议（mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard）：" INBOUND_TYPE
+ if [[ "$JSON_MODEL_MODE" != true ]]; then
+   read -r -p "入站协议（mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard）：" INBOUND_TYPE
+ fi
  case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "不支持该入站协议。"; esac
- read -r -p "起始监听端口（1–65535）：" START_PORT; valid_port "$START_PORT" || die "端口无效，请输入 1–65535 之间的数字。"
+ if [[ "$JSON_MODEL_MODE" != true ]]; then
+   read -r -p "起始监听端口（1–65535）：" START_PORT
+ fi
+ valid_port "$START_PORT" || die "端口无效，请输入 1–65535 之间的数字。"
  START_PORT=$((10#$START_PORT))
- read -r -p "连续端口数量 [默认 1，最多 100]：" PORT_COUNT; PORT_COUNT="${PORT_COUNT:-1}"
+ if [[ "$JSON_MODEL_MODE" != true ]]; then
+   read -r -p "连续端口数量 [默认 1，最多 100]：" PORT_COUNT
+   PORT_COUNT="${PORT_COUNT:-1}"
+ fi
  [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] || die "端口数量必须是数字。"
  PORT_COUNT=$((10#$PORT_COUNT))
  ((PORT_COUNT>=1 && PORT_COUNT<=100)) || die "端口数量必须在 1 到 100 之间。"
  ((START_PORT + PORT_COUNT - 1 <= 65535)) || die "端口范围超出 65535。"
- read -r -p "出站协议（direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard）[默认 direct]：" OUTBOUND_TYPE
+ if [[ "$JSON_MODEL_MODE" != true ]]; then
+   read -r -p "出站协议（direct/socks/http/shadowsocks/vmess/vless/trojan/hysteria2/tuic/anytls/wireguard）[默认 direct]：" OUTBOUND_TYPE
+ fi
  OUTBOUND_TYPE="${OUTBOUND_TYPE:-direct}"
  case "$OUTBOUND_TYPE" in direct|socks|http|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "不支持该出站协议。";; esac
  if [[ "$INBOUND_TYPE" == wireguard && "$OUTBOUND_TYPE" == wireguard ]]; then
@@ -1336,7 +1361,9 @@ main(){
      if ss -H -lntu 2>/dev/null | awk -v p="$((START_PORT+i))" '$5 ~ (":" p "$") {found=1} END{exit !found}'; then die "端口 $((START_PORT+i)) 已被占用。"; fi
    done
  fi
- read -r -p "客户端连接使用的公网 IPv4（留空自动检测）：" PUBLIC_IPV4
+ if [[ "$JSON_MODEL_MODE" != true ]]; then
+   read -r -p "客户端连接使用的公网 IPv4（留空自动检测）：" PUBLIC_IPV4
+ fi
  if [[ -z "$PUBLIC_IPV4" && "${PREVIEW_MODE:-false}" != true ]]; then PUBLIC_IPV4=$(detect_public || true); fi
  [[ -z "$PUBLIC_IPV4" ]] || valid_ipv4 "$PUBLIC_IPV4" || die "公网 IPv4 地址格式无效。"
  local active_config="$CONFIG_FILE"
