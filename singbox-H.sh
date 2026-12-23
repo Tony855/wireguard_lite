@@ -433,22 +433,36 @@ is_owned_resource(){
  [[ -f "$file" ]] && awk -F'|' -v f="$family" -v m="$mark" -v t="$table" -v p="$prio" '$1==f && $2==m && $3==t && $4==p {found=1} END{exit !found}' "$file"
 }
 preflight(){
- local family="$1" mark="$2" table="$3" prio="$4" old_file="$5" mark_hex
+ local family="$1" mark="$2" table="$3" prio="$4" old_file="$5" mark_hex rules table_name="" rt_tables_file table_routes
  if is_owned_resource "$old_file" "$family" "$mark" "$table" "$prio"; then return 0; fi
  mark_hex=$(printf '0x%x' "$mark")
- if ip -"$family" rule show | awk -F: -v p="$prio" '$1+0==p {found=1} END{exit !found}'; then
+ rules=$(ip -"$family" rule show) || {
+   echo "Unable to inspect IPv$family policy rules; refusing to allocate mark/table resources." >&2
+   return 1
+ }
+ if grep -Eq "^[[:space:]]*$prio:" <<<"$rules"; then
    echo "Refusing to use occupied IPv$family rule priority $prio." >&2
    return 1
  fi
- if ip -"$family" rule show | grep -Eq "fwmark ($mark|$mark_hex)(/|[[:space:]])"; then
+ if grep -Eq "fwmark ($mark|$mark_hex)(/|[[:space:]])" <<<"$rules"; then
    echo "Refusing to use occupied IPv$family fwmark $mark." >&2
    return 1
  fi
- if ip -"$family" rule show | grep -Eq "lookup ($table)([[:space:]]|$)"; then
-   echo "Refusing to use IPv$family routing table $table already referenced by a rule." >&2
+ rt_tables_file="${RT_TABLES_FILE:-/etc/iproute2/rt_tables}"
+ if [[ -r "$rt_tables_file" ]]; then
+   table_name=$(awk -v id="$table" '$1 !~ /^#/ && $1 == id {print $2; exit}' "$rt_tables_file")
+   [[ "$table_name" =~ ^[A-Za-z0-9_.-]+$ ]] || table_name=""
+ fi
+ if grep -Eq "lookup ($table)([[:space:]]|$)" <<<"$rules" ||
+    { [[ -n "$table_name" ]] && grep -Fq "lookup $table_name" <<<"$rules"; }; then
+   echo "Refusing to use IPv$family routing table $table${table_name:+ ($table_name)} already referenced by a rule." >&2
    return 1
  fi
- if ip -"$family" route show table "$table" | grep -q .; then
+ table_routes=$(ip -"$family" route show table "$table") || {
+   echo "Unable to inspect IPv$family routing table $table; refusing allocation." >&2
+   return 1
+ }
+ if [[ -n "$table_routes" ]]; then
    echo "Refusing to use non-empty IPv$family routing table $table." >&2
    return 1
  fi
