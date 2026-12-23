@@ -12,6 +12,10 @@ set -e
 case "$*" in
   "-4 route show default") cat "$MOCK_STATE/route4" 2>/dev/null || : ;;
   "-6 route show default") cat "$MOCK_STATE/route6" 2>/dev/null || : ;;
+  "-4 rule show") cat "$MOCK_STATE/rules4" 2>/dev/null || : ;;
+  "-6 rule show") cat "$MOCK_STATE/rules6" 2>/dev/null || : ;;
+  "-4 route show table 59000") cat "$MOCK_STATE/table59000" 2>/dev/null || : ;;
+  "-6 route show table 59000") cat "$MOCK_STATE/table59000" 2>/dev/null || : ;;
   *" route del "*) printf '%s\\n' "$*" >>"$MOCK_STATE/deletions" ;;
   *" rule del "*) printf '%s\\n' "$*" >>"$MOCK_STATE/deletions" ;;
   "-o -4 addr show dev "*)
@@ -34,8 +38,32 @@ export SINGBOX_BIN=/bin/true
 {
   printf 'OWNED_FILE=%q\nCONFIG_FILE=%q\nSINGBOX_BIN=%q\nENDPOINT_ALLOW4=true\nENDPOINT_ALLOW6=true\n' "$OWNED_FILE" "$CONFIG_FILE" "$SINGBOX_BIN"
   sed -n '/^probe_egress(){/,/^EGRESS_RUNTIME$/p' "$SCRIPT" | sed '$d'
+  sed -n '/^is_owned_resource(){/,/^}/p' "$SCRIPT"
+  sed -n '/^preflight(){/,/^}/p' "$SCRIPT"
 } >"$TMP/runtime.sh"
 SINGBOX_EGRESS_LIBRARY_ONLY=1 source "$TMP/runtime.sh"
+
+# Resource preflight must recognize named aliases from rt_tables, not only numeric IDs.
+export RT_TABLES_FILE="$MOCK_STATE/rt_tables"
+printf '59000 custom_egress\\n' >"$RT_TABLES_FILE"
+: >"$MOCK_STATE/rules4"
+: >"$MOCK_STATE/table59000"
+: >"$TMP/old-owned.tsv"
+preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"
+printf '100: from all lookup custom_egress\\n' >"$MOCK_STATE/rules4"
+if preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"; then
+  echo "preflight missed an existing rule referencing a named table alias" >&2
+  exit 1
+fi
+: >"$MOCK_STATE/rules4"
+printf 'default dev eth0 proto static\\n' >"$MOCK_STATE/table59000"
+if preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"; then
+  echo "preflight accepted a non-empty routing table" >&2
+  exit 1
+fi
+: >"$MOCK_STATE/table59000"
+printf '4|5898240|59000|19000|192.0.2.1|eth0|192.0.2.10\\n' >"$TMP/old-owned.tsv"
+preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"
 
 # Probe sockets must use the dedicated routing mark and selected source address.
 cat >"$TMP/bin/python3" <<'PYMOCK'
