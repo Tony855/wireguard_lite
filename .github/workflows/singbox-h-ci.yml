@@ -41,6 +41,7 @@ on:
       - 'tests/test-singbox-H-json-apply-e2e.py'
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-apply-lock.sh'
+      - 'tests/test-singbox-H-systemd-hardening.sh'
       - 'tests/test-singbox-H-config-model.py'
       - 'singbox-H.sh'
       - 'tests/check-singbox-H.sh'
@@ -70,7 +71,7 @@ jobs:
       - name: Bash syntax
         run: bash -n singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh tests/test-singbox-H-apply-lock.sh tests/test-singbox-H-systemd-hardening.sh
       - name: ShellCheck
-        run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh tests/test-singbox-H-apply-lock.sh
+        run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh tests/test-singbox-H-apply-lock.sh tests/test-singbox-H-systemd-hardening.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
       - name: Chinese terminal manager interaction tests
