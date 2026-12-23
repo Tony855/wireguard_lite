@@ -7,7 +7,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 write_release(){
   local file="$1" id="$2" version="$3"
-  printf 'ID=%s\\nVERSION_ID=%s\\n' "$id" "$version" >"$file"
+  printf 'ID=%s\nVERSION_ID=%s\n' "$id" "$version" >"$file"
 }
 expect_supported(){
   local id="$1" version="$2" file="$TMP/os-release"
@@ -37,4 +37,4 @@ expect_unsupported debian 11
 expect_unsupported debian 10
 expect_unsupported linuxmint 22
 expect_unsupported ubuntu rolling
-printf '%s\\n' 'singbox-H supported operating-system release tests passed'
+printf '%s\n' 'singbox-H supported operating-system release tests passed'
