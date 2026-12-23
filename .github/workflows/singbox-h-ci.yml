@@ -87,7 +87,7 @@ jobs:
       - name: systemd capability and sandbox hardening tests
         run: bash tests/test-singbox-H-systemd-hardening.sh
       - name: Optional real Linux network namespace egress integration
-        run: bash tests/integration/test-singbox-H-netns-egress.sh
+        run: sudo bash tests/integration/test-singbox-H-netns-egress.sh
       - name: Typed config model tests
         run: python3 tests/test-singbox-H-config-model.py
       - name: JSON CLI adapter tests
