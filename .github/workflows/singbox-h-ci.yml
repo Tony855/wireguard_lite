@@ -8,7 +8,9 @@ on:
       - 'docs/singbox-H-中文交互管理.md'
       - 'scripts/singbox-H-config-model.py'
       - 'scripts/singbox-H-config-cli.py'
+      - 'scripts/singbox-H-config-renderer.py'
       - 'tests/test-singbox-H-config-cli.py'
+      - 'tests/test-singbox-H-config-renderer.py'
       - 'tests/test-singbox-H-os-support.sh'
       - 'tests/test-singbox-H-json-preview.py'
       - 'tests/test-singbox-H-json-apply-e2e.py'
@@ -73,6 +75,8 @@ jobs:
         run: python3 tests/test-singbox-H-config-model.py
       - name: JSON CLI adapter tests
         run: python3 tests/test-singbox-H-config-cli.py
+      - name: Python protocol renderer tests
+        run: python3 tests/test-singbox-H-config-renderer.py
       - name: Download pinned sing-box config validator
         shell: bash
         run: |
