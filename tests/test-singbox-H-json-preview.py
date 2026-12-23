@@ -113,6 +113,8 @@ class JsonPreviewTests(unittest.TestCase):
 
     def test_preview_uses_python_renderer_for_wireguard_outbound_endpoint(self):
         data = model()
+        data["inbound"]["options"]["certificate_path"] = str(self.cert)
+        data["inbound"]["options"]["key_path"] = str(self.key)
         data["outbound"] = {
             "protocol": "wireguard",
             "options": {
