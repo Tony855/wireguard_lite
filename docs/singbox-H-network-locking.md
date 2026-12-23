@@ -38,3 +38,13 @@ Run:
 bash tests/test-singbox-H-apply-lock.sh
 bash tests/test-singbox-H-transaction.sh
 ```
+
+## Uninstall serialization
+
+Uninstall acquires the same apply lock before stopping units, cleaning owned routes,
+and deleting managed configuration and runtime data. If an apply is active, uninstall
+fails without changing service or filesystem state. The lock file and its parent
+state directory are deliberately retained as a small coordination anchor: deleting
+a file while its inode is locked would allow a concurrent process to create a new
+lock file and bypass the exclusion. All other contents of the state directory are
+removed.
