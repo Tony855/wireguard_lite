@@ -185,6 +185,50 @@ install_singbox(){
 validate_mode(){
  case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual."; esac
 }
+write_egress_units(){
+ cat >"$EGRESS_SERVICE" <<EOF
+[Unit]
+Description=sing-box-H dual-stack per-port policy routing
+After=network-online.target
+Wants=network-online.target
+Before=singbox-H.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=$EGRESS_SCRIPT
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=$CONFIG_DIR $STATE_DIR
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ cat >"$EGRESS_TIMER" <<EOF
+[Unit]
+Description=Retry singbox-H IPv4/IPv6 egress recovery
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+Persistent=true
+Unit=singbox-H-egress.service
+
+[Install]
+WantedBy=timers.target
+EOF
+ systemctl daemon-reload
+}
 prepare_egress(){
  local want4=false want6=false i mark table prio addr4 addr6 dev4="" gw4="" dev6="" gw6=""
  local -a a4=() a6=()
@@ -591,34 +635,7 @@ fi
 EGRESS_RUNTIME
  } >"$EGRESS_SCRIPT.new"
  chmod 0750 "$EGRESS_SCRIPT.new"
- cat >"$EGRESS_SERVICE" <<EOF
-[Unit]
-Description=sing-box-H dual-stack per-port policy routing
-After=network-online.target
-Wants=network-online.target
-Before=singbox-H.service
-
-[Service]
-Type=oneshot
-ExecStart=$EGRESS_SCRIPT
-
-[Install]
-WantedBy=multi-user.target
-EOF
- cat >"$EGRESS_TIMER" <<EOF
-[Unit]
-Description=Retry singbox-H IPv4/IPv6 egress recovery
-
-[Timer]
-OnBootSec=15s
-OnUnitActiveSec=30s
-Persistent=true
-Unit=singbox-H-egress.service
-
-[Install]
-WantedBy=timers.target
-EOF
- systemctl daemon-reload
+ write_egress_units
  EGRESS_WANT4="$want4" EGRESS_WANT6="$want6"
 }
 write_service(){
@@ -638,8 +655,17 @@ Restart=on-failure
 RestartSec=3
 LimitNOFILE=1048576
 NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 ProtectSystem=strict
 ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=$CONFIG_DIR $LOG_DIR $STATE_DIR
 
 [Install]
