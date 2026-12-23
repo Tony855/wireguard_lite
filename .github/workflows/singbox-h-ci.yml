@@ -7,6 +7,7 @@ on:
       - 'singbox-H-manager.sh'
       - 'docs/singbox-H-中文交互管理.md'
       - 'docs/singbox-H-python-renderer.md'
+      - 'docs/singbox-H-network-locking.md'
       - 'scripts/singbox-H-config-model.py'
       - 'scripts/singbox-H-config-cli.py'
       - 'scripts/singbox-H-config-renderer.py'
