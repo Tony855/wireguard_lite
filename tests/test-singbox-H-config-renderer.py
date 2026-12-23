@@ -19,7 +19,7 @@ def base_model(inbound="vless", outbound="direct"):
     inbound_options = {
         "mixed": {}, "socks": {}, "http": {},
         "vmess": {"uuid": "00000000-0000-4000-8000-000000000001"},
-        "vless": {"uuid": "00000000-0000-4000-8000-000000000001"},
+        "vless": {"uuid": "00000000-0000-4000-8000-000000000001", "certificate_path": "/etc/ssl/cert.pem", "key_path": "/etc/ssl/key.pem"},
         "trojan": {"password": "in-secret", "certificate_path": "/etc/ssl/cert.pem", "key_path": "/etc/ssl/key.pem"},
         "anytls": {"password": "in-secret", "certificate_path": "/etc/ssl/cert.pem", "key_path": "/etc/ssl/key.pem"},
         "shadowsocks": {"method": "aes-128-gcm", "password": "in-secret"},
