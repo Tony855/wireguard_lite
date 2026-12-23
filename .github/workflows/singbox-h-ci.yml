@@ -48,14 +48,26 @@ permissions:
 
 jobs:
   singbox-h-validation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        container:
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - debian:12
+          - debian:13
+    container:
+      image: ${{ matrix.container }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Install validation tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck jq openssl
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y shellcheck jq openssl
+      - name: Supported Ubuntu and Debian release checks
+        run: bash tests/test-singbox-H-os-support.sh
       - name: Bash syntax
         run: bash -n singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
       - name: ShellCheck
