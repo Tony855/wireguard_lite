@@ -16,8 +16,8 @@ case "$*" in
   "-6 rule show") cat "$MOCK_STATE/rules6" 2>/dev/null || : ;;
   "-4 route show table 59000") cat "$MOCK_STATE/table59000" 2>/dev/null || : ;;
   "-6 route show table 59000") cat "$MOCK_STATE/table59000" 2>/dev/null || : ;;
-  *" route del "*) printf '%s\\n' "$*" >>"$MOCK_STATE/deletions" ;;
-  *" rule del "*) printf '%s\\n' "$*" >>"$MOCK_STATE/deletions" ;;
+  *" route del "*) printf '%s\n' "$*" >>"$MOCK_STATE/deletions" ;;
+  *" rule del "*) printf '%s\n' "$*" >>"$MOCK_STATE/deletions" ;;
   "-o -4 addr show dev "*)
     dev="$6"; cat "$MOCK_STATE/addr4_$dev" 2>/dev/null || : ;;
   "-o -6 addr show dev "*)
@@ -45,24 +45,24 @@ SINGBOX_EGRESS_LIBRARY_ONLY=1 source "$TMP/runtime.sh"
 
 # Resource preflight must recognize named aliases from rt_tables, not only numeric IDs.
 export RT_TABLES_FILE="$MOCK_STATE/rt_tables"
-printf '59000 custom_egress\\n' >"$RT_TABLES_FILE"
+printf '59000 custom_egress\n' >"$RT_TABLES_FILE"
 : >"$MOCK_STATE/rules4"
 : >"$MOCK_STATE/table59000"
 : >"$TMP/old-owned.tsv"
 preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"
-printf '100: from all lookup custom_egress\\n' >"$MOCK_STATE/rules4"
+printf '100: from all lookup custom_egress\n' >"$MOCK_STATE/rules4"
 if preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"; then
   echo "preflight missed an existing rule referencing a named table alias" >&2
   exit 1
 fi
 : >"$MOCK_STATE/rules4"
-printf 'default dev eth0 proto static\\n' >"$MOCK_STATE/table59000"
+printf 'default dev eth0 proto static\n' >"$MOCK_STATE/table59000"
 if preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"; then
   echo "preflight accepted a non-empty routing table" >&2
   exit 1
 fi
 : >"$MOCK_STATE/table59000"
-printf '4|5898240|59000|19000|192.0.2.1|eth0|192.0.2.10\\n' >"$TMP/old-owned.tsv"
+printf '4|5898240|59000|19000|192.0.2.1|eth0|192.0.2.10\n' >"$TMP/old-owned.tsv"
 preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"
 
 # Probe sockets must use the dedicated routing mark and selected source address.
@@ -197,4 +197,4 @@ ROLLBACK
 cleanup_file "$TMP/rollback-resolved.tsv"
 grep -Fq -- '-4 route del default via 198.51.100.1 dev ens3 src 198.51.100.20 metric 100 proto 99 table 59020' "$MOCK_STATE/deletions"
 
-printf '%s\\n' 'WireGuard dynamic egress runtime and exact-cleanup simulation passed'
+printf '%s\n' 'WireGuard dynamic egress runtime and exact-cleanup simulation passed'
