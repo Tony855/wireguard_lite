@@ -891,29 +891,49 @@ PY
 }
 
 create_config(){
- local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6 wireguard_endpoint=""
+ local type="$INBOUND_TYPE" port="$START_PORT" count="$PORT_COUNT" i obj tag outbound mark addr4 addr6 wireguard_endpoint="" protocol_objects=""
  local -a inbounds=() outbounds=() rules=() endpoints=() a4=() a6=()
  local outbound_template
  WIREGUARD_NEEDS_BOOTSTRAP_DNS=false
- if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
-   wireguard_endpoint=$(build_wireguard_endpoint)
-   # Command substitution runs the builder in a subshell; derive the bootstrap
-   # requirement from its returned endpoint instead of relying on lost globals.
-   if jq -e 'has("domain_resolver")' <<<"$wireguard_endpoint" >/dev/null; then
-     WIREGUARD_NEEDS_BOOTSTRAP_DNS=true
+ if [[ -n "${CONFIG_MODEL_FILE:-}" ]]; then
+   protocol_objects=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-renderer.py" "$CONFIG_MODEL_FILE" \
+     --wireguard-routing-mark "$((MARK_BASE + PORT_COUNT))") || die "Python protocol rendering failed; no configuration was applied."
+   outbound_template=$(jq -c '.outbound_template' <<<"$protocol_objects")
+   wireguard_endpoint=$(jq -c '.wireguard_endpoint // empty' <<<"$protocol_objects")
+   if [[ -n "$wireguard_endpoint" ]]; then
+     if jq -e 'has("domain_resolver")' <<<"$wireguard_endpoint" >/dev/null; then
+       WIREGUARD_NEEDS_BOOTSTRAP_DNS=true
+     fi
+     endpoints+=("$wireguard_endpoint")
    fi
-   endpoints+=("$wireguard_endpoint")
+ else
+   if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
+     wireguard_endpoint=$(build_wireguard_endpoint)
+     # Command substitution runs the builder in a subshell; derive the bootstrap
+     # requirement from its returned endpoint instead of relying on lost globals.
+     if jq -e 'has("domain_resolver")' <<<"$wireguard_endpoint" >/dev/null; then
+       WIREGUARD_NEEDS_BOOTSTRAP_DNS=true
+     fi
+     endpoints+=("$wireguard_endpoint")
+   fi
+   if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
+     outbound_template=$(jq -n '{type:"direct",tag:"wg-peer-egress"}')
+   else
+     outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
+   fi
  fi
  if [[ "$OUTBOUND_TYPE" == wireguard ]]; then
-   outbound_template=$(jq -n '{type:"direct",tag:"wg-peer-egress"}')
    outbounds+=("$outbound_template")
- else
-   outbound_template=$(build_outbound_template "$OUTBOUND_TYPE")
  fi
  for ((i=0;i<count;i++)); do
    tag="in-$((10#$port+i))"; mark=$((MARK_BASE+i))
    if [[ "$INBOUND_TYPE" != wireguard ]]; then
-     obj=$(build_inbound "$type" "$((10#$port+i))")
+     if [[ -n "${CONFIG_MODEL_FILE:-}" ]]; then
+       obj=$(jq -c --argjson index "$i" '.inbounds[$index]' <<<"$protocol_objects")
+       [[ -n "$obj" && "$obj" != null ]] || die "Python renderer omitted inbound index $i."
+     else
+       obj=$(build_inbound "$type" "$((10#$port+i))")
+     fi
      inbounds+=("$obj")
    fi
    if [[ "$OUTBOUND_TYPE" == wireguard && "$INBOUND_TYPE" != wireguard ]]; then
@@ -1171,7 +1191,7 @@ main(){
  if [[ "${1:-}" == --preview-json ]]; then
    [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
    need python3; need jq
-   local normalized_model answers_json preview_dir
+   local normalized_model answers_json preview_dir CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || return 2
    BIN="${3:-$BIN}"
@@ -1199,7 +1219,7 @@ main(){
    root
    need python3
    need jq
-   local normalized_model answers_json
+   local normalized_model answers_json CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || die "JSON configuration validation failed; no system changes were made."
    answers_json=$(printf '%s' "$normalized_model" | python3 "$SCRIPT_DIR/scripts/singbox-H-config-cli.py" -) || die "JSON configuration cannot be represented by the existing builder; no system changes were made."
    LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
