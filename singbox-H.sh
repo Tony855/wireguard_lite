@@ -517,10 +517,16 @@ preflight(){
    echo "Refusing to use IPv$family routing table $table${table_name:+ ($table_name)} already referenced by a rule." >&2
    return 1
  fi
- table_routes=$(ip -"$family" route show table "$table") || {
-   echo "Unable to inspect IPv$family routing table $table; refusing allocation." >&2
-   return 1
- }
+ if ! table_routes=$(ip -"$family" route show table "$table" 2>&1); then
+   # iproute2 returns exit 1 for an uncreated table on some releases; that is
+   # an empty table, not an inspection failure. Other errors fail closed.
+   if [[ "$table_routes" == *"FIB table does not exist"* ]]; then
+     table_routes=""
+   else
+     echo "Unable to inspect IPv$family routing table $table; refusing allocation: $table_routes" >&2
+     return 1
+   fi
+ fi
  if [[ -n "$table_routes" ]]; then
    echo "Refusing to use non-empty IPv$family routing table $table." >&2
    return 1

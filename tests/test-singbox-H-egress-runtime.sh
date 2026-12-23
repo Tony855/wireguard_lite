@@ -14,7 +14,9 @@ case "$*" in
   "-6 route show default") cat "$MOCK_STATE/route6" 2>/dev/null || : ;;
   "-4 rule show") cat "$MOCK_STATE/rules4" 2>/dev/null || : ;;
   "-6 rule show") cat "$MOCK_STATE/rules6" 2>/dev/null || : ;;
-  "-4 route show table 59000") cat "$MOCK_STATE/table59000" 2>/dev/null || : ;;
+  "-4 route show table 59000")
+    if [[ -f "$MOCK_STATE/table59000" ]]; then cat "$MOCK_STATE/table59000"; else echo "Error: ipv4: FIB table does not exist." >&2; exit 1; fi
+    ;;
   "-6 route show table 59000") cat "$MOCK_STATE/table59000" 2>/dev/null || : ;;
   *" route del "*) printf '%s\n' "$*" >>"$MOCK_STATE/deletions" ;;
   *" rule del "*) printf '%s\n' "$*" >>"$MOCK_STATE/deletions" ;;
@@ -47,8 +49,11 @@ SINGBOX_EGRESS_LIBRARY_ONLY=1 source "$TMP/runtime.sh"
 export RT_TABLES_FILE="$MOCK_STATE/rt_tables"
 printf '59000 custom_egress\n' >"$RT_TABLES_FILE"
 : >"$MOCK_STATE/rules4"
-: >"$MOCK_STATE/table59000"
+rm -f "$MOCK_STATE/table59000"
 : >"$TMP/old-owned.tsv"
+# A not-yet-created policy table is empty on Linux/iproute2 and is safe to allocate.
+preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"
+: >"$MOCK_STATE/table59000"
 preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"
 printf '100: from all lookup custom_egress\n' >"$MOCK_STATE/rules4"
 if preflight 4 5898240 59000 19000 "$TMP/old-owned.tsv"; then
