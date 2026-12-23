@@ -35,14 +35,21 @@ server-side Linux resource and remains owned by the existing controller.
 
 ## Migration boundary
 
-This command currently renders protocol fragments only. It does **not** create
+The renderer is now used by both `--preview-json` and `--config-json`.
+Those entry points load the validated JSON model directly into the server
+controller; they no longer translate the model into a simulated sequence of
+interactive Bash answers.
+
+The renderer still produces protocol fragments only. It does **not** create
 the complete sing-box configuration, DNS bootstrap server, routing rules,
 egress address bindings, firewall policy, systemd units, or apply/rollback
-transaction. The existing Bash controller remains authoritative for those
-operations. The new renderer is not yet wired into `--preview-json` or
-`--config-json`; that integration is a later migration step after the fragment
-output is compared against the existing generated configuration and validated
-with the pinned sing-box binary.
+transaction. The Bash controller remains authoritative for those operations.
+Interactive terminal configuration also remains on the original Bash builders
+for compatibility.
+
+`scripts/singbox-H-config-cli.py` is retained as a standalone legacy-builder
+compatibility adapter and regression-tested, but it is no longer in the live
+JSON validate/preview/apply path.
 
 ## Tests
 
