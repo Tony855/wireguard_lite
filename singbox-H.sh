@@ -570,6 +570,8 @@ apply(){
  trap - ERR
 }
 if [[ "${SINGBOX_EGRESS_LIBRARY_ONLY:-0}" != 1 ]]; then
+ exec 9>"${OWNED_FILE}.lock"
+ flock -n 9 || exit 0
  case "${1:-start}" in cleanup) cleanup ;; start) apply ;; *) exit 2 ;; esac
 fi
 EGRESS_RUNTIME
