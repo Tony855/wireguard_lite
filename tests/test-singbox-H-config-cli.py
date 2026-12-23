@@ -67,6 +67,10 @@ class ConfigCliAdapterTests(unittest.TestCase):
             "198.51.100.10", "51820",
             "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
             "", "0.0.0.0/0",
+            "00000000-0000-4000-8000-000000000001", "/ws",
+            "/etc/ssl/cert.pem", "/etc/ssl/key.pem",
+            "00000000-0000-4000-8000-000000000001", "/ws",
+            "/etc/ssl/cert.pem", "/etc/ssl/key.pem",
         ])
 
     def test_rejects_newlines_before_builders_read_prompt_stream(self):
