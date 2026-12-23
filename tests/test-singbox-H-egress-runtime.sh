@@ -73,6 +73,11 @@ exit "${MOCK_PROBE_RESULT:-0}"
 PYMOCK
 chmod +x "$TMP/bin/python3"
 export PROBE_STATE_FILE="$TMP/probe-state.tsv"
+legacy_state="$TMP/legacy-probe-state.tsv"
+printf '4|5898260|2|failed|2026-12-01T00:00:00Z|true\\n' >"$legacy_state"
+PROBE_STATE_FILE="$legacy_state"
+[[ "$(probe_success_count 4 5898260)" == 0 ]]
+PROBE_STATE_FILE="$TMP/probe-state.tsv"
 export PROBE_TARGETS4="192.0.2.1:443"
 export PROBE_TARGETS6="[2001:db8::1]:443"
 export PROBE_FAILURE_THRESHOLD=2
