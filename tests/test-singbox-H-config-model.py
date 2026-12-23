@@ -102,6 +102,28 @@ class ConfigModelTests(unittest.TestCase):
         with self.assertRaisesRegex(MODULE.ModelError, "missing required fields: server_port"):
             MODULE.validate_model(model)
 
+    def test_password_only_inbound_protocol_does_not_require_username(self):
+        model = valid_model()
+        model["inbound"]["protocol"] = "shadowsocks"
+        model["inbound"]["options"] = {"method": "aes-128-gcm", "password": "secret"}
+        self.assertEqual(MODULE.validate_model(model)["inbound"]["options"]["password"], "secret")
+
+    def test_password_only_outbound_protocol_does_not_require_username(self):
+        model = valid_model()
+        model["outbound"] = {
+            "protocol": "shadowsocks",
+            "options": {"server": "proxy.example", "server_port": 8388,
+                        "method": "aes-128-gcm", "password": "secret"},
+        }
+        self.assertEqual(MODULE.validate_model(model)["outbound"]["options"]["password"], "secret")
+
+    def test_username_authentication_still_requires_password(self):
+        model = valid_model()
+        model["inbound"]["protocol"] = "socks"
+        model["inbound"]["options"] = {"username": "alice"}
+        with self.assertRaisesRegex(MODULE.ModelError, "provided together"):
+            MODULE.validate_model(model)
+
     def test_outbound_username_password_must_be_paired(self):
         model = valid_model()
         model["outbound"] = {
