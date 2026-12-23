@@ -200,7 +200,7 @@ def _validate_protocol_options(protocol: str, options: Any, name: str, schemas: 
             raise ModelError(f"{name}.options.flow is unsupported")
         if result.get("tls_enabled") is False:
             raise ModelError(f"{name}.options.flow requires TLS")
-    if ("username" in result) != ("password" in result):
+    if "username" in allowed and ("username" in result) != ("password" in result):
         raise ModelError(f"{name}.options username and password must be provided together")
     if name == "inbound" and protocol in {"trojan", "vless", "hysteria2", "tuic", "anytls"}:
         for field in ("certificate_path", "key_path"):
