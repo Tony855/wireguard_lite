@@ -41,6 +41,38 @@ class ConfigCliAdapterTests(unittest.TestCase):
             "00000000-0000-4000-8000-000000000001", "/ws", "/etc/ssl/cert.pem", "/etc/ssl/key.pem",
         ])
 
+    def test_wireguard_outbound_does_not_inject_inbound_peer_count_prompt(self):
+        model = base_model()
+        model["outbound"] = {
+            "protocol": "wireguard",
+            "options": {
+                "private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "addresses": ["10.66.0.2/32"],
+                "mtu": 1408,
+                "keepalive": 25,
+                "peers": [{
+                    "address": "198.51.100.10",
+                    "port": 51820,
+                    "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+                    "allowed_ips": ["0.0.0.0/0"],
+                }],
+            },
+        }
+        normalized = ADAPTER.MODEL.validate_model(model)
+        answers = ADAPTER.answers_for(normalized)
+        self.assertEqual(answers, [
+            "vless", "443", "2", "wireguard", "",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "10.66.0.2/32", "", "1408", "25",
+            "198.51.100.10", "51820",
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "", "0.0.0.0/0",
+            "00000000-0000-4000-8000-000000000001", "/ws",
+            "/etc/ssl/cert.pem", "/etc/ssl/key.pem",
+            "00000000-0000-4000-8000-000000000001", "/ws",
+            "/etc/ssl/cert.pem", "/etc/ssl/key.pem",
+        ])
+
     def test_rejects_newlines_before_builders_read_prompt_stream(self):
         model = base_model()
         model["inbound"]["options"]["uuid"] = "valid-prefix\nmalicious-answer"

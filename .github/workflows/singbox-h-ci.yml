@@ -9,6 +9,7 @@ on:
       - 'scripts/singbox-H-config-model.py'
       - 'scripts/singbox-H-config-cli.py'
       - 'tests/test-singbox-H-config-cli.py'
+      - 'tests/test-singbox-H-os-support.sh'
       - 'tests/test-singbox-H-json-preview.py'
       - 'tests/test-singbox-H-json-apply-e2e.py'
       - 'tests/test-singbox-H-transaction.sh'
@@ -56,10 +57,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck jq openssl
+      - name: Supported Ubuntu and Debian release checks
+        run: bash tests/test-singbox-H-os-support.sh
       - name: Bash syntax
-        run: bash -n singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
+        run: bash -n singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
       - name: ShellCheck
-        run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
+        run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
       - name: Chinese terminal manager interaction tests
@@ -117,3 +120,27 @@ jobs:
         run: |
           git fetch origin main --depth=1
           test "$(git rev-parse FETCH_HEAD:mihomoH-ipv6.sh)" = "$(git rev-parse HEAD:mihomoH-ipv6.sh)"
+
+  os-compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - debian:12
+          - debian:13
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate on ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/workspace" -w /workspace "${{ matrix.image }}" bash -lc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y shellcheck jq openssl
+            bash tests/test-singbox-H-os-support.sh
+            bash -n singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh
+            shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh
+          '

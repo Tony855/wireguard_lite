@@ -2,6 +2,17 @@
 
 本管理器是 SSH/终端菜单，不提供 Web 面板。它只管理独立的 singbox-H 服务，不修改 Mihomo。
 
+## 支持的操作系统
+
+APT 安装方式支持以下发行版及更新版本：
+
+- Ubuntu 22.04 LTS 及更新版本（例如 24.04 LTS）。
+- Debian 12 及更新版本（例如 Debian 13）。
+
+Ubuntu 20.04、Debian 11 及更早版本不在支持范围内。安装前会读取 `/etc/os-release` 检查发行版和版本；不符合最低版本要求时会停止 APT 安装，不会继续修改系统。其他使用 APT 的衍生发行版暂不自动视为兼容系统。
+
+使用 `dnf` 或 `yum` 的发行版仍走原有包管理器分支，但尚未纳入上述 Ubuntu/Debian CI 兼容矩阵。
+
 ## 安装与启动
 
 将 `singbox-H-manager.sh` 和 `singbox-H.sh` 放在同一目录：
