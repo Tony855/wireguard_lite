@@ -66,7 +66,8 @@ def answers_for(model: dict) -> list[str]:
         ])
         wg = iopt if itype == "wireguard" else oopt
         peers = wg["peers"]
-        answers.append(str(len(peers)) if itype == "wireguard" and otype != "wireguard" else "1")
+        if itype == "wireguard":
+            answers.append(str(len(peers)))
         for peer in peers:
             answers.extend([
                 safe(peer.get("address", ""), "peer.address"),
