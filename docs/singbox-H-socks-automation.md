@@ -37,10 +37,10 @@ python3 scripts/singbox-H-socks-port-allocator.py release --state-file /var/lib/
 
 ## Shared transaction lock descriptor (integration primitive)
 
-The allocator now accepts an optional inherited lock descriptor for a higher-level
-transaction coordinator. This lets a future coordinator hold one lock across
-allocation, config apply, registry updates, and export publication without the
-allocator creating or releasing its independent `.lock` file:
+The allocator accepts an inherited lock descriptor. The SOCKS5 provisioner now
+opens and holds the same `/var/lib/singbox-H/apply.lock` used by the core, then
+passes that descriptor to allocation and the core apply process. The lock remains
+held by the provisioner through client export publication:
 
 ```bash
 # Example only: FD 9 must already refer to the coordinator's locked apply.lock.
@@ -50,17 +50,17 @@ python3 scripts/singbox-H-socks-port-allocator.py allocate \\
   --listen-address 0.0.0.0 --lock-fd 9
 ```
 
-The descriptor must be inherited by the allocator process. The allocator checks
-that it refers to a regular file, uses the same open file description for flock,
-and never closes the caller-owned descriptor. The coordinator remains responsible
-for acquiring the lock before invoking the allocator and releasing it only after
-its complete transaction has committed or rolled back.
+The descriptor must be inherited by each child process. The allocator validates
+that it references a regular file and does not close it. `singbox-H.sh` validates
+the inherited descriptor and joins the same flock/open-file-description instead
+of opening a second lock. The provisioner owns the descriptor and releases it only
+after export has finished.
 
-**This is an integration primitive, not yet a unified transaction.** The current
-provisioner does not pass a shared descriptor, and `singbox-H.sh` does not yet
-accept an inherited apply lock or include allocator state and client exports in
-its transaction snapshot. Do not treat the optional flag as making provisioning
-atomic. The existing independent-lock behavior remains the default.
+**This is shared serialization, not yet a complete rollback transaction.** The
+core still snapshots its own config/routing/service files, but allocator state and
+client export directories are not yet included in the same rollback snapshot.
+If client export fails after a successful server apply, the active listener and
+allocation are retained for recovery. Multi-service CRUD remains disabled.
 
 ## Managed bootstrap command
 
@@ -85,9 +85,9 @@ rather than silently releasing a live port.
 
 The Chinese manager exposes this as menu item 12. The bootstrap also sets a
 guard checked only after the main controller has acquired its apply lock, closing
-the check-then-apply race with another config writer. The allocator itself still
-has a separate lock; allocation-state snapshot/commit/rollback must move under
-the main transaction before enabling multi-service create/update/delete.
+the check-then-apply race with another config writer. The allocator now participates in the same apply lock as the core. Allocation-state
+and client-export snapshot/commit/rollback still need to be added before enabling
+multi-service create/update/delete.
 
 ## Client configuration export
 

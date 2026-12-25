@@ -2,6 +2,7 @@
 """Regression tests for SOCKS5 allocation and client export helpers."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import socket
@@ -14,9 +15,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOCATOR = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
 EXPORTER = ROOT / "scripts" / "singbox-H-socks-client-export.py"
+PROVISIONER_PATH = ROOT / "scripts" / "singbox-H-socks-provision.py"
+SPEC = __import__("importlib.util", fromlist=["spec_from_file_location"])
+PROVISIONER_SPEC = SPEC.spec_from_file_location("socks_provisioner_under_test", PROVISIONER_PATH)
+PROVISIONER = SPEC.module_from_spec(PROVISIONER_SPEC)
+PROVISIONER_SPEC.loader.exec_module(PROVISIONER)
 
 
 class SocksAutomationTests(unittest.TestCase):
+    def test_provisioner_acquires_shared_apply_lock_and_rejects_concurrent_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            fd = PROVISIONER.open_transaction_lock(state_dir)
+            contender = os.open(state_dir / "apply.lock", os.O_RDWR)
+            try:
+                with self.assertRaises(ValueError):
+                    PROVISIONER.open_transaction_lock(state_dir)
+                # The provisioner retains ownership until its caller closes fd.
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(contender)
+                os.close(fd)
+            retry_fd = PROVISIONER.open_transaction_lock(state_dir)
+            os.close(retry_fd)
+
     def test_port_allocation_is_stable_and_increments(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "ports.json"

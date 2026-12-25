@@ -1146,6 +1146,18 @@ TRANSACTION_COMMITTED=false
 acquire_apply_lock(){
  mkdir -p "$STATE_DIR"
  command -v flock >/dev/null 2>&1 || { log ERROR "flock is required for safe concurrent apply control."; return 1; }
+ if [[ -n "${SINGBOX_H_APPLY_LOCK_FD:-}" ]]; then
+   [[ "$SINGBOX_H_APPLY_LOCK_FD" =~ ^[0-9]+$ ]] || { log ERROR "Inherited apply lock descriptor is invalid."; return 1; }
+   [[ -e "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" ]] || { log ERROR "Inherited apply lock descriptor is not open."; return 1; }
+   [[ "$(stat -Lc '%F' "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" 2>/dev/null)" == "regular file" ]] || { log ERROR "Inherited apply lock descriptor must reference a regular file."; return 1; }
+   APPLY_LOCK_FD="$SINGBOX_H_APPLY_LOCK_FD"
+   if ! flock -n "$APPLY_LOCK_FD"; then
+     APPLY_LOCK_FD=""
+     log ERROR "Inherited apply lock is held by another transaction."
+     return 1
+   fi
+   return 0
+ fi
  exec {APPLY_LOCK_FD}>"$STATE_DIR/apply.lock" || return 1
  chmod 0600 "$STATE_DIR/apply.lock"
  if ! flock -n "$APPLY_LOCK_FD"; then
