@@ -49,14 +49,16 @@ def _port(value: Any, name: str) -> int:
 
 
 INBOUND_OPTION_SCHEMAS = {
-    "mixed": ({"username", "password"}, set()), "socks": ({"username", "password"}, set()),
-    "http": ({"username", "password"}, set()),
-    "vmess": ({"uuid", "websocket_path"}, {"uuid"}), "vless": ({"uuid", "websocket_path", "certificate_path", "key_path"}, {"uuid"}),
-    "trojan": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
-    "anytls": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
-    "shadowsocks": ({"method", "password"}, {"method", "password"}),
-    "hysteria2": ({"password", "certificate_path", "key_path"}, {"password", "certificate_path", "key_path"}),
-    "tuic": ({"uuid", "password", "certificate_path", "key_path"}, {"uuid", "password", "certificate_path", "key_path"}),
+    "mixed": ({"username", "password", "users"}, set()),
+    "socks": ({"username", "password", "users"}, set()),
+    "http": ({"username", "password", "users"}, set()),
+    "vmess": ({"uuid", "users", "websocket_path"}, set()),
+    "vless": ({"uuid", "users", "websocket_path", "certificate_path", "key_path"}, set()),
+    "trojan": ({"password", "users", "certificate_path", "key_path"}, {"certificate_path", "key_path"}),
+    "anytls": ({"password", "users", "certificate_path", "key_path"}, {"certificate_path", "key_path"}),
+    "shadowsocks": ({"method", "password", "users"}, {"method"}),
+    "hysteria2": ({"password", "users", "certificate_path", "key_path"}, {"certificate_path", "key_path"}),
+    "tuic": ({"uuid", "password", "users", "certificate_path", "key_path"}, {"certificate_path", "key_path"}),
 }
 OUTBOUND_OPTION_SCHEMAS = {
     "direct": (set(), set()),
@@ -182,6 +184,40 @@ def _validate_wireguard_options(options: Any, name: str) -> dict:
     return normalized
 
 
+def _validate_inbound_users(protocol: str, users: Any, name: str) -> list[dict]:
+    if not isinstance(users, list) or not 1 <= len(users) <= 256:
+        raise ModelError(f"{name}.options.users must contain 1 to 256 users")
+    fields = {
+        "mixed": ({"username", "password"}, {"username", "password"}),
+        "socks": ({"username", "password"}, {"username", "password"}),
+        "http": ({"username", "password"}, {"username", "password"}),
+        "vmess": ({"name", "uuid"}, {"name", "uuid"}),
+        "vless": ({"name", "uuid"}, {"name", "uuid"}),
+        "shadowsocks": ({"name", "password"}, {"name", "password"}),
+        "trojan": ({"name", "password"}, {"name", "password"}),
+        "hysteria2": ({"name", "password"}, {"name", "password"}),
+        "tuic": ({"name", "uuid", "password"}, {"name", "uuid", "password"}),
+        "anytls": ({"name", "password"}, {"name", "password"}),
+    }
+    allowed, required = fields[protocol]
+    normalized, identities = [], set()
+    for index, raw in enumerate(users, 1):
+        label = f"{name}.options.users[{index}]"
+        user = _object(raw, label, allowed, required)
+        item = {}
+        for field in required:
+            value = user[field]
+            if not isinstance(value, str) or not value.strip():
+                raise ModelError(f"{label}.{field} must be a non-empty string")
+            item[field] = value.strip()
+        identity = item.get("username") or item.get("name")
+        if identity in identities:
+            raise ModelError(f"{name}.options.users contains duplicate identity: {identity}")
+        identities.add(identity)
+        normalized.append(item)
+    return normalized
+
+
 def _validate_protocol_options(protocol: str, options: Any, name: str, schemas: dict) -> dict:
     if protocol == "wireguard":
         return _validate_wireguard_options(options, name)
@@ -202,10 +238,28 @@ def _validate_protocol_options(protocol: str, options: Any, name: str, schemas: 
             raise ModelError(f"{name}.options.flow requires TLS")
     if "username" in allowed and ("username" in result) != ("password" in result):
         raise ModelError(f"{name}.options username and password must be provided together")
-    if name == "inbound" and protocol in {"trojan", "vless", "hysteria2", "tuic", "anytls"}:
-        for field in ("certificate_path", "key_path"):
-            if field in result and not result[field].startswith("/"):
-                raise ModelError(f"{name}.options.{field} must be an absolute path")
+    if name == "inbound":
+        legacy_required = {
+            "vmess": {"uuid"}, "vless": {"uuid"},
+            "trojan": {"password", "certificate_path", "key_path"},
+            "anytls": {"password", "certificate_path", "key_path"},
+            "shadowsocks": {"method", "password"},
+            "hysteria2": {"password", "certificate_path", "key_path"},
+            "tuic": {"uuid", "password", "certificate_path", "key_path"},
+        }.get(protocol, set())
+        if "users" in result:
+            credential_fields = {"username", "password", "uuid"}
+            if credential_fields.intersection(result):
+                raise ModelError(f"{name}.options.users cannot be combined with legacy single-user credential fields")
+            result["users"] = _validate_inbound_users(protocol, result["users"], name)
+        else:
+            missing = legacy_required - set(result)
+            if missing:
+                raise ModelError(f"{name}.options is missing required fields for {protocol}: {', '.join(sorted(missing))}")
+        if protocol in {"trojan", "vless", "hysteria2", "tuic", "anytls"}:
+            for field in ("certificate_path", "key_path"):
+                if field in result and not result[field].startswith("/"):
+                    raise ModelError(f"{name}.options.{field} must be an absolute path")
     return dict(result)
 
 
