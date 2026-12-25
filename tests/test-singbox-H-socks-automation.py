@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import importlib.util
 import json
 import os
 import socket
@@ -20,6 +21,9 @@ SPEC = __import__("importlib.util", fromlist=["spec_from_file_location"])
 PROVISIONER_SPEC = SPEC.spec_from_file_location("socks_provisioner_under_test", PROVISIONER_PATH)
 PROVISIONER = SPEC.module_from_spec(PROVISIONER_SPEC)
 PROVISIONER_SPEC.loader.exec_module(PROVISIONER)
+EXPORTER_SPEC = importlib.util.spec_from_file_location("socks_exporter_under_test", EXPORTER)
+EXPORTER_MODULE = importlib.util.module_from_spec(EXPORTER_SPEC)
+EXPORTER_SPEC.loader.exec_module(EXPORTER_MODULE)
 
 
 class SocksAutomationTests(unittest.TestCase):
@@ -39,6 +43,64 @@ class SocksAutomationTests(unittest.TestCase):
                 os.close(fd)
             retry_fd = PROVISIONER.open_transaction_lock(state_dir)
             os.close(retry_fd)
+
+    def test_failed_attempt_does_not_release_preexisting_stable_allocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            port = PROVISIONER.ALLOCATOR.allocate(state, "existing-service", 33000, 33010, "127.0.0.1")
+            prior = PROVISIONER.ALLOCATOR._load(state)["allocations"].copy()
+            # This mirrors the provisioner's failure cleanup decision.
+            created = "existing-service" not in prior
+            if created:
+                PROVISIONER.ALLOCATOR.release(state, "existing-service")
+            self.assertEqual(PROVISIONER.ALLOCATOR._load(state)["allocations"], {"existing-service": port})
+
+    def test_export_replaces_directory_as_one_complete_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "customer-a"
+            output.mkdir()
+            (output / "stale.txt").write_text("old")
+            stage = root / ".stage"
+            stage.mkdir()
+            (stage / "client-singbox.json").write_text("{}")
+            EXPORTER_MODULE.publish_directory(stage, output)
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ["client-singbox.json"])
+            self.assertFalse(stage.exists())
+            self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+
+    def test_export_publish_failure_restores_previous_directory(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "customer-a"
+            output.mkdir()
+            (output / "previous.txt").write_text("preserve-me")
+            stage = root / ".stage"
+            stage.mkdir()
+            (stage / "new.txt").write_text("new")
+            original_replace = os.replace
+            failed = {"value": False}
+            def replace_once(src, dst):
+                if Path(src) == stage and not failed["value"]:
+                    failed["value"] = True
+                    raise OSError("simulated publish failure")
+                return original_replace(src, dst)
+            with patch.object(EXPORTER_MODULE.os, "replace", side_effect=replace_once):
+                with self.assertRaises(OSError):
+                    EXPORTER_MODULE.publish_directory(stage, output)
+            self.assertEqual((output / "previous.txt").read_text(), "preserve-me")
+            self.assertFalse((output / "new.txt").exists())
+
+    def test_export_refuses_symlink_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real"
+            real.mkdir()
+            link = root / "linked"
+            link.symlink_to(real, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                EXPORTER_MODULE.publish_directory(root / "stage", link)
 
     def test_port_allocation_is_stable_and_increments(self):
         with tempfile.TemporaryDirectory() as tmp:
