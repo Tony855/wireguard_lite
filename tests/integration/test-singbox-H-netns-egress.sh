@@ -38,14 +38,16 @@ if ! ip link add "$HOST_IF" type veth peer name "$NS_IF" 2>/dev/null; then
 fi
 ip link set "$NS_IF" netns "$NS"
 ip addr add 198.18.0.1/30 dev "$HOST_IF"
-ip -6 addr add fd18::1/64 dev "$HOST_IF"
+ip -6 addr add fd18::1/64 dev "$HOST_IF" nodad
 ip link set "$HOST_IF" up
 ip -n "$NS" addr add 198.18.0.2/30 dev "$NS_IF"
-ip -n "$NS" -6 addr add fd18::2/64 dev "$NS_IF"
+ip -n "$NS" -6 addr add fd18::2/64 dev "$NS_IF" nodad
 ip -n "$NS" link set lo up
 ip -n "$NS" link set "$NS_IF" up
 ip -n "$NS" route add default via 198.18.0.1 dev "$NS_IF"
 ip -n "$NS" -6 route add default dev "$NS_IF"
+ip -n "$NS" -6 addr show dev "$NS_IF" scope global | grep -q "fd18::2/64"
+ip -n "$NS" -6 route show default | grep -q "dev $NS_IF"
 
 # Build a real egress worker with dynamic IPv4 and IPv6 resources. The test
 # prefixes are confined to the veth pair and never replace the host routes.
