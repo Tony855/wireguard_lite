@@ -164,7 +164,8 @@ install_dependencies(){
 install_singbox(){
  (
    set -Eeuo pipefail
-   local arch asset url tmp version release_json expected_sha extracted
+   local arch asset url tmp version release_json expected_sha extracted target
+   target="${1:-$BIN}"
    case "$(uname -m)" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) die "Unsupported CPU architecture: $(uname -m)";; esac
    if [[ -n "$SINGBOX_VERSION" ]]; then
      version="$SINGBOX_VERSION"
@@ -185,10 +186,53 @@ install_singbox(){
    tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"
    extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
    [[ -n "$extracted" ]] || die "sing-box executable not found in release archive."
-   install -m 0755 "$extracted" "$BIN"
-   "$BIN" version
+   install -m 0755 "$extracted" "$target"
+   "$target" version
  )
 }
+
+upgrade_singbox(){
+ (
+   set -Eeuo pipefail
+   root
+   need curl; need jq; need sha256sum; need tar; need flock; need systemctl
+   [[ -x "$BIN" ]] || die "Current sing-box binary is missing; run install first."
+   [[ -s "$CONFIG_FILE" ]] || die "No active config found; refusing an unvalidated binary upgrade."
+   acquire_apply_lock || die "Another singbox-H operation is active; upgrade was not started."
+   local tmp_dir candidate backup was_active=false old_version new_version
+   tmp_dir=$(mktemp -d "$(dirname "$BIN")/.singbox-H-upgrade.XXXXXX")
+   trap 'release_apply_lock; rm -rf -- "$tmp_dir"' EXIT
+   candidate="$tmp_dir/sing-box.new"
+   backup="$tmp_dir/sing-box.previous"
+   old_version=$("$BIN" version 2>&1 | head -n 1)
+   install_singbox "$candidate"
+   "$candidate" check -c "$CONFIG_FILE" || die "Downloaded sing-box binary rejected the current config; active binary was not changed."
+   new_version=$("$candidate" version 2>&1 | head -n 1)
+   if [[ "$old_version" == "$new_version" ]]; then
+     log INFO "sing-box is already at $new_version; no replacement needed."
+     return 0
+   fi
+   cp -a -- "$BIN" "$backup"
+   systemctl is-active --quiet singbox-H.service && was_active=true || :
+   # Replace atomically on the same filesystem; the old executable remains available for rollback.
+   mv -f -- "$candidate" "$BIN"
+   if [[ "$was_active" == true ]]; then
+     if ! systemctl restart singbox-H.service || ! systemctl is-active --quiet singbox-H.service; then
+       log ERROR "New sing-box failed to restart; restoring the previous executable."
+       install -m 0755 "$backup" "$tmp_dir/sing-box.restore"
+       mv -f -- "$tmp_dir/sing-box.restore" "$BIN"
+       if systemctl restart singbox-H.service && systemctl is-active --quiet singbox-H.service; then
+         log WARN "Previous sing-box binary restored and service is active."
+       else
+         log ERROR "Previous binary was restored, but service recovery failed; inspect journalctl -u singbox-H."
+       fi
+       return 1
+     fi
+   fi
+   log INFO "sing-box upgraded: $old_version -> $new_version."
+ )
+}
+
 validate_mode(){
  case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual."; esac
 }
@@ -1341,6 +1385,7 @@ main(){
    --version) echo "$VERSION"; return;;
    status) status; return;;
    uninstall) uninstall; return;;
+   upgrade) upgrade_singbox; return;;
  esac
  local JSON_MODEL_MODE=false
  if [[ "${1:-}" == --model-json ]]; then
