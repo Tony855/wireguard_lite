@@ -71,6 +71,59 @@ class ProtocolRendererTests(unittest.TestCase):
         self.assertEqual(obj["tls"], {"enabled": True, "certificate_path": "/etc/ssl/cert.pem",
                                       "key_path": "/etc/ssl/key.pem"})
 
+    def test_renders_multiple_users_for_every_supported_proxy_inbound(self):
+        cases = {
+            "mixed": [{"username": "alice", "password": "a-secret"},
+                      {"username": "bob", "password": "b-secret"}],
+            "socks": [{"username": "alice", "password": "a-secret"},
+                      {"username": "bob", "password": "b-secret"}],
+            "http": [{"username": "alice", "password": "a-secret"},
+                     {"username": "bob", "password": "b-secret"}],
+            "vmess": [{"name": "alice", "uuid": "00000000-0000-4000-8000-000000000001"},
+                      {"name": "bob", "uuid": "00000000-0000-4000-8000-000000000002"}],
+            "vless": [{"name": "alice", "uuid": "00000000-0000-4000-8000-000000000001"},
+                      {"name": "bob", "uuid": "00000000-0000-4000-8000-000000000002"}],
+            "shadowsocks": [{"name": "alice", "password": "a-secret"},
+                            {"name": "bob", "password": "b-secret"}],
+            "trojan": [{"name": "alice", "password": "a-secret"},
+                       {"name": "bob", "password": "b-secret"}],
+            "hysteria2": [{"name": "alice", "password": "a-secret"},
+                          {"name": "bob", "password": "b-secret"}],
+            "tuic": [{"name": "alice", "uuid": "00000000-0000-4000-8000-000000000001", "password": "a-secret"},
+                     {"name": "bob", "uuid": "00000000-0000-4000-8000-000000000002", "password": "b-secret"}],
+            "anytls": [{"name": "alice", "password": "a-secret"},
+                       {"name": "bob", "password": "b-secret"}],
+        }
+        for protocol, users in cases.items():
+            with self.subTest(protocol=protocol):
+                model = base_model(inbound=protocol)
+                options = model["inbound"]["options"]
+                options.pop("username", None)
+                options.pop("password", None)
+                options.pop("uuid", None)
+                options["users"] = users
+                rendered = RENDERER.render_protocol_objects(model)["inbounds"][0]
+                self.assertEqual(len(rendered["users"]), 2)
+                self.assertEqual(rendered["users"][0]["name"] if "name" in rendered["users"][0]
+                                 else rendered["users"][0]["username"], "alice")
+                self.assertEqual(rendered["users"][1]["name"] if "name" in rendered["users"][1]
+                                 else rendered["users"][1]["username"], "bob")
+
+    def test_rejects_duplicate_or_mixed_legacy_user_credentials(self):
+        model = base_model(inbound="socks")
+        model["inbound"]["options"] = {"users": [
+            {"username": "alice", "password": "a"},
+            {"username": "alice", "password": "b"},
+        ]}
+        with self.assertRaisesRegex(RENDERER.MODEL.ModelError, "duplicate identity"):
+            RENDERER.render_protocol_objects(model)
+        model["inbound"]["options"] = {
+            "username": "legacy", "password": "secret",
+            "users": [{"username": "alice", "password": "a"}],
+        }
+        with self.assertRaisesRegex(RENDERER.MODEL.ModelError, "cannot be combined"):
+            RENDERER.render_protocol_objects(model)
+
     def test_renders_websocket_and_vmess_compatibility_fields(self):
         model = base_model(inbound="vmess")
         model["inbound"]["options"]["websocket_path"] = "ws-path"
