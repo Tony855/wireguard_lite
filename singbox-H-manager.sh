@@ -191,7 +191,8 @@ main() {
       8) run_menu_action show_logs ;;
       9) run_menu_action backup_config; pause_menu ;;
       10) run_menu_action uninstall_service; pause_menu ;;
-      11) run_menu_action upgrade_service; pause_menu ;;\n      12) run_menu_action create_socks5_bootstrap; pause_menu ;;
+      11) run_menu_action upgrade_service; pause_menu ;;
+      12) run_menu_action create_socks5_bootstrap; pause_menu ;;
       0) say '已退出管理菜单。'; break ;;
       *) say "${YELLOW}无效选项，请输入 0 到 12。${RESET}"; sleep 1 ;;
     esac
