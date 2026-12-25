@@ -54,7 +54,7 @@ show_menu() {
   printf '%s\n' '  1. 新建 / 修改服务配置（交互式向导）'
   printf '%s\n' '  2. 查看当前配置（敏感信息仅在本机终端显示）'
   printf '%s\n' '  3. 校验当前 JSON 配置'
-  printf '%s\n' '  4. 查看服务状态与 WireGuard 诊断'
+  printf '%s\n' '  4. 查看代理服务状态与网络出口诊断'
   printf '%s\n' '  5. 启动服务'
   printf '%s\n' '  6. 重启服务'
   printf '%s\n' '  7. 停止服务'
@@ -62,6 +62,7 @@ show_menu() {
   printf '%s\n' '  9. 备份当前配置'
   printf '%s\n' ' 10. 卸载 singbox-H（会二次确认）'
   printf '%s\n' ' 11. 升级 sing-box 核心程序（校验失败自动回滚）'
+  printf '%s\n' ' 12. 创建 SOCKS5 服务（自动分配端口和全局凭据；仅限空配置初始化）'
   printf '%s\n' '  0. 退出'
   printf '%s\n' '------------------------------------------------------------'
 }
@@ -142,6 +143,16 @@ upgrade_service() {
   say '将下载并校验 sing-box 新版本；先校验当前配置，再原子替换二进制。若服务启动失败，将恢复旧版本。'
   bash "$CORE_SCRIPT" upgrade
 }
+create_socks5_bootstrap() {
+  local helper="$SCRIPT_DIR/scripts/singbox-H-socks-provision.py" service_id server
+  [[ -f "$helper" ]] || { say "未找到 SOCKS5 自动配置工具：$helper"; return 1; }
+  read -r -p '业务服务 ID（例如 customer-001）：' service_id
+  [[ -n "$service_id" ]] || { say '服务 ID 不能为空。'; return 2; }
+  read -r -p '客户端连接使用的公网 IP 或域名：' server
+  [[ -n "$server" ]] || { say '公网 IP 或域名不能为空。'; return 2; }
+  python3 "$helper" --service-id "$service_id" --server "$server" \\
+    --core-script "$CORE_SCRIPT" --config-file "$CONFIG_FILE"
+}
 uninstall_service() {
   say "${YELLOW}警告：将删除 singbox-H 管理的服务、程序、配置和日志。${RESET}"
   say '不会修改 Mihomo 文件或服务。'
@@ -168,7 +179,7 @@ main() {
   require_root || return 1
   while true; do
     show_menu
-    read -r -p '请输入菜单编号 [0-11]：' choice || break
+    read -r -p '请输入菜单编号 [0-12]：' choice || break
     case "$choice" in
       1) run_menu_action run_config_wizard; pause_menu ;;
       2) run_menu_action show_config; pause_menu ;;
@@ -180,9 +191,9 @@ main() {
       8) run_menu_action show_logs ;;
       9) run_menu_action backup_config; pause_menu ;;
       10) run_menu_action uninstall_service; pause_menu ;;
-      11) run_menu_action upgrade_service; pause_menu ;;
+      11) run_menu_action upgrade_service; pause_menu ;;\n      12) run_menu_action create_socks5_bootstrap; pause_menu ;;
       0) say '已退出管理菜单。'; break ;;
-      *) say "${YELLOW}无效选项，请输入 0 到 11。${RESET}"; sleep 1 ;;
+      *) say "${YELLOW}无效选项，请输入 0 到 12。${RESET}"; sleep 1 ;;
     esac
   done
 }
