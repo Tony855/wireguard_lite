@@ -150,7 +150,7 @@ create_socks5_bootstrap() {
   [[ -n "$service_id" ]] || { say '服务 ID 不能为空。'; return 2; }
   read -r -p '客户端连接使用的公网 IP 或域名：' server
   [[ -n "$server" ]] || { say '公网 IP 或域名不能为空。'; return 2; }
-  python3 "$helper" --service-id "$service_id" --server "$server" \\
+  python3 "$helper" --service-id "$service_id" --server "$server" \
     --core-script "$CORE_SCRIPT" --config-file "$CONFIG_FILE"
 }
 uninstall_service() {
