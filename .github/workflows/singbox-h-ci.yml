@@ -16,6 +16,11 @@ on:
       - 'scripts/singbox-H-config-cli.py'
       - 'scripts/singbox-H-config-renderer.py'
       - 'scripts/singbox-H-resource-allocator.py'
+      - 'scripts/singbox-H-socks-port-allocator.py'
+      - 'scripts/singbox-H-socks-defaults.example.sh'
+      - 'scripts/singbox-H-socks-client-export.py'
+      - 'docs/singbox-H-socks-automation.md'
+      - 'tests/test-singbox-H-socks-automation.py'
       - 'tests/test-singbox-H-config-cli.py'
       - 'tests/test-singbox-H-config-renderer.py'
       - 'tests/test-singbox-H-resource-allocator.py'
@@ -102,6 +107,8 @@ jobs:
         run: python3 tests/test-singbox-H-config-renderer.py
       - name: Dynamic proxy routing resource allocator tests
         run: python3 tests/test-singbox-H-resource-allocator.py
+      - name: SOCKS5 port allocation and client export tests
+        run: python3 tests/test-singbox-H-socks-automation.py
       - name: Proxy multi-port and multi-public-IP routing tests
         run: bash tests/test-singbox-H-multiport-routing.sh
       - name: Download pinned sing-box config validator
