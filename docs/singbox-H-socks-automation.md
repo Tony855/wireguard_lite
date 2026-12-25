@@ -5,7 +5,7 @@ business-level: the administrator selects a service/user and the server scripts
 supply technical details. The administrator does not type protocol credentials
 or individual listener ports during normal provisioning.
 
-## Fixed server-side credentials and port range
+## Global customizable credentials and port range
 
 Copy `scripts/singbox-H-socks-defaults.example.sh` to
 `/etc/singbox-H/socks-defaults.sh`, replace both CHANGE_ME values, and set
@@ -17,9 +17,7 @@ sudo install -m 0600 scripts/singbox-H-socks-defaults.example.sh /etc/singbox-H/
 sudoedit /etc/singbox-H/socks-defaults.sh
 ```
 
-The script variables define one fixed SOCKS5 username/password pair and the
-inclusive port range. Defaults in the example are 20000-29999. Do not commit
-production credentials to Git. The port allocator stores allocations under
+The script variables define **one administrator-customizable global SOCKS5 username/password pair** and the inclusive port range. Every SOCKS5 listener created by this policy uses the same pair; credentials are not generated separately per service or per user. To change them, the administrator edits `/etc/singbox-H/socks-defaults.sh`. The example port range is 20000-29999. Do not commit production credentials to Git. Protect the file with owner `root:root` and mode `0600`. The port allocator stores allocations under
 `/var/lib/singbox-H` with a private state file and an exclusive flock.
 
 ## Port allocation helper
@@ -44,8 +42,9 @@ the service has passed its health check.
 
 ## Client configuration export
 
-After the server config contains the SOCKS listener and matching fixed
-credentials, export client files. Credentials are read from environment variables
+After the server config contains the SOCKS listener and matching global
+credentials, export client files. The exporter receives the current global
+username/password from the protected defaults file through environment variables
 so they do not appear in process arguments:
 
 ```bash
@@ -71,5 +70,8 @@ automatic provisioning is complete:
 - Allocate the port inside the existing apply lock/transaction and persist it
   alongside the active config so rollback cannot orphan allocations.
 - Generate exports only after sing-box validation and successful service start.
-- Add lifecycle commands to rotate the global fixed credential and revoke/export
-  client artifacts safely.
+- Implement global credential rotation as one locked transaction: validate the
+  new pair, regenerate every managed SOCKS5 inbound, validate/apply, then rebuild
+  all client artifacts; restore the prior defaults/config/exports on failure.
+- Provide a safe admin command to rotate the shared global credentials and
+  invalidate/reissue affected client artifacts.
