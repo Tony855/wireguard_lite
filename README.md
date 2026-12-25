@@ -1,63 +1,53 @@
-# WireGuard Lite
+# Linux Proxy Server — singbox-H
 
-The repository currently keeps two entry points:
+**Primary product: a self-hosted, multi-protocol proxy server for Linux.**
 
-- **Existing primary entry point (v8.2.1):** `wireguard-subnet-SNAT.sh`
-- **Independent v8.2.2 entry point:** `wireguard-subnet-SNAT-v8.2.sh`
+The primary server implementation in this repository is singbox-H, built on [sing-box](https://github.com/SagerNet/sing-box). It provides proxy inbounds, proxy outbounds, per-listener routing, dual-stack egress protection, and systemd-based service lifecycle management.
 
-The v8.2.2 script is an independently integrated implementation. It does not replace or overwrite the existing primary entry point.
+## Core proxy capabilities
 
-## Documentation
+- **Proxy inbounds:** mixed, SOCKS, HTTP, VMess, VLESS, Shadowsocks, Trojan, Hysteria2, TUIC, and AnyTLS.
+- **Proxy outbounds:** direct, SOCKS, HTTP, Shadowsocks, VMess, VLESS, Trojan, Hysteria2, TUIC, and AnyTLS.
+- **Optional tunnel integration:** WireGuard can be used for supported tunnel scenarios; it is an optional protocol capability, not the product's primary purpose.
+- **Server operations:** Python configuration model and protocol renderer, Bash/Linux integration, sing-box runtime, systemd service management, validated upgrades with rollback, and Ubuntu/Debian support.
 
-### Existing entry point
+## Supported operating systems
 
-- [English network architecture](docs/network-architecture.md)
-- [English deployment and operations guide](docs/deployment-guide.md)
-- [中文网络架构说明](docs/网络架构与部署说明.md)
-- [中文部署与使用手册](docs/部署使用手册.md)
+- Ubuntu 22.04 or newer
+- Debian 12 or newer
 
-### Independent v8.2.2 entry point
+## Install and operate singbox-H
 
-- [v8.2.2 overview, installation, and recovery](README-v8.2.md)
-- [English network architecture](docs/v8.2-network-architecture.md)
-- [English deployment guide](docs/v8.2-deployment-guide.md)
-- [中文网络架构](docs/v8.2-网络架构.md)
-- [中文部署手册](docs/v8.2-部署手册.md)
-
-## Quick start — existing primary entry point
-
-Run the existing primary entry point as root on a supported Debian/Ubuntu host:
+The independent proxy server entry point is singbox-H.sh; the Chinese terminal manager is singbox-H-manager.sh.
 
 ```bash
-curl -fL -o wireguard-subnet-SNAT.sh https://raw.githubusercontent.com/Tony855/wireguard_lite/main/wireguard-subnet-SNAT.sh
-chmod 700 wireguard-subnet-SNAT.sh
-sudo bash ./wireguard-subnet-SNAT.sh
+git clone https://github.com/Tony855/wireguard_lite.git
+cd wireguard_lite
+sudo bash ./singbox-H.sh install
+sudo bash ./singbox-H-manager.sh
 ```
 
-Read the corresponding deployment guide first. Confirm that every public SNAT IPv4 is routed by your provider to this server.
+Review the singbox-H documentation before applying a production configuration:
 
-## Quick start — independent v8.2.2 entry point
+- [Python configuration model and protocol renderer](docs/singbox-H-python-renderer.md)
+- [Chinese terminal manager](docs/singbox-H-中文交互管理.md)
+- [Network resource ownership and allocation](docs/singbox-H-network-resources.md)
+- [Egress health and fail-closed recovery](docs/singbox-H-egress-health.md)
+- [Apply, upgrade, and egress locking](docs/singbox-H-network-locking.md)
+- [Linux network namespace integration test](docs/singbox-H-network-namespace-test.md)
 
-Download and run the v8.2.2 script explicitly:
+## Legacy WireGuard SNAT utilities
 
-```bash
-curl -fL -o wireguard-subnet-SNAT-v8.2.sh https://raw.githubusercontent.com/Tony855/wireguard_lite/main/wireguard-subnet-SNAT-v8.2.sh
-chmod 700 wireguard-subnet-SNAT-v8.2.sh
-sudo bash ./wireguard-subnet-SNAT-v8.2.sh --version
-sudo bash ./wireguard-subnet-SNAT-v8.2.sh
-```
+The repository also retains the older wireguard-subnet-SNAT.sh and wireguard-subnet-SNAT-v8.2.sh utilities for existing deployments. They are separate legacy tools and are not the singbox-H proxy server.
 
-Follow [README-v8.2.md](README-v8.2.md) for first-install ordering, address-pool requirements, recovery diagnostics, and the exact validation scope.
+- [Legacy deployment guide](docs/deployment-guide.md)
+- [Legacy network architecture](docs/network-architecture.md)
+- [Legacy v8.2.2 guide](README-v8.2.md)
 
-## Network contract
+Do not use the legacy WireGuard SNAT scripts to install or manage singbox-H.
 
-- IPv4 full tunnel: `AllowedIPs = 0.0.0.0/0`.
-- Preserve downstream LAN source addresses through the client router; do not source-NAT them before WireGuard.
-- One public IPv4 mapping per downstream device.
-- Conntrack return traffic only; unsolicited WAN-to-WireGuard traffic is dropped.
-- No inbound DNAT, downstream port forwarding, DNS proxy/interception, or DNS-specific NAT.
-- No global live firewall flush.
+## Validation
 
-## Validation scope
+GitHub Actions validates Bash syntax, ShellCheck, Python model/renderer tests, proxy protocol configuration against the sing-box binary, transactional upgrade/rollback behavior, policy-routing isolation, and supported Ubuntu and Debian releases. Privileged network namespace tests exercise IPv4/IPv6 fail-closed egress recovery.
 
-GitHub Actions covers syntax, critical ShellCheck diagnostics, static policy checks, and mocked regression tests. It does not replace provider-route, real network, router, or hardware verification. For v8.2.2, each downstream device requires a distinct public IPv4 that is assigned to the server or explicitly routed to it by the provider; the server's reserved public IPv4 must not also be allocated to a downstream device.
+CI validation does not replace testing on the target provider network or a production deployment. No production server is modified by repository CI.

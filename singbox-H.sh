@@ -21,6 +21,10 @@ PREVIEW_DIR=""
 MARK_BASE=5898240
 TABLE_BASE=59000
 PRIORITY_BASE=19000
+RESOURCE_MARKS=()
+RESOURCE_TABLES=()
+RESOURCE_PRIORITIES=()
+WIREGUARD_ROUTING_MARK=""
 SINGBOX_REPO="SagerNet/sing-box"
 SINGBOX_VERSION="${SINGBOX_VERSION:-}"
 EGRESS_MODE="${EGRESS_MODE:-auto}" # auto|ipv4|ipv6|dual
@@ -62,6 +66,14 @@ except ValueError: raise SystemExit(1)
 PY
 }
 json_escape(){ jq -Rn --arg v "$1" '$v'; }
+proxy_resource_mark(){
+ local index="$1"
+ if (( ${#RESOURCE_MARKS[@]} > index )); then
+   printf '%s' "${RESOURCE_MARKS[$index]}"
+ else
+   printf '%s' "$((MARK_BASE+index))"
+ fi
+}
 
 detect_default(){
  local family="$1" line
@@ -234,7 +246,22 @@ upgrade_singbox(){
 }
 
 validate_mode(){
- case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual."; esac
+ case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual.";; esac
+}
+allocate_proxy_resources(){
+ local count="$1" families="$2" payload i
+ payload=$(python3 "$SCRIPT_DIR/scripts/singbox-H-resource-allocator.py" \
+   --count "$count" --families "$families" \
+   --owned-file "$STATE_DIR/egress-owned.tsv" \
+   --rt-tables-file "${RT_TABLES_FILE:-/etc/iproute2/rt_tables}") || die "Unable to allocate collision-free proxy routing resources; no live configuration was changed."
+ RESOURCE_MARKS=()
+ RESOURCE_TABLES=()
+ RESOURCE_PRIORITIES=()
+ for ((i=0;i<count;i++)); do
+   RESOURCE_MARKS[i]=$(jq -er ".resources[$i].mark" <<<"$payload") || die "Resource allocator omitted mark $i."
+   RESOURCE_TABLES[i]=$(jq -er ".resources[$i].table" <<<"$payload") || die "Resource allocator omitted routing table $i."
+   RESOURCE_PRIORITIES[i]=$(jq -er ".resources[$i].priority" <<<"$payload") || die "Resource allocator omitted rule priority $i."
+ done
 }
 write_egress_units(){
  cat >"$EGRESS_SERVICE" <<EOF
@@ -281,7 +308,7 @@ EOF
  systemctl daemon-reload
 }
 prepare_egress(){
- local want4=false want6=false i mark table prio addr4 addr6 dev4="" gw4="" dev6="" gw6=""
+ local want4=false want6=false i mark table prio addr4 addr6 dev4="" gw4="" dev6="" gw6="" resource_count families
  local -a a4=() a6=()
  case "$EGRESS_MODE" in ipv4) want4=true;; ipv6) want6=true;; dual) want4=true; want6=true;; auto) want4=true; want6=true;; esac
  if detect_default 4; then dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; else want4=false; fi
@@ -294,6 +321,17 @@ prepare_egress(){
  if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || { if [[ "$EGRESS_MODE" == auto ]]; then want4=false; else die "No usable IPv4 egress addresses."; fi; }; fi
  if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || { if [[ "$EGRESS_MODE" == auto ]]; then want6=false; else die "No usable IPv6 egress addresses."; fi; }; fi
  [[ "$want4" == true || "$want6" == true ]] || die "Auto mode found no usable egress address."
+ families=""
+ [[ "$want4" != true ]] || families=4
+ if [[ "$want6" == true ]]; then families="${families:+$families,}6"; fi
+ resource_count="$PORT_COUNT"
+ if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
+   resource_count=$((PORT_COUNT+1))
+ fi
+ allocate_proxy_resources "$resource_count" "$families"
+ if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
+   WIREGUARD_ROUTING_MARK="${RESOURCE_MARKS[$PORT_COUNT]}"
+ fi
  mkdir -p "$(dirname "$EGRESS_SCRIPT")" "$STATE_DIR"
  chmod 0755 "$(dirname "$EGRESS_SCRIPT")"
  {
@@ -301,7 +339,7 @@ prepare_egress(){
    printf 'OWNED_FILE=%q\n' "$STATE_DIR/egress-owned.tsv"
    printf 'OWNED=()\n'
    for ((i=0;i<PORT_COUNT;i++)); do
-     mark=$((MARK_BASE+i)); table=$((TABLE_BASE+i)); prio=$((PRIORITY_BASE+i))
+     mark="${RESOURCE_MARKS[$i]}"; table="${RESOURCE_TABLES[$i]}"; prio="${RESOURCE_PRIORITIES[$i]}"
      if [[ "$want4" == true ]]; then
        addr4="${a4[$((i % ${#a4[@]}))]}"
        printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|$gw4|$dev4|$addr4"
@@ -313,7 +351,7 @@ prepare_egress(){
    done
    if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
      # Keep WireGuard peer UDP sockets outside the tunnel and separate from client marks.
-     mark=$((MARK_BASE+PORT_COUNT)); table=$((TABLE_BASE+PORT_COUNT)); prio=$((PRIORITY_BASE+PORT_COUNT))
+     mark="${RESOURCE_MARKS[$PORT_COUNT]}"; table="${RESOURCE_TABLES[$PORT_COUNT]}"; prio="${RESOURCE_PRIORITIES[$PORT_COUNT]}"
      if [[ "$want4" == true ]]; then
        printf 'OWNED+=(%q)\n' "4|$mark|$table|$prio|$gw4|$dev4|${a4[0]}|dynamic"
      else
@@ -990,7 +1028,7 @@ PY
      (if $server=="" then {} else {address:$server,port:($port|tonumber)} end)')
    peer_configs+=("$peer_obj")
  done
- local mark=$((MARK_BASE + PORT_COUNT))
+ local mark="$(proxy_resource_mark "$PORT_COUNT")"
  jq -n --arg tag "$tag" --arg private "$private_key" \
    --argjson addresses "$(printf '%s\n' "${addresses[@]}" | jq -R 'gsub("^\\s+|\\s+$";"")' | jq -s .)" \
    --argjson peers "$(printf '%s\n' "${peer_configs[@]}" | jq -s .)" \
@@ -1011,7 +1049,7 @@ create_config(){
  WIREGUARD_NEEDS_BOOTSTRAP_DNS=false
  if [[ -n "${CONFIG_MODEL_FILE:-}" ]]; then
    protocol_objects=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-renderer.py" "$CONFIG_MODEL_FILE" \
-     --wireguard-routing-mark "$((MARK_BASE + PORT_COUNT))") || die "Python protocol rendering failed; no configuration was applied."
+     --wireguard-routing-mark "$(proxy_resource_mark "$PORT_COUNT")") || die "Python protocol rendering failed; no configuration was applied."
    outbound_template=$(jq -c '.outbound_template' <<<"$protocol_objects")
    wireguard_endpoint=$(jq -c '.wireguard_endpoint // empty' <<<"$protocol_objects")
    if [[ -n "$wireguard_endpoint" ]]; then
@@ -1040,7 +1078,7 @@ create_config(){
    outbounds+=("$outbound_template")
  fi
  for ((i=0;i<count;i++)); do
-   tag="in-$((10#$port+i))"; mark=$((MARK_BASE+i))
+   tag="in-$((10#$port+i))"; mark="$(proxy_resource_mark "$i")"
    if [[ "$INBOUND_TYPE" != wireguard ]]; then
      if [[ -n "${CONFIG_MODEL_FILE:-}" ]]; then
        obj=$(jq -c --argjson index "$i" '.inbounds[$index]' <<<"$protocol_objects")
