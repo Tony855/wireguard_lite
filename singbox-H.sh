@@ -21,6 +21,10 @@ PREVIEW_DIR=""
 MARK_BASE=5898240
 TABLE_BASE=59000
 PRIORITY_BASE=19000
+RESOURCE_MARKS=()
+RESOURCE_TABLES=()
+RESOURCE_PRIORITIES=()
+WIREGUARD_ROUTING_MARK=""
 SINGBOX_REPO="SagerNet/sing-box"
 SINGBOX_VERSION="${SINGBOX_VERSION:-}"
 EGRESS_MODE="${EGRESS_MODE:-auto}" # auto|ipv4|ipv6|dual
@@ -234,7 +238,22 @@ upgrade_singbox(){
 }
 
 validate_mode(){
- case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual."; esac
+ case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual.";; esac
+}
+allocate_proxy_resources(){
+ local count="$1" families="$2" payload i
+ payload=$(python3 "$SCRIPT_DIR/scripts/singbox-H-resource-allocator.py" \
+   --count "$count" --families "$families" \
+   --owned-file "$STATE_DIR/egress-owned.tsv" \
+   --rt-tables-file "${RT_TABLES_FILE:-/etc/iproute2/rt_tables}") || die "Unable to allocate collision-free proxy routing resources; no live configuration was changed."
+ RESOURCE_MARKS=()
+ RESOURCE_TABLES=()
+ RESOURCE_PRIORITIES=()
+ for ((i=0;i<count;i++)); do
+   RESOURCE_MARKS[i]=$(jq -er ".resources[$i].mark" <<<"$payload") || die "Resource allocator omitted mark $i."
+   RESOURCE_TABLES[i]=$(jq -er ".resources[$i].table" <<<"$payload") || die "Resource allocator omitted routing table $i."
+   RESOURCE_PRIORITIES[i]=$(jq -er ".resources[$i].priority" <<<"$payload") || die "Resource allocator omitted rule priority $i."
+ done
 }
 write_egress_units(){
  cat >"$EGRESS_SERVICE" <<EOF
