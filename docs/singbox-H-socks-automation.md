@@ -56,10 +56,11 @@ append to or manage multiple existing services. If client export fails after a
 successful server apply, the listener and allocation are retained for recovery
 rather than silently releasing a live port.
 
-The Chinese manager exposes this as menu item 12. The allocator still has a
-separate lock from the main apply lock. The next integration stage must move
-allocation-state snapshot/commit/rollback under the main transaction lock before
-enabling multi-service create/update/delete.
+The Chinese manager exposes this as menu item 12. The bootstrap also sets a
+guard checked only after the main controller has acquired its apply lock, closing
+the check-then-apply race with another config writer. The allocator itself still
+has a separate lock; allocation-state snapshot/commit/rollback must move under
+the main transaction before enabling multi-service create/update/delete.
 
 ## Client configuration export
 
