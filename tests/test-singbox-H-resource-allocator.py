@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert got[1] == ALLOCATOR.Resource(5898242, 59002, 19002), got
 
     # A broad masked mark rule blocks every candidate in its matching range.
-    rules = ALLOCATOR.parse_rules("100: from all fwmark 0x590000/0xffff00 lookup 100", {})
+    rules = ALLOCATOR.parse_rules("100: from all fwmark 0x5a0000/0xffff00 lookup 100", {})
     assert ALLOCATOR.mark_conflict(rules, 5898240)
 
     # A named alias referenced by an unrelated rule is resolved to its numeric table.
