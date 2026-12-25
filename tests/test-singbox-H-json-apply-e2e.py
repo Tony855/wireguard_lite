@@ -394,5 +394,12 @@ class JsonApplyE2ETests(unittest.TestCase):
         self.assertFalse(any(path.is_dir() for path in self.state.glob("apply.*")))
 
 
+    def test_managed_bootstrap_empty_config_guard_is_inside_apply_lock(self):
+        result = self.apply(SINGBOX_H_REQUIRE_EMPTY_CONFIG="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Refusing to replace a non-empty active config", result.stderr)
+        self.assert_rollback()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
