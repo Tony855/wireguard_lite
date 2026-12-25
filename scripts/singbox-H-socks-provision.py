@@ -118,7 +118,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         ipaddress.ip_address(args.server)
     except ValueError:
-        if len(args.server) > 253 or not re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*", args.server):
+        labels = args.server.rstrip(".").split(".")
+        if len(args.server) > 253 or not labels or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
             raise ValueError("server must be a public IP literal or DNS hostname")
     defaults = load_defaults(args.defaults_file, test_mode)
     ensure_empty_or_missing_config(args.config_file)
