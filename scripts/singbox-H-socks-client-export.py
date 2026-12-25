@@ -45,6 +45,11 @@ def atomic_private_write(path: Path, content: str) -> None:
 
 def publish_directory(staging: Path, out_dir: Path) -> None:
     """Replace a complete export directory or leave the previous one intact."""
+    if staging.is_symlink() or not staging.is_dir():
+        raise ValueError("staging export path must be a real directory")
+    # Enforce privacy at the publication boundary rather than relying on every
+    # caller to have created the staging directory with tempfile.mkdtemp().
+    os.chmod(staging, 0o700)
     parent = out_dir.parent
     backup = None
     if out_dir.is_symlink():
