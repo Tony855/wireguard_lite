@@ -71,6 +71,12 @@ PY
         self.assertEqual((output / "subscription.txt").stat().st_mode & 0o777, 0o600)
         state = json.loads((self.state / "ports.json").read_text(encoding="utf-8"))
         self.assertEqual(state["allocations"]["test-service"], 31000)
+        journals = list((self.state / "transactions").glob("*.json"))
+        self.assertEqual(len(journals), 1)
+        transaction = json.loads(journals[0].read_text(encoding="utf-8"))
+        self.assertEqual(transaction["phase"], "committed")
+        self.assertEqual([event["phase"] for event in transaction["events"]],
+                         ["prepared", "allocated", "core_applied", "exports_published", "committed"])
 
     def test_core_apply_failure_releases_port_allocation(self):
         result = self.command(FAKE_CORE_FAIL=1)
@@ -79,6 +85,9 @@ PY
         if state_file.exists():
             state = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertNotIn("test-service", state["allocations"])
+        journals = list((self.state / "transactions").glob("*.json"))
+        self.assertEqual(len(journals), 1)
+        self.assertEqual(json.loads(journals[0].read_text(encoding="utf-8"))["phase"], "rolled_back")
 
     def test_existing_nonempty_config_is_never_overwritten(self):
         self.config.parent.mkdir(parents=True)

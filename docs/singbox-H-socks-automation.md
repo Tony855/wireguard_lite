@@ -92,6 +92,37 @@ the check-then-apply race with another config writer. The allocator now particip
 and client-export snapshot/commit/rollback still need to be added before enabling
 multi-service create/update/delete.
 
+## Durable provisioning transaction journal
+
+Every managed bootstrap now writes a secret-free transaction record under
+`/var/lib/singbox-H/transactions` (or the selected `--state-dir`). Each record
+is atomically replaced, fsynced, stored with mode `0600` in a mode `0700`
+directory, and records only the service ID, transaction ID, timestamps, and
+phase history. It never stores SOCKS usernames, passwords, or client artifacts.
+
+The successful phase sequence is:
+
+`prepared -> allocated -> core_applied -> exports_published -> committed`
+
+If core apply fails, the provisioner releases only an allocation created by
+that attempt and records `rolled_back`. If the core apply succeeds but export
+fails, the active listener and allocation are retained and the journal records
+`recovery_required`; this is intentional because removing the allocation
+would orphan a live listener.
+
+Inspect transaction records:
+
+```bash
+sudo python3 scripts/singbox-H-socks-transaction-journal.py list
+sudo python3 scripts/singbox-H-socks-transaction-journal.py show --transaction-id <32-hex-id>
+```
+
+**Recovery limitation:** the journal makes interrupted transaction state visible
+and auditable; it does not yet restore config/allocator/export snapshots
+automatically. A process or host crash can leave a non-terminal phase that
+requires operator review. Snapshot-backed automated recovery is the next
+transaction milestone and is required before multi-service CRUD is enabled.
+
 ## Client configuration export
 
 After the server config contains the SOCKS listener and matching global

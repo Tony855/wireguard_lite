@@ -21,6 +21,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOCATOR_PATH = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
 EXPORTER_PATH = ROOT / "scripts" / "singbox-H-socks-client-export.py"
+JOURNAL_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-journal.py"
+JOURNAL_SPEC = importlib.util.spec_from_file_location("socks_transaction_journal", JOURNAL_PATH)
+if JOURNAL_SPEC is None or JOURNAL_SPEC.loader is None:
+    raise SystemExit("cannot load SOCKS5 transaction journal")
+JOURNAL = importlib.util.module_from_spec(JOURNAL_SPEC)
+JOURNAL_SPEC.loader.exec_module(JOURNAL)
 SPEC = importlib.util.spec_from_file_location("socks_allocator", ALLOCATOR_PATH)
 if SPEC is None or SPEC.loader is None:
     raise SystemExit("cannot load SOCKS5 port allocator")
@@ -148,8 +154,13 @@ def run(args: argparse.Namespace) -> int:
     model_path = None
     allocation_created = False
     keep_allocation = False
+    transaction_id = None
+    transaction_phase = None
+    journal_dir = args.state_dir / "transactions"
     try:
         ensure_empty_or_missing_config(args.config_file)
+        transaction_id = JOURNAL.create(journal_dir, args.service_id)
+        transaction_phase = "prepared"
         # An existing stable allocation belongs to the pre-transaction state.
         # Never release it if this attempt later fails.
         prior_allocations = ALLOCATOR._load(defaults["state_file"])["allocations"]
@@ -158,6 +169,8 @@ def run(args: argparse.Namespace) -> int:
             defaults["state_file"], args.service_id, defaults["start"],
             defaults["end"], defaults["listen"], lock_fd=lock_fd,
         )
+        JOURNAL.transition(journal_dir, transaction_id, "allocated")
+        transaction_phase = "allocated"
         with tempfile.NamedTemporaryFile(prefix="socks5-model-", suffix=".json", dir=defaults["state_file"].parent, delete=False) as stream:
             model_path = Path(stream.name)
         write_model(model_path, defaults, port)
@@ -179,6 +192,8 @@ def run(args: argparse.Namespace) -> int:
         # still owns the same open file description and keeps the lock through
         # export publication.
         keep_allocation = True
+        JOURNAL.transition(journal_dir, transaction_id, "core_applied")
+        transaction_phase = "core_applied"
         export_env = env.copy()
         export_env.update({"SOCKS_USERNAME": defaults["username"], "SOCKS_PASSWORD": defaults["password"]})
         exporter = subprocess.run([
@@ -187,14 +202,26 @@ def run(args: argparse.Namespace) -> int:
             str(args.export_dir / args.service_id),
         ], env=export_env)
         if exporter.returncode:
-            print("SOCKS5 service is active, but client export failed; allocation retained for safe recovery.", file=sys.stderr)
+            JOURNAL.transition(journal_dir, transaction_id, "recovery_required")
+            transaction_phase = "recovery_required"
+            print("SOCKS5 service is active, but client export failed; allocation retained and transaction marked recovery_required.", file=sys.stderr)
             return exporter.returncode
+        JOURNAL.transition(journal_dir, transaction_id, "exports_published")
+        transaction_phase = "exports_published"
+        JOURNAL.transition(journal_dir, transaction_id, "committed")
+        transaction_phase = "committed"
         print(f"SOCKS5 service provisioned: id={args.service_id} port={port}")
         print(f"Client files: {args.export_dir / args.service_id}")
         return 0
     finally:
         if allocation_created and not keep_allocation:
             ALLOCATOR.release(defaults["state_file"], args.service_id, lock_fd=lock_fd)
+        if transaction_id is not None and keep_allocation and transaction_phase in {"allocated", "core_applied", "exports_published"}:
+            JOURNAL.transition(journal_dir, transaction_id, "recovery_required")
+            transaction_phase = "recovery_required"
+        elif transaction_id is not None and not keep_allocation and transaction_phase in {"prepared", "allocated"}:
+            JOURNAL.transition(journal_dir, transaction_id, "rolled_back")
+            transaction_phase = "rolled_back"
         if model_path is not None:
             model_path.unlink(missing_ok=True)
         os.close(lock_fd)
