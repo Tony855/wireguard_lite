@@ -87,7 +87,6 @@ Current implementation includes tested helper primitives and a safe single-servi
 
 - Move allocator state changes under the main apply lock/transaction and snapshot them for rollback.
 - Add non-destructive merge/update/delete for multiple managed SOCKS5 listeners without replacing unrelated protocols.
-- Add non-destructive merge/update/delete for multiple managed SOCKS5 listeners without replacing unrelated protocols.
 - Generate/rotate exports for every managed listener after successful validation and health checks.
 - Implement global credential rotation as one locked transaction: validate the
   new pair, regenerate every managed SOCKS5 inbound, validate/apply, then rebuild
