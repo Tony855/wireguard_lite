@@ -8,8 +8,4 @@ SOCKS_PORT_END=29999
 SOCKS_LISTEN_ADDRESS="0.0.0.0"
 SOCKS_PORT_STATE_FILE="/var/lib/singbox-H/socks-ports.json"
 
-# Refuse to start with the example credentials.
-if [[ "$SOCKS_USERNAME" == CHANGE_ME_* || "$SOCKS_PASSWORD" == CHANGE_ME_* ]]; then
-  printf '%s\n' "Configure SOCKS_USERNAME and SOCKS_PASSWORD in /etc/singbox-H/socks-defaults.sh." >&2
-  return 1 2>/dev/null || exit 1
-fi
+# The provisioning command validates placeholders, RFC 1929 lengths and syntax.

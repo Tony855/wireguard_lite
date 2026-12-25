@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Integration tests for the managed SOCKS5 bootstrap command."""
+from __future__ import annotations
+import json, os, subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROVISION = ROOT / "scripts" / "singbox-H-socks-provision.py"
+
+class SocksProvisionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.defaults = self.root / "socks-defaults.sh"
+        self.defaults.write_text(
+            'SOCKS_USERNAME="global-admin"\n'
+            'SOCKS_PASSWORD="global-secret-123"\n'
+            'SOCKS_PORT_START=31000\n'
+            'SOCKS_PORT_END=31010\n'
+            'SOCKS_LISTEN_ADDRESS="127.0.0.1"\n'
+            'SOCKS_PORT_STATE_FILE="' + str(self.root / "state" / "ports.json") + '"\n',
+            encoding="utf-8",
+        )
+        self.config = self.root / "etc" / "config.json"
+        self.state = self.root / "state"
+        self.exports = self.root / "exports"
+        self.core = self.root / "fake-core.sh"
+        self.core.write_text(r'''#!/usr/bin/env bash
+set -eu
+[[ "$FAKE_CORE_FAIL" != 1 ]] || exit 42
+mkdir -p "$(dirname "$SINGBOX_H_CONFIG_FILE")"
+python3 - "$2" "$SINGBOX_H_CONFIG_FILE" <<'PY'
+import json,sys
+model=json.load(open(sys.argv[1], encoding="utf-8"))
+inbound=model["inbound"]
+json.dump({"inbounds":[{
+    "type":"socks","tag":"in-"+str(inbound["start_port"]),
+    "listen":inbound["listen_address"],"listen_port":inbound["start_port"],
+    "users":inbound["options"]["users"]
+}]}, open(sys.argv[2],"w",encoding="utf-8"))
+PY
+''', encoding="utf-8")
+        self.core.chmod(0o755)
+        self.env = os.environ.copy()
+        self.env["SINGBOX_H_TEST_MODE"] = "1"
+        self.env["FAKE_CORE_FAIL"] = "0"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def command(self, service="test-service", **extra):
+        env = self.env.copy()
+        env.update({k: str(v) for k, v in extra.items()})
+        return subprocess.run([
+            sys.executable, str(PROVISION),
+            "--service-id", service, "--server", "proxy.example.com",
+            "--defaults-file", str(self.defaults), "--config-file", str(self.config),
+            "--state-dir", str(self.state), "--core-script", str(self.core),
+            "--export-dir", str(self.exports),
+        ], env=env, text=True, capture_output=True, timeout=30)
+
+    def test_provisions_using_global_credentials_and_allocated_port(self):
+        result = self.command()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(self.config.read_text(encoding="utf-8"))
+        listener = config["inbounds"][0]
+        self.assertEqual(listener["listen_port"], 31000)
+        self.assertEqual(listener["users"], [{"username": "global-admin", "password": "global-secret-123"}])
+        output = self.exports / "test-service"
+        self.assertEqual((output / "client-singbox.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((output / "subscription.txt").stat().st_mode & 0o777, 0o600)
+        state = json.loads((self.state / "ports.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["allocations"]["test-service"], 31000)
+
+    def test_core_apply_failure_releases_port_allocation(self):
+        result = self.command(FAKE_CORE_FAIL=1)
+        self.assertEqual(result.returncode, 42)
+        state_file = self.state / "ports.json"
+        if state_file.exists():
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertNotIn("test-service", state["allocations"])
+
+    def test_existing_nonempty_config_is_never_overwritten(self):
+        self.config.parent.mkdir(parents=True)
+        original = '{"inbounds":[{"type":"vless","listen_port":443}]}'
+        self.config.write_text(original, encoding="utf-8")
+        result = self.command()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing destructive replacement", result.stderr)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.state / "ports.json").exists())
+
+    def test_rejects_control_character_credentials(self):
+        self.defaults.write_text(
+            'SOCKS_USERNAME="global-admin"\n'
+            'SOCKS_PASSWORD="bad\tsecret"\n'
+            'SOCKS_PORT_START=31000\nSOCKS_PORT_END=31010\n',
+            encoding="utf-8",
+        )
+        result = self.command()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("without control characters", result.stderr)
+
+    def test_rejects_shell_expressions_in_defaults(self):
+        self.defaults.write_text(
+            'SOCKS_USERNAME=$(touch /tmp/should-not-run)\n'
+            'SOCKS_PASSWORD="secret"\nSOCKS_PORT_START=31000\nSOCKS_PORT_END=31010\n',
+            encoding="utf-8",
+        )
+        result = self.command()
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(Path("/tmp/should-not-run").exists())
+
+if __name__ == "__main__":
+    unittest.main()
