@@ -56,9 +56,10 @@ append to or manage multiple existing services. If client export fails after a
 successful server apply, the listener and allocation are retained for recovery
 rather than silently releasing a live port.
 
-The allocator still has a separate lock from the main apply lock. The next
-integration stage must move allocation-state snapshot/commit/rollback under the
-main transaction lock before enabling multi-service create/update/delete.
+The Chinese manager exposes this as menu item 12. The allocator still has a
+separate lock from the main apply lock. The next integration stage must move
+allocation-state snapshot/commit/rollback under the main transaction lock before
+enabling multi-service create/update/delete.
 
 ## Client configuration export
 
@@ -86,7 +87,7 @@ Current implementation includes tested helper primitives and a safe single-servi
 
 - Move allocator state changes under the main apply lock/transaction and snapshot them for rollback.
 - Add non-destructive merge/update/delete for multiple managed SOCKS5 listeners without replacing unrelated protocols.
-- Wire the bootstrap command into the Chinese manager as a business-level service action.
+- Add non-destructive merge/update/delete for multiple managed SOCKS5 listeners without replacing unrelated protocols.
 - Generate/rotate exports for every managed listener after successful validation and health checks.
 - Implement global credential rotation as one locked transaction: validate the
   new pair, regenerate every managed SOCKS5 inbound, validate/apply, then rebuild
