@@ -48,27 +48,56 @@ def _inbound(protocol: str, options: dict, listen: str, port: int) -> dict:
     obj: dict[str, Any] = {
         "type": protocol, "tag": tag, "listen": listen, "listen_port": port,
     }
+    configured_users = options.get("users")
     if protocol in {"mixed", "socks", "http"}:
-        if "username" in options:
+        if configured_users is not None:
+            obj["users"] = [
+                {"username": user["username"], "password": user["password"]}
+                for user in configured_users
+            ]
+        elif "username" in options:
             obj["users"] = [{"username": options["username"], "password": options["password"]}]
     elif protocol in {"vmess", "vless"}:
-        user = {"name": f"user-{port}", "uuid": options["uuid"]}
-        if protocol == "vmess":
-            user["alterId"] = 0
-        obj["users"] = [user]
+        users = configured_users or [{"name": f"user-{port}", "uuid": options["uuid"]}]
+        rendered_users = []
+        for user in users:
+            item = {"name": user["name"], "uuid": user["uuid"]}
+            if protocol == "vmess":
+                item["alterId"] = 0
+            rendered_users.append(item)
+        obj["users"] = rendered_users
         transport = _transport(options.get("websocket_path"))
         if transport:
             obj["transport"] = transport
     elif protocol in {"trojan", "anytls"}:
-        obj["users"] = [{"name": f"user-{port}", "password": options["password"]}]
+        users = configured_users or [{"name": f"user-{port}", "password": options["password"]}]
+        obj["users"] = [
+            {"name": user["name"], "password": user["password"]}
+            for user in users
+        ]
     elif protocol == "shadowsocks":
-        obj.update({"method": options["method"], "password": options["password"]})
+        obj["method"] = options["method"]
+        if configured_users is not None:
+            obj["users"] = [
+                {"name": user["name"], "password": user["password"]}
+                for user in configured_users
+            ]
+        else:
+            obj["password"] = options["password"]
     elif protocol in {"hysteria2", "tuic"}:
-        user = {"name": f"user-{port}", "password": options["password"]}
+        users = configured_users or [{
+            "name": f"user-{port}", "password": options["password"],
+            **({"uuid": options["uuid"]} if protocol == "tuic" else {}),
+        }]
+        rendered_users = []
+        for user in users:
+            item = {"name": user["name"], "password": user["password"]}
+            if protocol == "tuic":
+                item["uuid"] = user["uuid"]
+            rendered_users.append(item)
+        obj["users"] = rendered_users
         if protocol == "tuic":
-            user["uuid"] = options["uuid"]
             obj.update({"congestion_control": "bbr", "zero_rtt_handshake": False})
-        obj["users"] = [user]
     else:
         raise ValueError(f"unsupported inbound protocol renderer: {protocol}")
 
