@@ -1498,6 +1498,9 @@ main(){
    [[ "$EGRESS_WANT4" == true && -n "$EGRESS_IPV4" || "$EGRESS_WANT6" == true && -n "$EGRESS_IPV6" ]] || die "Preview requires explicit addresses for the selected egress mode."
  else
    begin_transaction
+    if [[ "${SINGBOX_H_REQUIRE_EMPTY_CONFIG:-0}" == 1 && -s "$CONFIG_FILE" ]]; then
+      jq -e 'type == "object" and ((.inbounds // []) == []) and ((keys - ["inbounds"]) | length == 0)' "$CONFIG_FILE" >/dev/null || die "Refusing to replace a non-empty active config during managed SOCKS5 bootstrap."
+    fi
    backup_config
    prepare_egress
    detect_default 4 && DEV4="$DEFAULT_DEV" || DEV4=""
