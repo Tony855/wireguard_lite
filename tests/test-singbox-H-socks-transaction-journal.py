@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Regression tests for the durable SOCKS5 transaction journal."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+MODULE = Path(__file__).resolve().parents[1] / "scripts" / "singbox-H-socks-transaction-journal.py"
+SPEC = importlib.util.spec_from_file_location("socks_transaction_journal", MODULE)
+JOURNAL = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(JOURNAL)
+
+
+class TransactionJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.directory = Path(self.tmp.name) / "transactions"
+
+    def test_records_full_successful_lifecycle_durably(self):
+        txid = JOURNAL.create(self.directory, "tenant-001")
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        JOURNAL.transition(self.directory, txid, "exports_published")
+        record = JOURNAL.transition(self.directory, txid, "committed")
+        self.assertEqual(record["phase"], "committed")
+        self.assertEqual([event["phase"] for event in record["events"]],
+                         ["prepared", "allocated", "core_applied", "exports_published", "committed"])
+        self.assertEqual(JOURNAL.list_records(self.directory)[0]["transaction_id"], txid)
+        self.assertEqual(os.stat(self.directory / f"{txid}.json").st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.directory).st_mode & 0o777, 0o700)
+
+    def test_failed_export_is_marked_for_recovery_not_rolled_back_as_live_config(self):
+        txid = JOURNAL.create(self.directory, "tenant-002")
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        record = JOURNAL.transition(self.directory, txid, "recovery_required")
+        self.assertEqual(record["phase"], "recovery_required")
+
+    def test_core_failure_can_be_marked_rolled_back(self):
+        txid = JOURNAL.create(self.directory, "tenant-003")
+        JOURNAL.transition(self.directory, txid, "allocated")
+        record = JOURNAL.transition(self.directory, txid, "rolled_back")
+        self.assertEqual(record["phase"], "rolled_back")
+
+    def test_rejects_invalid_transition(self):
+        txid = JOURNAL.create(self.directory, "tenant-004")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.transition(self.directory, txid, "committed")
+
+    def test_rejects_corrupt_journal_record(self):
+        txid = JOURNAL.create(self.directory, "tenant-005")
+        path = self.directory / f"{txid}.json"
+        record = json.loads(path.read_text())
+        record["phase"] = "invented"
+        path.write_text(json.dumps(record))
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.list_records(self.directory)
+
+    def test_does_not_store_credentials_or_arbitrary_payload(self):
+        txid = JOURNAL.create(self.directory, "tenant-006")
+        raw = (self.directory / f"{txid}.json").read_text()
+        self.assertNotIn("password", raw.lower())
+        self.assertNotIn("username", raw.lower())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
