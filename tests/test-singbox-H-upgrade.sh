@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-set -x
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_ROOT"' EXIT
@@ -21,10 +20,10 @@ printf '{"log":{"level":"info"}}\n' >"$SINGBOX_H_CONFIG_FILE"
 
 write_binary() {
   local path="$1" version="$2"
-  cat >"$path" <<EOF
-#!/usr/bin/env bash
+  printf '#!/usr/bin/env bash\nFAKE_VERSION=%q\n' "$version" >"$path"
+  cat >>"$path" <<'EOF'
 case "${1:-}" in
-  version) echo "sing-box version $version";;
+  version) echo "sing-box version $FAKE_VERSION";;
   check) [[ "${2:-}" == -c && -s "${3:-}" ]];;
   *) exit 2;;
 esac
