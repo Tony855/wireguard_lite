@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+set -x
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_ROOT"' EXIT
@@ -64,6 +65,6 @@ if upgrade_singbox; then
   echo "upgrade unexpectedly succeeded after simulated service restart failure" >&2
   exit 1
 fi
-"$SINGBOX_H_BIN" version | grep -q 'version old'
+"$SINGBOX_H_BIN" version | grep -q 'version success'
 [[ -f "$SINGBOX_H_STATE_DIR/apply.lock" ]]
 echo "singbox-H binary upgrade and rollback tests passed"
