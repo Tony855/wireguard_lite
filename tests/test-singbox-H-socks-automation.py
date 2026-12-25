@@ -32,6 +32,36 @@ class SocksAutomationTests(unittest.TestCase):
             self.assertEqual(int(second), int(first) + 1)
             self.assertEqual(state.stat().st_mode & 0o777, 0o600)
 
+    def test_allocator_rejects_duplicate_ports_in_persisted_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            state.write_text(json.dumps({
+                "version": 1,
+                "allocations": {"service-a": 30000, "service-b": 30000},
+            }), encoding="utf-8")
+            result = subprocess.run([
+                sys.executable, str(ALLOCATOR), "allocate", "--state-file", str(state),
+                "--service-id", "service-c", "--start", "30000", "--end", "30010",
+                "--listen-address", "127.0.0.1",
+            ], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("assigns port 30000 more than once", result.stderr)
+
+    def test_allocator_rejects_invalid_service_id_in_persisted_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            state.write_text(json.dumps({
+                "version": 1,
+                "allocations": {"../escape": 30000},
+            }), encoding="utf-8")
+            result = subprocess.run([
+                sys.executable, str(ALLOCATOR), "allocate", "--state-file", str(state),
+                "--service-id", "service-c", "--start", "30000", "--end", "30010",
+                "--listen-address", "127.0.0.1",
+            ], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("invalid service id", result.stderr)
+
     def test_port_allocator_skips_os_occupied_port(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock = socket.socket()
