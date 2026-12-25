@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Regression tests for SOCKS5 allocation and client export helpers."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ALLOCATOR = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
+EXPORTER = ROOT / "scripts" / "singbox-H-socks-client-export.py"
+
+
+class SocksAutomationTests(unittest.TestCase):
+    def test_port_allocation_is_stable_and_increments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            def run(service):
+                return subprocess.check_output([
+                    sys.executable, str(ALLOCATOR), "allocate", "--state-file", str(state),
+                    "--service-id", service, "--start", "30000", "--end", "30010",
+                    "--listen-address", "127.0.0.1",
+                ], text=True).strip()
+            first = run("service-a")
+            second = run("service-b")
+            self.assertEqual(first, run("service-a"))
+            self.assertEqual(int(second), int(first) + 1)
+            self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+
+    def test_port_allocator_skips_os_occupied_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock = socket.socket()
+            sock.bind(("127.0.0.1", 0))
+            occupied = sock.getsockname()[1]
+            state = Path(tmp) / "ports.json"
+            result = subprocess.check_output([
+                sys.executable, str(ALLOCATOR), "allocate", "--state-file", str(state),
+                "--service-id", "service-a", "--start", str(occupied),
+                "--end", str(occupied + 1), "--listen-address", "127.0.0.1",
+            ], text=True).strip()
+            sock.close()
+            self.assertEqual(int(result), occupied + 1)
+
+    def test_client_exports_are_importable_and_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "server.json"
+            config.write_text(json.dumps({"inbounds": [{
+                "type": "socks", "tag": "in-30000", "listen": "0.0.0.0",
+                "listen_port": 30000, "users": [{"username": "fixed-user", "password": "fixed-secret"}],
+            }]}), encoding="utf-8")
+            output = root / "exports"
+            env = dict(os.environ, SOCKS_USERNAME="fixed-user", SOCKS_PASSWORD="fixed-secret")
+            subprocess.check_call([
+                sys.executable, str(EXPORTER), "--server-config", str(config),
+                "--server", "proxy.example.com", "--output-dir", str(output),
+            ], env=env, stdout=subprocess.DEVNULL)
+            client = json.loads((output / "client-singbox.json").read_text())
+            self.assertEqual(client["outbounds"][0]["server_port"], 30000)
+            self.assertEqual(client["outbounds"][0]["username"], "fixed-user")
+            yaml = (output / "client-mihomo.yaml").read_text()
+            self.assertIn("type: socks5", yaml)
+            self.assertTrue((output / "subscription.txt").read_text().strip())
+            for path in output.iterdir():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+
+    def test_export_rejects_credential_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "server.json"
+            config.write_text(json.dumps({"inbounds": [{
+                "type": "socks", "listen_port": 30000,
+                "users": [{"username": "other", "password": "secret"}],
+            }]}), encoding="utf-8")
+            env = dict(os.environ, SOCKS_USERNAME="fixed-user", SOCKS_PASSWORD="fixed-secret")
+            result = subprocess.run([
+                sys.executable, str(EXPORTER), "--server-config", str(config),
+                "--server", "proxy.example.com", "--output-dir", str(root / "out"),
+            ], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("do not match", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
