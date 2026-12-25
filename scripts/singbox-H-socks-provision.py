@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Safely bootstrap the first managed SOCKS5 service using global defaults.
+
+This bootstrap intentionally refuses to replace an existing non-empty sing-box
+configuration. Multi-service CRUD/merge is a separate follow-up integration.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ALLOCATOR_PATH = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
+EXPORTER_PATH = ROOT / "scripts" / "singbox-H-socks-client-export.py"
+SPEC = importlib.util.spec_from_file_location("socks_allocator", ALLOCATOR_PATH)
+if SPEC is None or SPEC.loader is None:
+    raise SystemExit("cannot load SOCKS5 port allocator")
+ALLOCATOR = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(ALLOCATOR)
+
+KEYS = {
+    "SOCKS_USERNAME", "SOCKS_PASSWORD", "SOCKS_PORT_START",
+    "SOCKS_PORT_END", "SOCKS_LISTEN_ADDRESS", "SOCKS_PORT_STATE_FILE",
+}
+ASSIGNMENT = re.compile(r"""^([A-Z0-9_]+)=(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_./:-]+))$""")
+SERVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+def load_defaults(path: Path, test_mode: bool) -> dict:
+    if not path.is_file():
+        raise ValueError(f"global SOCKS5 defaults file is missing: {path}")
+    stat = path.stat()
+    if not test_mode and (stat.st_uid != 0 or stat.st_mode & 0o077):
+        raise ValueError("global defaults must be root-owned and inaccessible to group/other (mode 0600)")
+    values = {}
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = ASSIGNMENT.fullmatch(line)
+        if not match:
+            raise ValueError(f"unsupported defaults syntax at line {number}; use plain KEY=value assignments")
+        key = match.group(1)
+        if key not in KEYS:
+            raise ValueError(f"unknown SOCKS5 defaults key at line {number}: {key}")
+        if key in values:
+            raise ValueError(f"duplicate SOCKS5 defaults key: {key}")
+        values[key] = next((part for part in match.groups()[1:] if part is not None), "")
+    required = {"SOCKS_USERNAME", "SOCKS_PASSWORD", "SOCKS_PORT_START", "SOCKS_PORT_END"}
+    missing = required - values.keys()
+    if missing:
+        raise ValueError(f"missing SOCKS5 defaults: {', '.join(sorted(missing))}")
+    username, password = values["SOCKS_USERNAME"], values["SOCKS_PASSWORD"]
+    for label, value in (("SOCKS_USERNAME", username), ("SOCKS_PASSWORD", password)):
+        encoded = value.encode("utf-8")
+        if not encoded or len(encoded) > 255 or any(byte < 0x20 or byte == 0x7f for byte in encoded):
+            raise ValueError(f"{label} must be 1-255 UTF-8 bytes without control characters")
+    if username.startswith("CHANGE_ME_") or password.startswith("CHANGE_ME_"):
+        raise ValueError("replace CHANGE_ME placeholders in the global SOCKS5 defaults")
+    try:
+        start, end = int(values["SOCKS_PORT_START"]), int(values["SOCKS_PORT_END"])
+    except ValueError as exc:
+        raise ValueError("SOCKS_PORT_START and SOCKS_PORT_END must be integers") from exc
+    if not 1 <= start <= end <= 65535:
+        raise ValueError("SOCKS5 port range must satisfy 1 <= start <= end <= 65535")
+    listen = values.get("SOCKS_LISTEN_ADDRESS", "0.0.0.0")
+    try:
+        listen = str(ipaddress.ip_address(listen))
+    except ValueError as exc:
+        raise ValueError("SOCKS_LISTEN_ADDRESS must be an IP literal") from exc
+    state_file = Path(values.get("SOCKS_PORT_STATE_FILE", "/var/lib/singbox-H/socks-ports.json"))
+    return {"username": username, "password": password, "start": start, "end": end,
+            "listen": listen, "state_file": state_file}
+
+
+def ensure_empty_or_missing_config(path: Path) -> None:
+    if not path.exists():
+        return
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"existing config cannot be safely inspected; refusing to replace it: {exc}") from exc
+    if not isinstance(current, dict) or current.get("inbounds") not in (None, []):
+        raise ValueError("existing sing-box configuration has inbounds; refusing destructive replacement (multi-service merge is not implemented yet)")
+
+
+def write_model(path: Path, defaults: dict, port: int) -> None:
+    model = {
+        "model_version": 1,
+        "inbound": {
+            "protocol": "socks",
+            "listen_address": defaults["listen"],
+            "start_port": port,
+            "port_count": 1,
+            "options": {"users": [{"username": defaults["username"], "password": defaults["password"]}]},
+        },
+        "outbound": {"protocol": "direct", "options": {}},
+        "egress": {"mode": "auto", "ipv4_addresses": [], "ipv6_addresses": []},
+    }
+    path.write_text(json.dumps(model, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+def run(args: argparse.Namespace) -> int:
+    test_mode = os.environ.get("SINGBOX_H_TEST_MODE") == "1"
+    if not test_mode and os.geteuid() != 0:
+        raise ValueError("run SOCKS5 provisioning as root")
+    if not SERVICE_ID.fullmatch(args.service_id):
+        raise ValueError("service id must be 1-128 safe ASCII characters")
+    defaults = load_defaults(args.defaults_file, test_mode)
+    ensure_empty_or_missing_config(args.config_file)
+    defaults["state_file"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(defaults["state_file"].parent, 0o700)
+    port = ALLOCATOR.allocate(defaults["state_file"], args.service_id, defaults["start"], defaults["end"], defaults["listen"])
+    model_path = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="socks5-model-", suffix=".json", dir=defaults["state_file"].parent, delete=False) as stream:
+            model_path = Path(stream.name)
+        write_model(model_path, defaults, port)
+        env = os.environ.copy()
+        env.update({
+            "SINGBOX_H_CONFIG_FILE": str(args.config_file),
+            "SINGBOX_H_CONFIG_DIR": str(args.config_file.parent),
+            "SINGBOX_H_STATE_DIR": str(args.state_dir),
+        })
+        core = subprocess.run(["bash", str(args.core_script), "--config-json", str(model_path)], env=env)
+        if core.returncode:
+            ALLOCATOR.release(defaults["state_file"], args.service_id)
+            return core.returncode
+        export_env = env.copy()
+        export_env.update({"SOCKS_USERNAME": defaults["username"], "SOCKS_PASSWORD": defaults["password"]})
+        exporter = subprocess.run([
+            sys.executable, str(EXPORTER_PATH), "--server-config", str(args.config_file),
+            "--server", args.server, "--port", str(port), "--output-dir",
+            str(args.export_dir / args.service_id),
+        ], env=export_env)
+        if exporter.returncode:
+            print("SOCKS5 service is active, but client export failed; allocation retained for safe recovery.", file=sys.stderr)
+            return exporter.returncode
+        print(f"SOCKS5 service provisioned: id={args.service_id} port={port}")
+        print(f"Client files: {args.export_dir / args.service_id}")
+        return 0
+    finally:
+        if model_path is not None:
+            model_path.unlink(missing_ok=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--service-id", required=True)
+    parser.add_argument("--server", required=True, help="public IP or DNS name used by client exports")
+    parser.add_argument("--defaults-file", type=Path, default=Path("/etc/singbox-H/socks-defaults.sh"))
+    parser.add_argument("--config-file", type=Path, default=Path("/etc/singbox-H/config.json"))
+    parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/singbox-H"))
+    parser.add_argument("--core-script", type=Path, default=ROOT / "singbox-H.sh")
+    parser.add_argument("--export-dir", type=Path, default=Path("/var/lib/singbox-H/client-exports"))
+    args = parser.parse_args()
+    try:
+        return run(args)
+    except (OSError, ValueError, ALLOCATOR.AllocationError) as exc:
+        print(f"SOCKS5 provisioning: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
