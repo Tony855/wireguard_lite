@@ -43,6 +43,34 @@ def atomic_private_write(path: Path, content: str) -> None:
             os.unlink(temp)
 
 
+def publish_directory(staging: Path, out_dir: Path) -> None:
+    """Replace a complete export directory or leave the previous one intact."""
+    if staging.is_symlink() or not staging.is_dir():
+        raise ValueError("staging export path must be a real directory")
+    # Enforce privacy at the publication boundary rather than relying on every
+    # caller to have created the staging directory with tempfile.mkdtemp().
+    os.chmod(staging, 0o700)
+    parent = out_dir.parent
+    backup = None
+    if out_dir.is_symlink():
+        raise ValueError("refusing to replace a symlink export directory")
+    if out_dir.exists() and not out_dir.is_dir():
+        raise ValueError("export destination exists and is not a directory")
+    if out_dir.exists():
+        backup = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.backup-", dir=parent))
+        backup.rmdir()
+        os.replace(out_dir, backup)
+    try:
+        os.replace(staging, out_dir)
+    except Exception:
+        if backup is not None and backup.exists() and not out_dir.exists():
+            os.replace(backup, out_dir)
+        raise
+    if backup is not None:
+        import shutil
+        shutil.rmtree(backup)
+
+
 def export(config_path: Path, host: str, port: int | None, username: str, password: str, out_dir: Path) -> list[Path]:
     # RFC 1929 encodes each credential as a 1-255 octet field. Reject control
     # characters so generated URIs and client formats cannot be line-injected.
@@ -105,20 +133,26 @@ def export(config_path: Path, host: str, port: int | None, username: str, passwo
         "  - MATCH,PROXY",
         "",
     ])
-    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(out_dir, 0o700)
+    out_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if out_dir.is_symlink():
+        raise ValueError("refusing to write through a symlink export directory")
     files = {
         "client-singbox.json": json.dumps(singbox, ensure_ascii=False, indent=2) + "\n",
         "client-mihomo.yaml": mihomo,
         "socks5-uri.txt": uri + "\n",
         "subscription.txt": base64.b64encode((uri + "\n").encode()).decode() + "\n",
     }
-    paths = []
-    for name, content in files.items():
-        target = out_dir / name
-        atomic_private_write(target, content)
-        paths.append(target)
-    return paths
+    staging = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.staging-", dir=out_dir.parent))
+    try:
+        os.chmod(staging, 0o700)
+        for name, content in files.items():
+            atomic_private_write(staging / name, content)
+        publish_directory(staging, out_dir)
+    finally:
+        if staging.exists():
+            import shutil
+            shutil.rmtree(staging)
+    return [out_dir / name for name in files]
 
 
 def main() -> int:

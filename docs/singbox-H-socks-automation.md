@@ -56,11 +56,14 @@ the inherited descriptor and joins the same flock/open-file-description instead
 of opening a second lock. The provisioner owns the descriptor and releases it only
 after export has finished.
 
-**This is shared serialization, not yet a complete rollback transaction.** The
-core still snapshots its own config/routing/service files, but allocator state and
-client export directories are not yet included in the same rollback snapshot.
-If client export fails after a successful server apply, the active listener and
-allocation are retained for recovery. Multi-service CRUD remains disabled.
+**Current transaction boundary:** the shared apply lock serializes the full
+single-service bootstrap. The allocator preserves pre-existing stable allocations
+when an attempted apply fails. Client export now stages all four artifacts in a
+private sibling directory and publishes the directory as one generation; if the
+publish step fails, the previous export directory is restored. The core still
+commits its configuration transaction before export, so an export failure after a
+successful apply retains the active listener and allocation for recovery rather
+than claiming a cross-subsystem rollback. Multi-service CRUD remains disabled.
 
 ## Managed bootstrap command
 
@@ -113,9 +116,9 @@ adapters and compatibility checks; no universal adapter is implied.
 
 Current implementation includes tested helper primitives and a safe single-service bootstrap. The following work remains before full multi-service automatic provisioning is complete:
 
-- Move allocator state changes under the main apply lock/transaction and snapshot them for rollback.
+- Extend the transaction coordinator with durable snapshots/journaling for config, allocator registry, and export generations so crash recovery can reconcile all three.
 - Add non-destructive merge/update/delete for multiple managed SOCKS5 listeners without replacing unrelated protocols.
-- Generate/rotate exports for every managed listener after successful validation and health checks.
+- Generate/rotate exports for every managed listener after successful validation and health checks; current atomic directory publication covers one service export generation.
 - Implement global credential rotation as one locked transaction: validate the
   new pair, regenerate every managed SOCKS5 inbound, validate/apply, then rebuild
   all client artifacts; restore the prior defaults/config/exports on failure.

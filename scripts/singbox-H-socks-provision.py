@@ -150,11 +150,14 @@ def run(args: argparse.Namespace) -> int:
     keep_allocation = False
     try:
         ensure_empty_or_missing_config(args.config_file)
+        # An existing stable allocation belongs to the pre-transaction state.
+        # Never release it if this attempt later fails.
+        prior_allocations = ALLOCATOR._load(defaults["state_file"])["allocations"]
+        allocation_created = args.service_id not in prior_allocations
         port = ALLOCATOR.allocate(
             defaults["state_file"], args.service_id, defaults["start"],
             defaults["end"], defaults["listen"], lock_fd=lock_fd,
         )
-        allocation_created = True
         with tempfile.NamedTemporaryFile(prefix="socks5-model-", suffix=".json", dir=defaults["state_file"].parent, delete=False) as stream:
             model_path = Path(stream.name)
         write_model(model_path, defaults, port)
