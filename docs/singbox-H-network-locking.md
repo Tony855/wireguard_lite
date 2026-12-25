@@ -48,3 +48,15 @@ state directory are deliberately retained as a small coordination anchor: deleti
 a file while its inode is locked would allow a concurrent process to create a new
 lock file and bypass the exclusion. All other contents of the state directory are
 removed.
+
+## sing-box binary upgrade transaction
+
+The manager's upgrade action downloads the selected release into a temporary
+directory beside the active binary, verifies the release SHA-256 digest, and
+checks the existing JSON configuration with the candidate binary before
+changing the active executable. The replacement is an atomic same-filesystem
+rename. If the service was active, the manager restarts it and checks its
+active state. A failed restart restores the saved previous executable and
+attempts to restart the previous version. The apply lock serializes this
+operation against configuration apply and uninstall. The temporary candidate
+and rollback copy are removed when the operation exits.
