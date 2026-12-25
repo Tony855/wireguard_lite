@@ -28,6 +28,7 @@ class SocksProvisionTests(unittest.TestCase):
         self.core.write_text(r'''#!/usr/bin/env bash
 set -eu
 [[ "$FAKE_CORE_FAIL" != 1 ]] || exit 42
+mkdir -p "$(dirname "$SINGBOX_H_CONFIG_FILE")"
 python3 - "$2" "$SINGBOX_H_CONFIG_FILE" <<'PY'
 import json,sys
 model=json.load(open(sys.argv[1], encoding="utf-8"))
@@ -92,7 +93,7 @@ PY
     def test_rejects_control_character_credentials(self):
         self.defaults.write_text(
             'SOCKS_USERNAME="global-admin"\n'
-            'SOCKS_PASSWORD="bad\\nsecret"\n'
+            'SOCKS_PASSWORD="bad\tsecret"\n'
             'SOCKS_PORT_START=31000\nSOCKS_PORT_END=31010\n',
             encoding="utf-8",
         )
@@ -102,7 +103,7 @@ PY
 
     def test_rejects_shell_expressions_in_defaults(self):
         self.defaults.write_text(
-            'SOCKS_USERNAME="$(touch /tmp/should-not-run)"\n'
+            'SOCKS_USERNAME=$(touch /tmp/should-not-run)\n'
             'SOCKS_PASSWORD="secret"\nSOCKS_PORT_START=31000\nSOCKS_PORT_END=31010\n',
             encoding="utf-8",
         )
