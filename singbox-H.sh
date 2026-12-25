@@ -162,26 +162,32 @@ install_dependencies(){
  else die "Unsupported package manager; install curl jq iproute2 python3 manually."; fi
 }
 install_singbox(){
- local arch asset url tmp version
- case "$(uname -m)" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) die "Unsupported CPU architecture: $(uname -m)";; esac
- version="${SINGBOX_VERSION:-$(curl -fsSL https://api.github.com/repos/$SINGBOX_REPO/releases/latest | jq -r .tag_name)}"
- [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Unable to resolve a valid sing-box release version."
- version="${version#v}"
- asset="sing-box-${version}-linux-${arch}.tar.gz"
- release_json=$(curl -fsSL "https://api.github.com/repos/$SINGBOX_REPO/releases/tags/v$version") || die "Unable to read release metadata."
- expected_sha=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$release_json")
- [[ "$expected_sha" =~ ^sha256:[a-f0-9]{64}$ ]] || die "Release SHA-256 metadata is missing for $asset."
- url="https://github.com/$SINGBOX_REPO/releases/download/v$version/$asset"
- tmp=$(mktemp -d)
-  curl -fL --retry 3 "$url" -o "$tmp/sing-box.tar.gz"
- printf "%s  %s\n" "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null || die "sing-box archive checksum mismatch."
- tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"
- local extracted
- extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
- [[ -n "$extracted" ]] || die "sing-box executable not found in release archive."
- install -m 0755 "$extracted" "$BIN"
- rm -rf "$tmp"
- "$BIN" version
+ (
+   set -Eeuo pipefail
+   local arch asset url tmp version release_json expected_sha extracted
+   case "$(uname -m)" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) die "Unsupported CPU architecture: $(uname -m)";; esac
+   if [[ -n "$SINGBOX_VERSION" ]]; then
+     version="$SINGBOX_VERSION"
+   else
+     version=$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 "https://api.github.com/repos/$SINGBOX_REPO/releases/latest" | jq -r .tag_name) || die "Unable to resolve the latest sing-box release."
+   fi
+   [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Unable to resolve a valid sing-box release version."
+   version="${version#v}"
+   asset="sing-box-${version}-linux-${arch}.tar.gz"
+   release_json=$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 "https://api.github.com/repos/$SINGBOX_REPO/releases/tags/v$version") || die "Unable to read release metadata."
+   expected_sha=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$release_json")
+   [[ "$expected_sha" =~ ^sha256:[a-f0-9]{64}$ ]] || die "Release SHA-256 metadata is missing for $asset."
+   url="https://github.com/$SINGBOX_REPO/releases/download/v$version/$asset"
+   tmp=$(mktemp -d)
+   trap 'rm -rf -- "$tmp"' EXIT
+   curl -fL --connect-timeout 10 --max-time 300 --retry 3 "$url" -o "$tmp/sing-box.tar.gz"
+   printf "%s  %s\n" "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null || die "sing-box archive checksum mismatch."
+   tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"
+   extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
+   [[ -n "$extracted" ]] || die "sing-box executable not found in release archive."
+   install -m 0755 "$extracted" "$BIN"
+   "$BIN" version
+ )
 }
 validate_mode(){
  case "$EGRESS_MODE" in auto|ipv4|ipv6|dual) ;; *) die "EGRESS_MODE must be auto, ipv4, ipv6, or dual."; esac
@@ -1258,13 +1264,20 @@ status(){
 uninstall(){
  read -r -p "输入 YES 确认仅删除 singbox-H 管理的文件和服务：" answer
  [[ "$answer" == YES ]] || return 1
+ acquire_apply_lock || die "Cannot uninstall while another singbox-H configuration transaction is running."
+ # Keep apply.lock and its parent directory: unlinking a locked inode would let
+ # another process create a new lock file and bypass this exclusion.
  systemctl disable --now singbox-H.service 2>/dev/null || true
  systemctl disable --now singbox-H-egress.timer 2>/dev/null || true
  systemctl disable --now singbox-H-egress.service 2>/dev/null || true
  [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
  rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
- rm -rf "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+ rm -rf "$CONFIG_DIR" "$LOG_DIR"
+ if [[ -d "$STATE_DIR" ]]; then
+   find "$STATE_DIR" -mindepth 1 -maxdepth 1 ! -name apply.lock -exec rm -rf -- {} +
+ fi
  systemctl daemon-reload
+ release_apply_lock
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 main(){

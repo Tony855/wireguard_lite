@@ -43,3 +43,35 @@ grep -q 'flock -n 9 || exit 0' "$ROOT/singbox-H.sh" || {
   exit 1
 }
 echo "singbox-H apply and egress lock tests passed"
+
+# Uninstall must serialize against apply and must not unlink the inode it holds.
+UNINSTALL_ROOT="$TMP_ROOT/uninstall"
+STATE_DIR="$UNINSTALL_ROOT/state"
+CONFIG_DIR="$UNINSTALL_ROOT/config"
+LOG_DIR="$UNINSTALL_ROOT/log"
+BIN="$UNINSTALL_ROOT/bin/singbox-H"
+SERVICE="$UNINSTALL_ROOT/systemd/singbox-H.service"
+EGRESS_SCRIPT="$UNINSTALL_ROOT/libexec/singbox-H-egress"
+EGRESS_SERVICE="$UNINSTALL_ROOT/systemd/singbox-H-egress.service"
+EGRESS_TIMER="$UNINSTALL_ROOT/systemd/singbox-H-egress.timer"
+mkdir -p "$STATE_DIR" "$CONFIG_DIR" "$LOG_DIR" "$(dirname "$BIN")" "$(dirname "$SERVICE")" "$(dirname "$EGRESS_SCRIPT")"
+: >"$STATE_DIR/sentinel"
+: >"$CONFIG_DIR/config.json"
+: >"$LOG_DIR/sentinel"
+: >"$BIN"
+: >"$SERVICE"
+: >"$EGRESS_SERVICE"
+: >"$EGRESS_TIMER"
+cat >"$EGRESS_SCRIPT" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$EGRESS_SCRIPT"
+systemctl(){ return 0; }
+uninstall <<<"YES"
+[[ -z "$APPLY_LOCK_FD" ]] || { echo "uninstall leaked the apply lock descriptor" >&2; exit 1; }
+[[ -f "$STATE_DIR/apply.lock" ]] || { echo "uninstall removed the active lock inode" >&2; exit 1; }
+[[ ! -e "$STATE_DIR/sentinel" && ! -e "$CONFIG_DIR" && ! -e "$LOG_DIR" ]] || {
+  echo "uninstall did not remove managed state/config/log data" >&2
+  exit 1
+}
