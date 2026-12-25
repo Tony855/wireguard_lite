@@ -47,6 +47,17 @@ class TransactionJournalTests(unittest.TestCase):
         record = JOURNAL.transition(self.directory, txid, "rolled_back")
         self.assertEqual(record["phase"], "rolled_back")
 
+    def test_snapshot_metadata_can_only_be_attached_once_before_allocation(self):
+        txid = JOURNAL.create(self.directory, "tenant-snapshot")
+        metadata = {"manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 3}
+        record = JOURNAL.attach_snapshots(self.directory, txid, metadata)
+        self.assertEqual(record["snapshots"], metadata)
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.attach_snapshots(self.directory, txid, metadata)
+        JOURNAL.transition(self.directory, txid, "allocated")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.attach_snapshots(self.directory, txid, metadata)
+
     def test_rejects_invalid_transition(self):
         txid = JOURNAL.create(self.directory, "tenant-004")
         with self.assertRaises(JOURNAL.JournalError):
