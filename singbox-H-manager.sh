@@ -54,7 +54,7 @@ show_menu() {
   printf '%s\n' '  1. 新建 / 修改服务配置（交互式向导）'
   printf '%s\n' '  2. 查看当前配置（敏感信息仅在本机终端显示）'
   printf '%s\n' '  3. 校验当前 JSON 配置'
-  printf '%s\n' '  4. 查看服务状态与 WireGuard 诊断'
+  printf '%s\n' '  4. 查看代理服务状态与网络出口诊断'
   printf '%s\n' '  5. 启动服务'
   printf '%s\n' '  6. 重启服务'
   printf '%s\n' '  7. 停止服务'
