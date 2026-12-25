@@ -21,6 +21,7 @@ on:
       - 'tests/test-singbox-H-json-apply-e2e.py'
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-apply-lock.sh'
+      - 'tests/test-singbox-H-upgrade.sh'
       - 'tests/test-singbox-H-systemd-hardening.sh'
       - 'tests/integration/test-singbox-H-netns-egress.sh'
       - 'tests/test-singbox-H-config-model.py'
@@ -73,9 +74,9 @@ jobs:
       - name: Supported Ubuntu and Debian release checks
         run: bash tests/test-singbox-H-os-support.sh
       - name: Bash syntax
-        run: bash -n singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh tests/test-singbox-H-apply-lock.sh tests/test-singbox-H-systemd-hardening.sh tests/integration/test-singbox-H-netns-egress.sh
+        run: bash -n singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh tests/test-singbox-H-apply-lock.sh tests/test-singbox-H-upgrade.sh tests/test-singbox-H-systemd-hardening.sh tests/integration/test-singbox-H-netns-egress.sh
       - name: ShellCheck
-        run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh tests/test-singbox-H-apply-lock.sh tests/test-singbox-H-systemd-hardening.sh tests/integration/test-singbox-H-netns-egress.sh
+        run: shellcheck --severity=error singbox-H.sh singbox-H-manager.sh tests/test-singbox-H-os-support.sh tests/check-singbox-H.sh tests/test-singbox-H-manager.sh tests/test-singbox-H-egress-runtime.sh tests/test-singbox-H-status.sh tests/test-singbox-H-wireguard-peers.sh tests/test-singbox-H-multiport-routing.sh tests/test-singbox-H-generated-config.sh tests/test-singbox-H-transaction.sh tests/test-singbox-H-apply-lock.sh tests/test-singbox-H-upgrade.sh tests/test-singbox-H-systemd-hardening.sh tests/integration/test-singbox-H-netns-egress.sh
       - name: Static regression checks
         run: bash tests/check-singbox-H.sh
       - name: Chinese terminal manager interaction tests
@@ -84,6 +85,8 @@ jobs:
         run: bash tests/test-singbox-H-transaction.sh
       - name: Apply and egress mutual exclusion tests
         run: bash tests/test-singbox-H-apply-lock.sh
+      - name: sing-box binary upgrade and rollback tests
+        run: bash tests/test-singbox-H-upgrade.sh
       - name: systemd capability and sandbox hardening tests
         run: bash tests/test-singbox-H-systemd-hardening.sh
       - name: Optional real Linux network namespace egress integration
