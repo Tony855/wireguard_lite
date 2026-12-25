@@ -10,6 +10,7 @@ import json
 import os
 import re
 import socket
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -98,7 +99,7 @@ def _exclusive_lock(path: Path, lock_fd: int | None) -> Iterator[None]:
             info = os.fstat(lock_fd)
         except OSError as exc:
             raise AllocationError("shared transaction lock descriptor is invalid") from exc
-        if not __import__("stat").S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode):
             raise AllocationError("shared transaction lock descriptor must reference a regular file")
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
