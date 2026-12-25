@@ -35,11 +35,18 @@ def _load(path: Path) -> dict:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise AllocationError(f"cannot read allocation state: {exc}") from exc
-    if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("allocations"), dict):
+    if (not isinstance(value, dict) or set(value) != {"version", "allocations"}
+            or value.get("version") != 1 or not isinstance(value.get("allocations"), dict)):
         raise AllocationError("allocation state has an unsupported or corrupt format")
+    seen_ports: set[int] = set()
     for key, port in value["allocations"].items():
-        if not isinstance(key, str) or isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-            raise AllocationError("allocation state contains an invalid entry")
+        if not isinstance(key, str) or not SERVICE_ID.fullmatch(key):
+            raise AllocationError("allocation state contains an invalid service id")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise AllocationError("allocation state contains an invalid port")
+        if port in seen_ports:
+            raise AllocationError(f"allocation state assigns port {port} more than once")
+        seen_ports.add(port)
     return value
 
 
