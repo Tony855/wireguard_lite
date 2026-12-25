@@ -136,6 +136,7 @@ def run(args: argparse.Namespace) -> int:
             "SINGBOX_H_CONFIG_FILE": str(args.config_file),
             "SINGBOX_H_CONFIG_DIR": str(args.config_file.parent),
             "SINGBOX_H_STATE_DIR": str(args.state_dir),
+            "SINGBOX_H_REQUIRE_EMPTY_CONFIG": "1",
         })
         core = subprocess.run(["bash", str(args.core_script), "--config-json", str(model_path)], env=env)
         if core.returncode:
