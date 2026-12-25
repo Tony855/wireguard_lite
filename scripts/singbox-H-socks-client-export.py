@@ -44,8 +44,12 @@ def atomic_private_write(path: Path, content: str) -> None:
 
 
 def export(config_path: Path, host: str, port: int | None, username: str, password: str, out_dir: Path) -> list[Path]:
-    if not username or not password or "\n" in username or "\n" in password:
-        raise ValueError("SOCKS_USERNAME and SOCKS_PASSWORD must be configured")
+    # RFC 1929 encodes each credential as a 1-255 octet field. Reject control
+    # characters so generated URIs and client formats cannot be line-injected.
+    for label, value in (("SOCKS_USERNAME", username), ("SOCKS_PASSWORD", password)):
+        encoded = value.encode("utf-8")
+        if not encoded or len(encoded) > 255 or any(byte < 0x20 or byte == 0x7f for byte in encoded):
+            raise ValueError(f"{label} must be 1-255 UTF-8 bytes without control characters")
     config = json.loads(config_path.read_text(encoding="utf-8"))
     inbounds = config.get("inbounds")
     if not isinstance(inbounds, list):
@@ -68,7 +72,7 @@ def export(config_path: Path, host: str, port: int | None, username: str, passwo
         isinstance(item, dict) and item.get("username") == username and item.get("password") == password
         for item in users
     ):
-        raise ValueError("fixed script credentials do not match the selected SOCKS listener")
+        raise ValueError("global SOCKS credentials do not match the selected listener")
     server = valid_host(host)
     uri = f"socks5://{quote(username, safe='')}:{quote(password, safe='')}@{server}:{listen_port}#singbox-H"
     singbox = {
