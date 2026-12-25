@@ -88,8 +88,8 @@ def ensure_empty_or_missing_config(path: Path) -> None:
         current = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"existing config cannot be safely inspected; refusing to replace it: {exc}") from exc
-    if not isinstance(current, dict) or current.get("inbounds") not in (None, []):
-        raise ValueError("existing sing-box configuration has inbounds; refusing destructive replacement (multi-service merge is not implemented yet)")
+    if not isinstance(current, dict) or set(current) - {"inbounds"} or current.get("inbounds") not in (None, []):
+        raise ValueError("existing sing-box configuration is not empty; refusing destructive replacement (multi-service merge is not implemented yet)")
 
 
 def write_model(path: Path, defaults: dict, port: int) -> None:
@@ -115,6 +115,11 @@ def run(args: argparse.Namespace) -> int:
         raise ValueError("run SOCKS5 provisioning as root")
     if not SERVICE_ID.fullmatch(args.service_id):
         raise ValueError("service id must be 1-128 safe ASCII characters")
+    try:
+        ipaddress.ip_address(args.server)
+    except ValueError:
+        if len(args.server) > 253 or not re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*", args.server):
+            raise ValueError("server must be a public IP literal or DNS hostname")
     defaults = load_defaults(args.defaults_file, test_mode)
     ensure_empty_or_missing_config(args.config_file)
     defaults["state_file"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
