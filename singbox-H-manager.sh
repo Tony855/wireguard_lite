@@ -136,6 +136,11 @@ backup_config() {
   install -m 0600 "$CONFIG_FILE" "$target" || { say '复制配置文件失败，未生成备份。'; return 1; }
   say "${GREEN}配置备份完成：$target${RESET}"
 }
+upgrade_service() {
+  check_core || return
+  say '将下载并校验 sing-box 新版本；先校验当前配置，再原子替换二进制。若服务启动失败，将恢复旧版本。'
+  bash "$CORE_SCRIPT" upgrade
+}
 uninstall_service() {
   say "${YELLOW}警告：将删除 singbox-H 管理的服务、程序、配置和日志。${RESET}"
   say '不会修改 Mihomo 文件或服务。'
@@ -162,7 +167,7 @@ main() {
   require_root || return 1
   while true; do
     show_menu
-    read -r -p '请输入菜单编号 [0-10]：' choice || break
+    read -r -p '请输入菜单编号 [0-11]：' choice || break
     case "$choice" in
       1) run_menu_action run_config_wizard; pause_menu ;;
       2) run_menu_action show_config; pause_menu ;;
@@ -173,7 +178,7 @@ main() {
       7) run_menu_action control_service stop; pause_menu ;;
       8) run_menu_action show_logs ;;
       9) run_menu_action backup_config; pause_menu ;;
-      10) run_menu_action uninstall_service; pause_menu ;;
+      10) run_menu_action uninstall_service; pause_menu ;;\n      11) run_menu_action upgrade_service; pause_menu ;;
       0) say '已退出管理菜单。'; break ;;
       *) say "${YELLOW}无效选项，请输入 0 到 10。${RESET}"; sleep 1 ;;
     esac
