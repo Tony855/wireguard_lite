@@ -7,6 +7,7 @@ configuration. Multi-service CRUD/merge is a separate follow-up integration.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import ipaddress
 import json
@@ -92,6 +93,21 @@ def ensure_empty_or_missing_config(path: Path) -> None:
         raise ValueError("existing sing-box configuration is not empty; refusing destructive replacement (multi-service merge is not implemented yet)")
 
 
+def open_transaction_lock(state_dir: Path) -> int:
+    """Acquire the same apply lock used by singbox-H and retain it through export."""
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(state_dir, 0o700)
+    lock_path = state_dir / "apply.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    os.chmod(lock_path, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        os.close(fd)
+        raise ValueError("another singbox-H configuration transaction is already running") from exc
+    return fd
+
+
 def write_model(path: Path, defaults: dict, port: int) -> None:
     model = {
         "model_version": 1,
@@ -122,12 +138,23 @@ def run(args: argparse.Namespace) -> int:
         if len(args.server) > 253 or not labels or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels):
             raise ValueError("server must be a public IP literal or DNS hostname")
     defaults = load_defaults(args.defaults_file, test_mode)
-    ensure_empty_or_missing_config(args.config_file)
     defaults["state_file"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(defaults["state_file"].parent, 0o700)
-    port = ALLOCATOR.allocate(defaults["state_file"], args.service_id, defaults["start"], defaults["end"], defaults["listen"])
+
+    # Lock before inspecting config or touching the allocation registry. The
+    # descriptor is inherited by singbox-H.sh and remains owned by this process
+    # until client exports have completed.
+    lock_fd = open_transaction_lock(args.state_dir)
     model_path = None
+    allocation_created = False
+    keep_allocation = False
     try:
+        ensure_empty_or_missing_config(args.config_file)
+        port = ALLOCATOR.allocate(
+            defaults["state_file"], args.service_id, defaults["start"],
+            defaults["end"], defaults["listen"], lock_fd=lock_fd,
+        )
+        allocation_created = True
         with tempfile.NamedTemporaryFile(prefix="socks5-model-", suffix=".json", dir=defaults["state_file"].parent, delete=False) as stream:
             model_path = Path(stream.name)
         write_model(model_path, defaults, port)
@@ -137,11 +164,18 @@ def run(args: argparse.Namespace) -> int:
             "SINGBOX_H_CONFIG_DIR": str(args.config_file.parent),
             "SINGBOX_H_STATE_DIR": str(args.state_dir),
             "SINGBOX_H_REQUIRE_EMPTY_CONFIG": "1",
+            "SINGBOX_H_APPLY_LOCK_FD": str(lock_fd),
         })
-        core = subprocess.run(["bash", str(args.core_script), "--config-json", str(model_path)], env=env)
+        core = subprocess.run(
+            ["bash", str(args.core_script), "--config-json", str(model_path)],
+            env=env, pass_fds=(lock_fd,),
+        )
         if core.returncode:
-            ALLOCATOR.release(defaults["state_file"], args.service_id)
             return core.returncode
+        # The core child closes only its inherited descriptor. This process
+        # still owns the same open file description and keeps the lock through
+        # export publication.
+        keep_allocation = True
         export_env = env.copy()
         export_env.update({"SOCKS_USERNAME": defaults["username"], "SOCKS_PASSWORD": defaults["password"]})
         exporter = subprocess.run([
@@ -156,8 +190,11 @@ def run(args: argparse.Namespace) -> int:
         print(f"Client files: {args.export_dir / args.service_id}")
         return 0
     finally:
+        if allocation_created and not keep_allocation:
+            ALLOCATOR.release(defaults["state_file"], args.service_id, lock_fd=lock_fd)
         if model_path is not None:
             model_path.unlink(missing_ok=True)
+        os.close(lock_fd)
 
 
 def main() -> int:
