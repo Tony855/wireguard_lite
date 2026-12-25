@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import ipaddress
 import json
 import os
 import re
 import socket
+import stat
 import sys
 import tempfile
 from pathlib import Path
+from typing import Iterator
 
 SERVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
@@ -82,17 +85,44 @@ def _available(family: int, address: str, port: int) -> bool:
         sock.close()
 
 
-def allocate(path: Path, service_id: str, start: int, end: int, listen: str) -> int:
+
+@contextlib.contextmanager
+def _exclusive_lock(path: Path, lock_fd: int | None) -> Iterator[None]:
+    """Use a caller-owned shared transaction lock, or the allocator lock.
+
+    When lock_fd is supplied, the caller must pass an inherited descriptor for
+    the transaction's already-open lock file. The allocator never closes that
+    descriptor; the owning process controls its lifetime and unlock boundary.
+    """
+    if lock_fd is not None:
+        try:
+            info = os.fstat(lock_fd)
+        except OSError as exc:
+            raise AllocationError("shared transaction lock descriptor is invalid") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise AllocationError("shared transaction lock descriptor must reference a regular file")
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise AllocationError(f"cannot acquire shared transaction lock: {exc}") from exc
+        yield
+        return
+
+    lock_path = path.with_name(path.name + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        os.chmod(lock_path, 0o600)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def allocate(path: Path, service_id: str, start: int, end: int, listen: str, lock_fd: int | None = None) -> int:
     if not SERVICE_ID.fullmatch(service_id):
         raise AllocationError("service id must be 1-128 safe ASCII characters")
     if not (1 <= start <= end <= 65535):
         raise AllocationError("port range must satisfy 1 <= start <= end <= 65535")
     family, address = _address(listen)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock_path = path.with_name(path.name + ".lock")
-    with lock_path.open("a+", encoding="utf-8") as lock:
-        os.chmod(lock_path, 0o600)
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with _exclusive_lock(path, lock_fd):
         state = _load(path)
         allocations = state["allocations"]
         if service_id in allocations:
@@ -109,14 +139,11 @@ def allocate(path: Path, service_id: str, start: int, end: int, listen: str) -> 
         raise AllocationError("no available SOCKS5 port remains in the configured range")
 
 
-def release(path: Path, service_id: str) -> bool:
+def release(path: Path, service_id: str, lock_fd: int | None = None) -> bool:
     if not SERVICE_ID.fullmatch(service_id):
         raise AllocationError("service id must be 1-128 safe ASCII characters")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock_path = path.with_name(path.name + ".lock")
-    with lock_path.open("a+", encoding="utf-8") as lock:
-        os.chmod(lock_path, 0o600)
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with _exclusive_lock(path, lock_fd):
         state = _load(path)
         existed = service_id in state["allocations"]
         state["allocations"].pop(service_id, None)
@@ -134,15 +161,17 @@ def main() -> int:
     alloc.add_argument("--start", required=True, type=int)
     alloc.add_argument("--end", required=True, type=int)
     alloc.add_argument("--listen-address", default="0.0.0.0")
+    alloc.add_argument("--lock-fd", type=int, help="inherited descriptor for a caller-owned transaction lock")
     free = sub.add_parser("release")
     free.add_argument("--state-file", required=True, type=Path)
     free.add_argument("--service-id", required=True)
+    free.add_argument("--lock-fd", type=int, help="inherited descriptor for a caller-owned transaction lock")
     args = parser.parse_args()
     try:
         if args.action == "allocate":
-            print(allocate(args.state_file, args.service_id, args.start, args.end, args.listen_address))
+            print(allocate(args.state_file, args.service_id, args.start, args.end, args.listen_address, args.lock_fd))
         else:
-            print("released" if release(args.state_file, args.service_id) else "not-found")
+            print("released" if release(args.state_file, args.service_id, args.lock_fd) else "not-found")
         return 0
     except (AllocationError, OSError) as exc:
         print(f"SOCKS5 port allocator: {exc}", file=sys.stderr)

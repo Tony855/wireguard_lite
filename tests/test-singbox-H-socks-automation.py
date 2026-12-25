@@ -62,6 +62,42 @@ class SocksAutomationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("invalid service id", result.stderr)
 
+    def test_allocator_uses_caller_owned_shared_transaction_lock(self):
+        import fcntl
+        import importlib.util
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "ports.json"
+            shared_lock = root / "apply.lock"
+            fd = os.open(shared_lock, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                spec = importlib.util.spec_from_file_location("allocator_under_test", ALLOCATOR)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                port = module.allocate(state, "shared-service", 31000, 31010, "127.0.0.1", lock_fd=fd)
+                self.assertTrue(31000 <= port <= 31010)
+                self.assertFalse(state.with_name(state.name + ".lock").exists())
+                # The helper must not release a lock owned by its caller.
+                contender = os.open(shared_lock, os.O_RDWR)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(contender)
+                self.assertTrue(module.release(state, "shared-service", lock_fd=fd))
+            finally:
+                os.close(fd)
+
+    def test_allocator_rejects_invalid_shared_lock_descriptor(self):
+        import importlib.util
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = importlib.util.spec_from_file_location("allocator_under_test_invalid_fd", ALLOCATOR)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            with self.assertRaises(module.AllocationError):
+                module.allocate(Path(tmp) / "ports.json", "service-a", 32000, 32010, "127.0.0.1", lock_fd=999999)
+
     def test_port_allocator_skips_os_occupied_port(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock = socket.socket()

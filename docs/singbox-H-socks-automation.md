@@ -35,6 +35,33 @@ concurrent allocator invocations. Releasing an allocation is explicit:
 python3 scripts/singbox-H-socks-port-allocator.py release --state-file /var/lib/singbox-H/socks-ports.json --service-id customer-001
 ```
 
+## Shared transaction lock descriptor (integration primitive)
+
+The allocator now accepts an optional inherited lock descriptor for a higher-level
+transaction coordinator. This lets a future coordinator hold one lock across
+allocation, config apply, registry updates, and export publication without the
+allocator creating or releasing its independent `.lock` file:
+
+```bash
+# Example only: FD 9 must already refer to the coordinator's locked apply.lock.
+python3 scripts/singbox-H-socks-port-allocator.py allocate \\
+  --state-file /var/lib/singbox-H/socks-ports.json \\
+  --service-id customer-001 --start 20000 --end 29999 \\
+  --listen-address 0.0.0.0 --lock-fd 9
+```
+
+The descriptor must be inherited by the allocator process. The allocator checks
+that it refers to a regular file, uses the same open file description for flock,
+and never closes the caller-owned descriptor. The coordinator remains responsible
+for acquiring the lock before invoking the allocator and releasing it only after
+its complete transaction has committed or rolled back.
+
+**This is an integration primitive, not yet a unified transaction.** The current
+provisioner does not pass a shared descriptor, and `singbox-H.sh` does not yet
+accept an inherited apply lock or include allocator state and client exports in
+its transaction snapshot. Do not treat the optional flag as making provisioning
+atomic. The existing independent-lock behavior remains the default.
+
 ## Managed bootstrap command
 
 The first managed SOCKS5 bootstrap command connects the global defaults, stable
