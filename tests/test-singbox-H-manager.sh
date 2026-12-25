@@ -30,7 +30,7 @@ output="$(
 )"
 grep -q 'sing-box 多协议服务 · 中文交互管理' <<<"$output"
 grep -q '操作已执行：start' <<<"$output"
-grep -Fq '请输入菜单编号 [0-11]' <<<"$output"
+grep -Fq '11. 升级 sing-box 核心程序' <<<"$output"
 grep -q '已退出管理菜单。' <<<"$output"
 grep -q '^start singbox-H-egress.service singbox-H-egress.timer singbox-H.service$' "$SINGBOX_MANAGER_TEST_LOG"
 printf '%s\n' 'singbox-H Chinese terminal manager interaction tests passed'
