@@ -33,6 +33,7 @@ Review the singbox-H documentation before applying a production configuration:
 - [Python configuration model and protocol renderer](docs/singbox-H-python-renderer.md)
 - [Multi-user proxy authentication](docs/singbox-H-multi-user-auth.md)
 - [Chinese terminal manager](docs/singbox-H-中文交互管理.md)
+- [Administrator operations runbook](docs/singbox-H-admin-operations.md)
 - [Network resource ownership and allocation](docs/singbox-H-network-resources.md)
 - [Egress health and fail-closed recovery](docs/singbox-H-egress-health.md)
 - [Apply, upgrade, and egress locking](docs/singbox-H-network-locking.md)
