@@ -87,5 +87,38 @@ class SocksAutomationTests(unittest.TestCase):
             self.assertIn("do not match", result.stderr)
 
 
+    def test_export_rejects_credentials_over_rfc1929_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "server.json"
+            config.write_text(json.dumps({"inbounds": [{
+                "type": "socks", "listen_port": 30000,
+                "users": [{"username": "u" * 256, "password": "valid-secret"}],
+            }]}), encoding="utf-8")
+            env = dict(os.environ, SOCKS_USERNAME="u" * 256, SOCKS_PASSWORD="valid-secret")
+            result = subprocess.run([
+                sys.executable, str(EXPORTER), "--server-config", str(config),
+                "--server", "proxy.example.com", "--output-dir", str(root / "out"),
+            ], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("1-255 UTF-8 bytes", result.stderr)
+
+    def test_export_rejects_control_characters_in_global_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "server.json"
+            config.write_text(json.dumps({"inbounds": [{
+                "type": "socks", "listen_port": 30000,
+                "users": [{"username": "global-user", "password": "bad\\nsecret"}],
+            }]}), encoding="utf-8")
+            env = dict(os.environ, SOCKS_USERNAME="global-user", SOCKS_PASSWORD="bad\\nsecret")
+            result = subprocess.run([
+                sys.executable, str(EXPORTER), "--server-config", str(config),
+                "--server", "proxy.example.com", "--output-dir", str(root / "out"),
+            ], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("without control characters", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
