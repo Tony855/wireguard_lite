@@ -117,6 +117,31 @@ sudo python3 scripts/singbox-H-socks-transaction-journal.py list
 sudo python3 scripts/singbox-H-socks-transaction-journal.py show --transaction-id <32-hex-id>
 ```
 
+## Pre-transaction snapshots and recovery inspection
+
+Before allocating a port or applying configuration, the provisioner now snapshots
+three artifacts: the active sing-box config, SOCKS5 allocation registry, and
+the selected service's client-export directory. Snapshot copies are stored below
+`/var/lib/singbox-H/transactions/<transaction-id>.snapshots`; the snapshot
+directory is mode `0700` and copied files are mode `0600`. Symlink sources,
+symlinks inside export directories, and non-regular files are rejected.
+
+The journal stores only snapshot metadata and the manifest path. The manifest
+contains original paths, file hashes, and original permission bits; the snapshot
+copies preserve the pre-transaction bytes. To inspect whether the live artifacts
+have changed since the snapshot and whether backup copies remain intact:
+
+```bash
+sudo python3 scripts/singbox-H-socks-transaction-snapshot.py inspect \
+  --manifest /var/lib/singbox-H/transactions/<transaction-id>.snapshots/manifest.json
+```
+
+Inspection is read-only. It reports `unchanged`, `changed_or_missing`,
+`created_since_snapshot`, or `still_missing`, together with snapshot integrity.
+It does not restore files automatically: restoration is intentionally withheld
+until a guarded recovery workflow can verify that the current live state still
+belongs to the interrupted transaction.
+
 **Recovery limitation:** the journal makes interrupted transaction state visible
 and auditable; it does not yet restore config/allocator/export snapshots
 automatically. A process or host crash can leave a non-terminal phase that
