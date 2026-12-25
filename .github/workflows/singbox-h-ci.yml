@@ -21,8 +21,10 @@ on:
       - 'scripts/singbox-H-socks-client-export.py'
       - 'scripts/singbox-H-socks-provision.py'
       - 'scripts/singbox-H-socks-transaction-journal.py'
+      - 'scripts/singbox-H-socks-transaction-snapshot.py'
       - 'tests/test-singbox-H-socks-provision.py'
       - 'tests/test-singbox-H-socks-transaction-journal.py'
+      - 'tests/test-singbox-H-socks-transaction-snapshot.py'
       - 'docs/singbox-H-socks-automation.md'
       - 'tests/test-singbox-H-socks-automation.py'
       - 'tests/test-singbox-H-config-cli.py'
@@ -117,6 +119,8 @@ jobs:
         run: python3 tests/test-singbox-H-socks-provision.py
       - name: Durable SOCKS5 transaction journal tests
         run: python3 tests/test-singbox-H-socks-transaction-journal.py
+      - name: SOCKS5 transaction snapshot tests
+        run: python3 tests/test-singbox-H-socks-transaction-snapshot.py
       - name: Read-only SOCKS5 service inventory tests
         run: python3 tests/test-singbox-H-socks-inventory.py
       - name: Proxy multi-port and multi-public-IP routing tests
