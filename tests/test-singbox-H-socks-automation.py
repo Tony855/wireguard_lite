@@ -109,9 +109,9 @@ class SocksAutomationTests(unittest.TestCase):
             config = root / "server.json"
             config.write_text(json.dumps({"inbounds": [{
                 "type": "socks", "listen_port": 30000,
-                "users": [{"username": "global-user", "password": "bad\\nsecret"}],
+                "users": [{"username": "global-user", "password": "bad\nsecret"}],
             }]}), encoding="utf-8")
-            env = dict(os.environ, SOCKS_USERNAME="global-user", SOCKS_PASSWORD="bad\\nsecret")
+            env = dict(os.environ, SOCKS_USERNAME="global-user", SOCKS_PASSWORD="bad\nsecret")
             result = subprocess.run([
                 sys.executable, str(EXPORTER), "--server-config", str(config),
                 "--server", "proxy.example.com", "--output-dir", str(root / "out"),
