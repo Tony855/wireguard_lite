@@ -135,6 +135,49 @@ class JsonPreviewTests(unittest.TestCase):
         ])
         self.assertFalse(self.systemctl_log.exists())
 
+    def test_real_singbox_accepts_multi_user_config_for_each_proxy_protocol(self):
+        cases = {
+            "mixed": {"users": [{"username": "alice", "password": "alice-secret"},
+                                {"username": "bob", "password": "bob-secret"}]},
+            "socks": {"users": [{"username": "alice", "password": "alice-secret"},
+                                {"username": "bob", "password": "bob-secret"}]},
+            "http": {"users": [{"username": "alice", "password": "alice-secret"},
+                               {"username": "bob", "password": "bob-secret"}]},
+            "vmess": {"users": [{"name": "alice", "uuid": "00000000-0000-4000-8000-000000000001"},
+                                {"name": "bob", "uuid": "00000000-0000-4000-8000-000000000002"}]},
+            "vless": {"users": [{"name": "alice", "uuid": "00000000-0000-4000-8000-000000000001"},
+                                {"name": "bob", "uuid": "00000000-0000-4000-8000-000000000002"}],
+                      "certificate_path": str(self.cert), "key_path": str(self.key)},
+            "shadowsocks": {"method": "aes-128-gcm",
+                            "users": [{"name": "alice", "password": "alice-secret"},
+                                      {"name": "bob", "password": "bob-secret"}]},
+            "trojan": {"certificate_path": str(self.cert), "key_path": str(self.key),
+                       "users": [{"name": "alice", "password": "alice-secret"},
+                                 {"name": "bob", "password": "bob-secret"}]},
+            "hysteria2": {"certificate_path": str(self.cert), "key_path": str(self.key),
+                          "users": [{"name": "alice", "password": "alice-secret"},
+                                    {"name": "bob", "password": "bob-secret"}]},
+            "tuic": {"certificate_path": str(self.cert), "key_path": str(self.key),
+                     "users": [{"name": "alice", "uuid": "00000000-0000-4000-8000-000000000001", "password": "alice-secret"},
+                               {"name": "bob", "uuid": "00000000-0000-4000-8000-000000000002", "password": "bob-secret"}]},
+            "anytls": {"certificate_path": str(self.cert), "key_path": str(self.key),
+                       "users": [{"name": "alice", "password": "alice-secret"},
+                                 {"name": "bob", "password": "bob-secret"}]},
+        }
+        for protocol, options in cases.items():
+            with self.subTest(protocol=protocol):
+                data = model()
+                data["inbound"] = {
+                    "protocol": protocol, "listen_address": "127.0.0.1",
+                    "start_port": 24443, "port_count": 1, "options": options,
+                }
+                self.model_path.write_text(json.dumps(data))
+                result = self.run_script("--preview-json", self.model_path, self.fake_bin)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                generated = json.loads(result.stdout)
+                self.assertEqual(generated["inbounds"][0]["type"], protocol)
+                self.assertEqual(len(generated["inbounds"][0]["users"]), 2)
+
     def test_preview_uses_python_renderer_for_password_only_protocols(self):
         data = model()
         data["inbound"] = {
