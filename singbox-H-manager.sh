@@ -181,7 +181,7 @@ main() {
       10) run_menu_action uninstall_service; pause_menu ;;
       11) run_menu_action upgrade_service; pause_menu ;;
       0) say '已退出管理菜单。'; break ;;
-      *) say "${YELLOW}无效选项，请输入 0 到 10。${RESET}"; sleep 1 ;;
+      *) say "${YELLOW}无效选项，请输入 0 到 11。${RESET}"; sleep 1 ;;
     esac
   done
 }
