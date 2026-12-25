@@ -255,7 +255,7 @@ def _validate_protocol_options(protocol: str, options: Any, name: str, schemas: 
         else:
             missing = legacy_required - set(result)
             if missing:
-                raise ModelError(f"{name}.options is missing required fields for {protocol}: {', '.join(sorted(missing))}")
+                raise ModelError(f"{name}.options is missing required fields: {', '.join(sorted(missing))}")
         if protocol in {"trojan", "vless", "hysteria2", "tuic", "anytls"}:
             for field in ("certificate_path", "key_path"):
                 if field in result and not result[field].startswith("/"):
