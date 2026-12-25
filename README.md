@@ -31,6 +31,7 @@ sudo bash ./singbox-H-manager.sh
 Review the singbox-H documentation before applying a production configuration:
 
 - [Python configuration model and protocol renderer](docs/singbox-H-python-renderer.md)
+- [SOCKS5 automatic port allocation and client exports](docs/singbox-H-socks-automation.md)
 - [Multi-user proxy authentication](docs/singbox-H-multi-user-auth.md)
 - [Chinese terminal manager](docs/singbox-H-中文交互管理.md)
 - [Network resource ownership and allocation](docs/singbox-H-network-resources.md)
