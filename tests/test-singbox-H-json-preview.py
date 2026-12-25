@@ -115,6 +115,26 @@ class JsonPreviewTests(unittest.TestCase):
         self.assertEqual(generated["outbounds"][0]["inet4_bind_address"], "1.1.1.1")
         self.assertFalse(self.systemctl_log.exists())
 
+    def test_preview_accepts_multiple_authenticated_proxy_users(self):
+        data = model()
+        data["inbound"] = {
+            "protocol": "socks", "listen_address": "0.0.0.0",
+            "start_port": 2080, "port_count": 1,
+            "options": {"users": [
+                {"username": "alice", "password": "alice-secret"},
+                {"username": "bob", "password": "bob-secret"},
+            ]},
+        }
+        self.model_path.write_text(json.dumps(data))
+        result = self.run_script("--preview-json", self.model_path, self.fake_bin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        generated = json.loads(result.stdout)
+        self.assertEqual(generated["inbounds"][0]["users"], [
+            {"username": "alice", "password": "alice-secret"},
+            {"username": "bob", "password": "bob-secret"},
+        ])
+        self.assertFalse(self.systemctl_log.exists())
+
     def test_preview_uses_python_renderer_for_password_only_protocols(self):
         data = model()
         data["inbound"] = {
