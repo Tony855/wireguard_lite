@@ -5,10 +5,12 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("allocator", ROOT / "scripts/singbox-H-resource-allocator.py")
 ALLOCATOR = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = ALLOCATOR
 SPEC.loader.exec_module(ALLOCATOR)
 
 
