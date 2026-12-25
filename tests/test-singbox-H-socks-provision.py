@@ -75,6 +75,10 @@ PY
         self.assertEqual(len(journals), 1)
         transaction = json.loads(journals[0].read_text(encoding="utf-8"))
         self.assertEqual(transaction["phase"], "committed")
+        self.assertEqual(transaction["snapshots"]["artifact_count"], 3)
+        snapshot_manifest = Path(transaction["snapshots"]["manifest_path"])
+        self.assertTrue(snapshot_manifest.is_file())
+        self.assertEqual(os.stat(snapshot_manifest.parent).st_mode & 0o777, 0o700)
         self.assertEqual([event["phase"] for event in transaction["events"]],
                          ["prepared", "allocated", "core_applied", "exports_published", "committed"])
 
