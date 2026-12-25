@@ -7,13 +7,14 @@ validated version-1 singbox-H JSON models.
 
 The renderer converts protocol fields into sing-box protocol fragments:
 
-- `inbounds`: one proxy inbound object per configured port.
+- `inbounds`: one proxy inbound object per configured port, with one or more protocol-authenticated users per listener.
 - `outbound_template`: the selected outbound protocol template.
 - `wireguard_endpoint`: a WireGuard endpoint object when WireGuard is selected
   as either the inbound or outbound protocol.
 
 It covers Mixed, SOCKS, HTTP, VMess, VLESS, Shadowsocks, Trojan, Hysteria2,
-TUIC, AnyTLS, Direct, and WireGuard.
+TUIC, AnyTLS, Direct, and WireGuard. Inbound user arrays are validated and rendered
+per protocol; legacy single-user fields remain backward compatible.
 
 ## Usage
 
