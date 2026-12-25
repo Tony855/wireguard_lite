@@ -35,10 +35,30 @@ concurrent allocator invocations. Releasing an allocation is explicit:
 python3 scripts/singbox-H-socks-port-allocator.py release --state-file /var/lib/singbox-H/socks-ports.json --service-id customer-001
 ```
 
-The helper is a foundation, not yet wired into the interactive Bash wizard or
-the live apply transaction. Do not treat an allocated port as an active listener
-until the server config has been generated, validated by sing-box, applied, and
-the service has passed its health check.
+## Managed bootstrap command
+
+The first managed SOCKS5 bootstrap command connects the global defaults, stable
+port allocator, existing JSON model/apply transaction, and client exporter:
+
+```bash
+sudo python3 scripts/singbox-H-socks-provision.py --service-id customer-001 --server proxy.example.com
+```
+
+The command reads the protected defaults file, allocates a stable port, invokes
+the existing `singbox-H.sh --config-json` transaction, and exports client files
+only after that command reports a successful apply. It does not ask for protocol,
+port, username, or password.
+
+**Important current boundary:** this is an initial bootstrap only. To prevent
+data loss, it refuses to run when the existing sing-box config is non-empty.
+It currently creates one SOCKS5 listener with direct outbound; it does not yet
+append to or manage multiple existing services. If client export fails after a
+successful server apply, the listener and allocation are retained for recovery
+rather than silently releasing a live port.
+
+The allocator still has a separate lock from the main apply lock. The next
+integration stage must move allocation-state snapshot/commit/rollback under the
+main transaction lock before enabling multi-service create/update/delete.
 
 ## Client configuration export
 
@@ -62,14 +82,12 @@ adapters and compatibility checks; no universal adapter is implied.
 
 ## Integration status
 
-This batch adds tested primitives. The following work remains before end-to-end
-automatic provisioning is complete:
+Current implementation includes tested helper primitives and a safe single-service bootstrap. The following work remains before full multi-service automatic provisioning is complete:
 
-- Load the protected defaults file from the main controller.
-- Replace manual SOCKS credential and port prompts with policy-driven values.
-- Allocate the port inside the existing apply lock/transaction and persist it
-  alongside the active config so rollback cannot orphan allocations.
-- Generate exports only after sing-box validation and successful service start.
+- Move allocator state changes under the main apply lock/transaction and snapshot them for rollback.
+- Add non-destructive merge/update/delete for multiple managed SOCKS5 listeners without replacing unrelated protocols.
+- Wire the bootstrap command into the Chinese manager as a business-level service action.
+- Generate/rotate exports for every managed listener after successful validation and health checks.
 - Implement global credential rotation as one locked transaction: validate the
   new pair, regenerate every managed SOCKS5 inbound, validate/apply, then rebuild
   all client artifacts; restore the prior defaults/config/exports on failure.
