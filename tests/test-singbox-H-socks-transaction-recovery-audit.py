@@ -24,9 +24,15 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.journal.mkdir(mode=0o700)
         self.config = self.root / "config.json"
         self.config.write_text('{"inbounds":[]}\n')
+        self.allocator_state = self.root / "ports.json"
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
         self.txid = AUDIT.JOURNAL.create(self.journal, "service-a")
         self.snapshots = self.journal / f"{self.txid}.snapshots"
-        metadata = AUDIT.SNAPSHOT.create_snapshot(self.snapshots, {"config": self.config})
+        metadata = AUDIT.SNAPSHOT.create_snapshot(self.snapshots, {
+            "config": self.config, "allocator": self.allocator_state,
+        })
         AUDIT.JOURNAL.attach_snapshots(self.journal, self.txid, metadata)
 
     def test_nonterminal_transaction_is_manual_review_only(self):
@@ -52,7 +58,9 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
 
     def test_checkpoint_detects_later_live_artifact_changes(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
-        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config})
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
+            "config": self.config, "allocator": self.allocator_state,
+        })
         AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
         self.config.write_text('{"inbounds":[{"tag":"later-change"}]}\n')
         result = AUDIT.assess_transaction(self.journal, self.txid)
