@@ -58,6 +58,43 @@ class TransactionJournalTests(unittest.TestCase):
         with self.assertRaises(JOURNAL.JournalError):
             JOURNAL.attach_snapshots(self.directory, txid, metadata)
 
+    def test_records_ordered_ownership_checkpoints(self):
+        txid = JOURNAL.create(self.directory, "tenant-checkpoints")
+        metadata = {"manifest_path": "/private/tx.snapshots/manifest.json", "artifact_count": 1}
+        JOURNAL.attach_snapshots(self.directory, txid, metadata)
+        fingerprint = {
+            "config": {
+                "path": "/etc/singbox-H/config.json", "kind": "file",
+                "sha256": "a" * 64, "mode": 0o600, "entry_count": 1,
+            }
+        }
+        JOURNAL.transition(self.directory, txid, "allocated")
+        record = JOURNAL.record_checkpoint(self.directory, txid, "allocated", fingerprint)
+        self.assertEqual(record["checkpoints"][0]["phase"], "allocated")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_checkpoint(self.directory, txid, "allocated", fingerprint)
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        record = JOURNAL.record_checkpoint(self.directory, txid, "core_applied", fingerprint)
+        self.assertEqual([item["phase"] for item in record["checkpoints"]],
+                         ["allocated", "core_applied"])
+        raw = (self.directory / f"{txid}.json").read_text()
+        self.assertNotIn("global-secret", raw)
+        self.assertNotIn("password", raw.lower())
+
+    def test_rejects_checkpoint_for_wrong_phase_or_bad_digest(self):
+        txid = JOURNAL.create(self.directory, "tenant-bad-checkpoint")
+        JOURNAL.transition(self.directory, txid, "allocated")
+        bad = {
+            "config": {
+                "path": "/etc/singbox-H/config.json", "kind": "file",
+                "sha256": "not-a-digest", "mode": 0o600, "entry_count": 1,
+            }
+        }
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_checkpoint(self.directory, txid, "core_applied", bad)
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_checkpoint(self.directory, txid, "allocated", bad)
+
     def test_rejects_invalid_transition(self):
         txid = JOURNAL.create(self.directory, "tenant-004")
         with self.assertRaises(JOURNAL.JournalError):
