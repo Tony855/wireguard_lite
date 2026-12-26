@@ -467,6 +467,7 @@ prepare_egress() {
 cleanup_egress() {
     local mark prio table dev addr gateway owner mode routes rules
     require_command ip || return 1
+    require_command systemctl || return 1
     validate_egress_state || return 1
     if [[ -e "$EGRESS_STATE_FILE" || -L "$EGRESS_STATE_FILE" ]]; then
         if [[ ! -f "$EGRESS_STATE_FILE" || -L "$EGRESS_STATE_FILE" ]]; then
@@ -543,7 +544,11 @@ cleanup_egress() {
         done < "$EGRESS_STATE_FILE"
         rm -f -- "$EGRESS_STATE_FILE" || return 1
     else
-        log_warn "未找到本脚本的出口资源清单；不会按编号范围删除任何系统策略路由"
+        if [[ -e "$EGRESS_SERVICE" || -e "$EGRESS_SCRIPT" ]]; then
+            log_error "发现出口服务/脚本但缺少资源清单，无法证明路由归属；拒绝卸载并保留现场"
+            return 1
+        fi
+        log_info "未发现出口资源清单或出口服务，无需清理策略路由"
     fi
     systemctl stop mihomo-egress.service 2>/dev/null || true
     systemctl disable mihomo-egress.service 2>/dev/null || true
