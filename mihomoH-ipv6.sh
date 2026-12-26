@@ -831,20 +831,20 @@ generate_config_files() {
 # Save and restore the files that define Mihomo's owned egress resources.
 # The kernel rules are restored by restarting the restored oneshot egress service.
 snapshot_mihomo_transaction() {
-    local snapshot_dir="$1" path
+    local snapshot_dir="$1" key path
     install -d -m 0700 "$snapshot_dir" || return 1
-    for path in config egress-script egress-service egress-state service-unit; do
-        case "$path" in
-            config) path="$CONFIG_FILE" ;;
-            egress-script) path="$EGRESS_SCRIPT" ;;
-            egress-service) path="$EGRESS_SERVICE" ;;
-            egress-state) path="$EGRESS_STATE_FILE" ;;
-            service-unit) path="$SERVICE_FILE" ;;
-        esac
+    while IFS='|' read -r key path; do
+        [[ -n "$key" && -n "$path" ]] || continue
         if [[ -e "$path" ]]; then
-            cp -a -- "$path" "$snapshot_dir/$([[ "$path" == "$CONFIG_FILE" ]] && echo config || basename "$path").snapshot" || return 1
+            cp -a -- "$path" "$snapshot_dir/$key.snapshot" || return 1
         fi
-    done
+    done <<EOF
+config|$CONFIG_FILE
+egress-script|$EGRESS_SCRIPT
+egress-service|$EGRESS_SERVICE
+egress-state|$EGRESS_STATE_FILE
+service-unit|$SERVICE_FILE
+EOF
 }
 
 restore_mihomo_transaction() {
