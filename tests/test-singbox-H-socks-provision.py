@@ -87,6 +87,10 @@ PY
                          {"config", "allocator", "client_export"})
         self.assertTrue(all(len(item["sha256"]) == 64
                             for item in transaction["checkpoints"][-1]["artifacts"].values()))
+        self.assertEqual(transaction["allocator_delta"]["service_id"], "test-service")
+        self.assertIsNone(transaction["allocator_delta"]["before_port"])
+        self.assertEqual(transaction["allocator_delta"]["after_port"], 31000)
+        self.assertEqual(transaction["allocator_delta"]["state_file"], str(self.state / "ports.json"))
 
     def test_core_apply_failure_releases_port_allocation(self):
         result = self.command(FAKE_CORE_FAIL=1)
