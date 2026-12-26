@@ -332,7 +332,7 @@ check_egress_resource_conflicts() {
                         if ($i=="src") s=$(i+1)
                         if ($i=="via") v=$(i+1)
                     }
-                    if (d!=dev || s!=addr || v!=gw) bad=1
+                    if (d!=dev || s!=addr || v!=(gw=="-" ? "" : gw)) bad=1
                 }
                 END {if (bad || rows!=1) exit 1}
             ' <<< "$routes" || {
@@ -501,7 +501,7 @@ cleanup_egress() {
                             if ($i=="src") s=$(i+1)
                             if ($i=="via") v=$(i+1)
                         }
-                        if (d!=dev || s!=addr || v!=gw) bad=1
+                        if (d!=dev || s!=addr || v!=(gw=="-" ? "" : gw)) bad=1
                     }
                     END {if (bad || rows!=1) exit 1}
                 ' <<< "$routes" || {
@@ -511,12 +511,27 @@ cleanup_egress() {
             fi
         done < "$EGRESS_STATE_FILE"
         while read -r mark prio table dev addr gateway; do
-            ip -6 rule del fwmark "$mark" table "$table" priority "$prio" 2>/dev/null || true
+            if awk -v p="\${prio}:" -v m="$(printf '0x%x' "$mark")" -v t="$table" '
+                $1==p {
+                    for(i=1;i<NF;i++) {
+                        if($i=="fwmark") f=$(i+1)
+                        if($i=="lookup" || $i=="table") l=$(i+1)
+                    }
+                    if(f==m && l==t) found=1
+                }
+                END {exit(found ? 0 : 1)}
+            ' < <(ip -6 rule show 2>/dev/null); then
+                ip -6 rule del fwmark "$mark" table "$table" priority "$prio" || return 1
+                if awk -v p="\${prio}:" '$1==p {found=1} END {exit(found ? 0 : 1)}' < <(ip -6 rule show 2>/dev/null); then
+                    log_error "无法删除 IPv6 rule $prio，保留资源清单"
+                    return 1
+                fi
+            fi
             if [[ -n "$(ip -6 route show table "$table" 2>/dev/null)" ]]; then
                 if [[ "$gateway" == "-" ]]; then
-                    ip -6 route del default dev "$dev" src "$addr" table "$table" 2>/dev/null || true
+                    ip -6 route del default dev "$dev" src "$addr" table "$table" || return 1
                 else
-                    ip -6 route del default via "$gateway" dev "$dev" src "$addr" table "$table" 2>/dev/null || true
+                    ip -6 route del default via "$gateway" dev "$dev" src "$addr" table "$table" || return 1
                 fi
             fi
         done < "$EGRESS_STATE_FILE"
