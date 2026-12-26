@@ -132,6 +132,8 @@ def record_checkpoint(journal_dir: Path, txid: str, phase: str, fingerprints: di
         raise JournalError("checkpoint fingerprints must be a non-empty object")
     path = journal_dir / f"{txid}.json"
     record = _read_record(path)
+    if "snapshots" not in record:
+        raise JournalError("ownership checkpoints require a pre-transaction snapshot")
     if record["phase"] != phase:
         raise JournalError("checkpoint phase must match the current journal phase")
     checkpoints = record.setdefault("checkpoints", [])
