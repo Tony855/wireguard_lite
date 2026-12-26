@@ -272,6 +272,21 @@ egress_state_has() {
     ' "$EGRESS_STATE_FILE"
 }
 
+verify_egress_rule() {
+    local mark="$1" prio="$2" table="$3" rules="$4"
+    awk -v p="${prio}:" -v mark="$(printf '0x%x' "$mark")" -v table="$table" '
+        $1 == p {
+            rows++; fwmark=""; lookup=""
+            for (i=1; i<NF; i++) {
+                if ($i=="fwmark") fwmark=$(i+1)
+                if ($i=="lookup" || $i=="table") lookup=$(i+1)
+            }
+            if (fwmark != mark || lookup != table) bad=1
+        }
+        END {if (bad || rows > 1) exit 1}
+    ' <<< "$rules"
+}
+
 check_egress_resource_conflicts() {
     local count="$1" i mark mark_hex prio table rules routes row owned_mark owned_prio owned_table owned_dev owned_addr owned_gateway
     validate_egress_state || return 1
@@ -285,6 +300,12 @@ check_egress_resource_conflicts() {
         prio=$((EGRESS_PRIORITY_BASE + i))
         table=$mark
         rules=$(ip -6 rule show 2>/dev/null || true)
+        if [[ -n "$(egress_state_row "$mark" 2>/dev/null || true)" ]]; then
+            verify_egress_rule "$mark" "$prio" "$table" "$rules" || {
+                log_error "IPv6 rule $prio 与所有权记录不符"
+                return 1
+            }
+        fi
         routes=$(ip -6 route show table "$table" 2>/dev/null || true)
         if awk -v p="$prio" '$1 ~ /^[0-9]+:$/ {sub(/:$/, "", $1); if ($1 == p) found=1} END {exit(found ? 0 : 1)}' <<< "$rules" && ! egress_state_has 2 "$prio"; then
             log_error "IPv6 rule priority $prio 已被其他程序占用，拒绝覆盖"
@@ -463,6 +484,11 @@ cleanup_egress() {
             return 1
         }
         while read -r mark prio table dev addr gateway; do
+            rules=$(ip -6 rule show 2>/dev/null) || return 1
+            verify_egress_rule "$mark" "$prio" "$table" "$rules" || {
+                log_error "IPv6 rule $prio 与所有权记录不符，拒绝清理"
+                return 1
+            }
             routes=$(ip -6 route show table "$table" 2>/dev/null) || return 1
             if [[ -n "$routes" ]]; then
                 awk -v dev="$dev" -v addr="$addr" -v gw="$gateway" '
@@ -1082,7 +1108,7 @@ uninstall_mihomo() {
     read -r -p "确认完全卸载? 输入 yes 继续: " confirm
     [[ "$confirm" == "yes" ]] || return 1
 
-    cleanup_egress
+    cleanup_egress || { log_error "出口策略路由清理未通过，停止卸载以保留现场"; return 1; }
     systemctl stop mihomo.service 2>/dev/null || true
     systemctl disable mihomo.service 2>/dev/null || true
     rm -f "$SERVICE_FILE"
@@ -1103,7 +1129,7 @@ main() {
     case "${1:-}" in
         "--version") echo "$SCRIPT_VERSION"; exit 0 ;;
         "reinstall") reinstall_mihomo; exit 0 ;;
-        "uninstall") uninstall_mihomo; exit 0 ;;
+        "uninstall") uninstall_mihomo || exit 1; exit 0 ;;
         "stats") stats_ips; exit 0 ;;
         "list") list_configs; exit 0 ;;
         "egress") show_egress; exit 0 ;;
