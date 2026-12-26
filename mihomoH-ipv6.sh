@@ -867,9 +867,15 @@ config_mihomo() {
         read -r -p "TLS 证书文件路径 (PEM): " TLS_CERT
         read -r -p "TLS 私钥文件路径 (PEM): " TLS_KEY
         [[ -r "$TLS_CERT" && -r "$TLS_KEY" ]] || { log_error "证书或私钥文件不可读"; return 1; }
-        openssl x509 -in "$TLS_CERT" -noout >/dev/null 2>&1 || return 1
-        openssl pkey -in "$TLS_KEY" -noout >/dev/null 2>&1 || return 1
+        openssl x509 -in "$TLS_CERT" -noout >/dev/null 2>&1 || { log_error "TLS 证书无法解析"; return 1; }
+        openssl pkey -in "$TLS_KEY" -passin pass: -noout >/dev/null 2>&1 || { log_error "TLS 私钥无法解析或受密码保护"; return 1; }
         [[ "$TLS_DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || { log_error "域名格式无效"; return 1; }
+        openssl x509 -in "$TLS_CERT" -noout -checkhost "$TLS_DOMAIN" >/dev/null 2>&1 || { log_error "证书域名不匹配"; return 1; }
+        openssl x509 -in "$TLS_CERT" -noout -checkend 604800 >/dev/null 2>&1 || { log_error "TLS 证书已过期或将在 7 天内过期"; return 1; }
+        local cert_pub key_pub
+        cert_pub=$(openssl x509 -in "$TLS_CERT" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        key_pub=$(openssl pkey -in "$TLS_KEY" -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
     fi
     prepare_egress "$START_PORT" "$PORT_COUNT" || return 1
     generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_CERT" "$TLS_KEY" "$TLS_DOMAIN" || { log_error "代理配置生成失败"; return 1; }
