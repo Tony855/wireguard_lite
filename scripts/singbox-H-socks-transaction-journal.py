@@ -86,6 +86,21 @@ def create(journal_dir: Path, service_id: str) -> str:
     return txid
 
 
+def attach_snapshots(journal_dir: Path, txid: str, snapshots: dict) -> dict:
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise JournalError("invalid transaction id")
+    if not isinstance(snapshots, dict) or not isinstance(snapshots.get("manifest_path"), str):
+        raise JournalError("invalid transaction snapshot metadata")
+    path = journal_dir / f"{txid}.json"
+    record = _read_record(path)
+    if record["phase"] != "prepared" or "snapshots" in record:
+        raise JournalError("snapshots may only be attached once while transaction is prepared")
+    record["snapshots"] = snapshots
+    record["updated_at"] = int(time.time())
+    _write_record(path, record)
+    return record
+
+
 def transition(journal_dir: Path, txid: str, phase: str) -> dict:
     if not re.fullmatch(r"[0-9a-f]{32}", txid):
         raise JournalError("invalid transaction id")

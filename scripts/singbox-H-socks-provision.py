@@ -22,6 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOCATOR_PATH = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
 EXPORTER_PATH = ROOT / "scripts" / "singbox-H-socks-client-export.py"
 JOURNAL_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-journal.py"
+SNAPSHOT_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-snapshot.py"
+SNAPSHOT_SPEC = importlib.util.spec_from_file_location("socks_transaction_snapshot", SNAPSHOT_PATH)
+if SNAPSHOT_SPEC is None or SNAPSHOT_SPEC.loader is None:
+    raise SystemExit("cannot load SOCKS5 transaction snapshot helper")
+SNAPSHOT = importlib.util.module_from_spec(SNAPSHOT_SPEC)
+SNAPSHOT_SPEC.loader.exec_module(SNAPSHOT)
 JOURNAL_SPEC = importlib.util.spec_from_file_location("socks_transaction_journal", JOURNAL_PATH)
 if JOURNAL_SPEC is None or JOURNAL_SPEC.loader is None:
     raise SystemExit("cannot load SOCKS5 transaction journal")
@@ -161,6 +167,13 @@ def run(args: argparse.Namespace) -> int:
         ensure_empty_or_missing_config(args.config_file)
         transaction_id = JOURNAL.create(journal_dir, args.service_id)
         transaction_phase = "prepared"
+        snapshot_dir = journal_dir / f"{transaction_id}.snapshots"
+        snapshot_metadata = SNAPSHOT.create_snapshot(snapshot_dir, {
+            "config": args.config_file,
+            "allocator": defaults["state_file"],
+            "client_export": args.export_dir / args.service_id,
+        })
+        JOURNAL.attach_snapshots(journal_dir, transaction_id, snapshot_metadata)
         # An existing stable allocation belongs to the pre-transaction state.
         # Never release it if this attempt later fails.
         prior_allocations = ALLOCATOR._load(defaults["state_file"])["allocations"]

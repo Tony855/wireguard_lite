@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Regression tests for private SOCKS5 transaction snapshots."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+MODULE = Path(__file__).resolve().parents[1] / "scripts" / "singbox-H-socks-transaction-snapshot.py"
+SPEC = importlib.util.spec_from_file_location("socks_transaction_snapshot", MODULE)
+SNAPSHOT = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SNAPSHOT)
+
+
+class TransactionSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_snapshots_file_directory_and_missing_artifact(self):
+        config = self.root / "config.json"
+        config.write_text('{"inbounds":[]}\n')
+        os.chmod(config, 0o640)
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "client.json").write_text('{"server":"proxy.example"}')
+        missing = self.root / "not-created.json"
+        snapshot_dir = self.root / "private" / "tx.snapshots"
+        result = SNAPSHOT.create_snapshot(snapshot_dir, {
+            "config": config, "exports": exports, "allocator": missing,
+        })
+        self.assertEqual(result["artifact_count"], 3)
+        self.assertEqual(os.stat(snapshot_dir).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(snapshot_dir / "config").st_mode & 0o777, 0o600)
+        manifest = json.loads(Path(result["manifest_path"]).read_text())
+        self.assertEqual(manifest["artifacts"]["config"]["files"][0]["mode"], 0o640)
+        inspection = SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+        self.assertEqual(inspection["artifacts"]["config"]["current_state"], "unchanged")
+        self.assertEqual(inspection["artifacts"]["exports"]["current_state"], "unchanged")
+        self.assertEqual(inspection["artifacts"]["allocator"]["current_state"], "still_missing")
+        self.assertTrue(all(x["snapshot_integrity"] == "ok" for x in inspection["artifacts"].values()))
+
+    def test_detects_changes_after_snapshot(self):
+        config = self.root / "config.json"
+        config.write_text("before")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        config.write_text("after")
+        inspection = SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+        self.assertEqual(inspection["artifacts"]["config"]["current_state"], "changed_or_missing")
+
+    def test_detects_new_files_in_export_directory(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "a.txt").write_text("a")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+        (exports / "stale.txt").write_text("new")
+        inspection = SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+        self.assertEqual(inspection["artifacts"]["exports"]["current_state"], "changed_or_missing")
+
+    def test_rejects_symlink_source(self):
+        target = self.root / "target"
+        target.write_text("secret")
+        link = self.root / "link"
+        link.symlink_to(target)
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.create_snapshot(self.root / "snap", {"config": link})
+        self.assertFalse((self.root / "snap").exists())
+
+    def test_rejects_symlink_inside_export_directory(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "link").symlink_to(self.root / "target")
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+
+    def test_detects_corrupt_snapshot_copy(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        (self.root / "snap" / "config").write_text("tampered")
+        inspection = SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+        self.assertEqual(inspection["artifacts"]["config"]["snapshot_integrity"], "corrupt")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
