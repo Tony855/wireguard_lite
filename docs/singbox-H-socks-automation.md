@@ -154,8 +154,8 @@ The recovery audit command evaluates a non-terminal transaction without changing
 configuration, allocations, exports, journal phases, or service state:
 
 ```bash
-sudo python3 scripts/singbox-H-socks-transaction-recovery-audit.py \\
-  --journal-dir /var/lib/singbox-H/transactions \\
+sudo python3 scripts/singbox-H-socks-transaction-recovery-audit.py \
+  --journal-dir /var/lib/singbox-H/transactions \
   --transaction-id <32-hex-id>
 ```
 
