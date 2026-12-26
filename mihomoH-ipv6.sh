@@ -549,6 +549,16 @@ generate_mihomo_config() {
         [[ "$tls_domain" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || { log_error "TLS 域名格式无效"; return 1; }
         openssl x509 -in "$tls_cert" -noout >/dev/null 2>&1 || { log_error "TLS 证书无法解析"; return 1; }
         openssl pkey -in "$tls_key" -noout >/dev/null 2>&1 || { log_error "TLS 私钥无法解析"; return 1; }
+        openssl x509 -in "$tls_cert" -noout -checkhost "$tls_domain" >/dev/null 2>&1 || { log_error "TLS 证书 SAN/CN 不匹配域名 $tls_domain"; return 1; }
+        local cert_pub key_pub
+        cert_pub=$(openssl x509 -in "$tls_cert" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        key_pub=$(openssl pkey -in "$tls_key" -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
+        install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
+        install -o nobody -g "$(detect_group)" -m 0640 "$tls_cert" "$CONFIG_DIR/server.crt"
+        install -o nobody -g "$(detect_group)" -m 0640 "$tls_key" "$CONFIG_DIR/server.key"
+        tls_cert="$CONFIG_DIR/server.crt"
+        tls_key="$CONFIG_DIR/server.key"
     fi
     local pass_yaml user_yaml uuid_yaml cert_yaml key_yaml path_yaml
     pass_yaml=$(yaml_quote "$proxy_pass") || return 1
@@ -744,6 +754,7 @@ generate_config_files() {
         echo ""
     } > "$share_file"
     local tmp_v2rayn="$share_dir/clients/v2rayn_config.json"
+    local vmess_entries='[]'
     printf '{\n  "version":"1.0",\n  "remarks":"Mihomo IPv6",\n  "servers":[]\n}\n' > "$tmp_v2rayn"
     for ((i=0; i<port_count; i++)); do
         port=$((start_port+i)); link=""
@@ -752,6 +763,7 @@ generate_config_files() {
                 vmess_json=$(jq -cn --arg ps "Mihomo-$port" --arg add "$PUBLIC_IPV4" --arg port "$port" --arg id "$uuid" --arg path "$ws_path" '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}') || return 1
                 vmess_base64=$(printf '%s' "$vmess_json" | base64 -w 0)
                 link="vmess://$vmess_base64"
+                vmess_entries=$(jq -cn --argjson old "$vmess_entries" --arg address "$PUBLIC_IPV4" --argjson port "$port" --arg uuid "$uuid" --arg path "$ws_path" --arg remarks "Mihomo-$port" '$old + [{address:$address,port:$port,id:$uuid,alterId:0,security:"auto",network:"ws",path:$path,remarks:$remarks}]') || return 1
                 ;;
             socks)
                 if [[ -n "$proxy_user" ]]; then
@@ -768,7 +780,7 @@ generate_config_files() {
                 else link="http://$PUBLIC_IPV4:$port"; fi
                 ;;
             shadowsocks)
-                userinfo=$(printf 'chacha20-ietf-poly1305:%s' "$proxy_pass" | base64 -w 0 | tr -d '\n')
+                userinfo=$(printf 'chacha20-ietf-poly1305:%s' "$proxy_pass" | base64 -w 0 | tr '+/' '-_' | tr -d '=\n')
                 link="ss://$userinfo@$PUBLIC_IPV4:$port#Mihomo-$port"
                 ;;
             vless)
@@ -797,6 +809,10 @@ generate_config_files() {
         printf '%s\n' "$link" >> "$tmp_import"
         if command -v qrencode >/dev/null 2>&1; then qrencode -s 6 -l H -o "$share_dir/qrcodes/${config_type}_$port.png" "$link"; fi
     done
+    if [[ "$config_type" == "vmess" ]]; then
+        jq --argjson servers "$vmess_entries" '.servers=$servers' "$tmp_v2rayn" > "$tmp_v2rayn.tmp" || return 1
+        mv -f "$tmp_v2rayn.tmp" "$tmp_v2rayn"
+    fi
     chmod 0600 "$share_file" "$tmp_v2rayn" "$tmp_import"
     jq -n --arg protocol "$config_type" --arg timestamp "$(date -Iseconds)" --arg domain "$tls_domain" --argjson port "$start_port" --argjson count "$port_count" '{protocol:$protocol,timestamp:$timestamp,tls_domain:$domain,servers:[{port:$port,count:$count}]}' > "$share_dir/json/metadata.json" || return 1
     chmod 0600 "$share_dir/json/metadata.json"
@@ -1037,29 +1053,30 @@ main() {
     else
         echo ""
         echo "请选择操作:"
-        echo "1) 配置 VMess + WS"
+        echo "1) 配置 VMess + WebSocket"
         echo "2) 配置 SOCKS5"
         echo "3) 配置 HTTP"
-        echo "4) 安装 BBR 加速"
-        echo "5) 检查 BBR 状态"
-        echo "6) 连接统计"
-        echo "7) 列出历史配置文件"
-        echo "8) 一键重装 Mihomo"
-        echo "9) 一键完全卸载 Mihomo"
-        echo "10) 查看出口绑定状态"
-        read -r -p "选择 (1-10): " choice
+        echo "4) 配置 Shadowsocks"
+        echo "5) 配置 VLESS + TLS"
+        echo "6) 配置 Trojan + TLS"
+        echo "7) 配置 AnyTLS"
+        echo "8) 配置 Hysteria2 (UDP/QUIC)"
+        echo "9) 配置 TUIC v5 (UDP/QUIC)"
+        echo "10) 安装 BBR 加速"
+        echo "11) 检查 BBR 状态"
+        echo "12) 连接统计"
+        echo "13) 列出历史配置文件"
+        echo "14) 一键重装 Mihomo"
+        echo "15) 一键完全卸载 Mihomo"
+        echo "16) 查看出口绑定状态"
+        read -r -p "选择 (1-16): " choice
         case $choice in
-            1) config_type="vmess" ;;
-            2) config_type="socks" ;;
-            3) config_type="http" ;;
-            4) install_bbr; exit 0 ;;
-            5) check_bbr_status; exit 0 ;;
-            6) stats_ips; exit 0 ;;
-            7) list_configs; exit 0 ;;
-            8) reinstall_mihomo; exit 0 ;;
-            9) uninstall_mihomo; exit 0 ;;
-            10) show_egress; exit 0 ;;
-            *) exit 1 ;;
+            1) config_type="vmess" ;; 2) config_type="socks" ;; 3) config_type="http" ;;
+            4) config_type="shadowsocks" ;; 5) config_type="vless" ;; 6) config_type="trojan" ;;
+            7) config_type="anytls" ;; 8) config_type="hysteria2" ;; 9) config_type="tuic" ;;
+            10) install_bbr; exit 0 ;; 11) check_bbr_status; exit 0 ;; 12) stats_ips; exit 0 ;;
+            13) list_configs; exit 0 ;; 14) reinstall_mihomo; exit 0 ;; 15) uninstall_mihomo; exit 0 ;;
+            16) show_egress; exit 0 ;; *) exit 1 ;;
         esac
     fi
 
