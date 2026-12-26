@@ -465,7 +465,7 @@ prepare_egress() {
 
 # 清理出口策略路由（卸载时使用）
 cleanup_egress() {
-    local mark prio table dev addr gateway owner mode routes
+    local mark prio table dev addr gateway owner mode routes rules
     require_command ip || return 1
     validate_egress_state || return 1
     if [[ -e "$EGRESS_STATE_FILE" || -L "$EGRESS_STATE_FILE" ]]; then
@@ -479,21 +479,12 @@ cleanup_egress() {
             log_error "出口资源清单必须由 root 拥有且权限不能开放给组/其他用户"
             return 1
         fi
-        awk -v base="$EGRESS_MARK_BASE" -v pbase="$EGRESS_PRIORITY_BASE" '
-            NF != 6 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ ||
-            $1 < base || $1 >= base + 1000 || $3 != $1 || $2 != pbase + ($1-base) ||
-            $4 !~ /^[[:alnum:]_.:-]+$/ || $5 !~ /^[23][0-9a-fA-F:]+$/ ||
-            ($6 != "-" && $6 !~ /^[23][0-9a-fA-F:]+$/) || seen[$1]++ {bad=1}
-            {rows++}
-            END {if (bad || rows == 0) exit 1}
-        ' "$EGRESS_STATE_FILE" || {
-            log_error "出口资源清单格式或资源范围校验失败，拒绝清理"
-            return 1
-        }
+
+        # Preflight every rule and route before deleting any live resource.
         while read -r mark prio table dev addr gateway; do
             rules=$(ip -6 rule show 2>/dev/null) || return 1
             verify_egress_rule "$mark" "$prio" "$table" "$rules" || {
-                log_error "IPv6 rule $prio 与所有权记录不符，拒绝清理"
+                log_error "IPv6 rule/fwmark $mark 与所有权记录不符，拒绝清理"
                 return 1
             }
             routes=$(ip -6 route show table "$table" 2>/dev/null) || return 1
@@ -517,8 +508,11 @@ cleanup_egress() {
                 }
             fi
         done < "$EGRESS_STATE_FILE"
+
+        # Delete only exact recorded entries. Keep the manifest on any failure.
         while read -r mark prio table dev addr gateway; do
-            if awk -v p="\${prio}:" -v m="$(printf '0x%x' "$mark")" -v t="$table" '
+            rules=$(ip -6 rule show 2>/dev/null) || return 1
+            if awk -v p="$prio:" -v m="$(printf '0x%x' "$mark")" -v t="$table" '
                 $1==p {
                     for(i=1;i<NF;i++) {
                         if($i=="fwmark") f=$(i+1)
@@ -527,22 +521,27 @@ cleanup_egress() {
                     if(f==m && l==t) found=1
                 }
                 END {exit(found ? 0 : 1)}
-            ' < <(ip -6 rule show 2>/dev/null); then
+            ' <<< "$rules"; then
                 ip -6 rule del fwmark "$mark" table "$table" priority "$prio" || return 1
-                if awk -v p="\${prio}:" '$1==p {found=1} END {exit(found ? 0 : 1)}' < <(ip -6 rule show 2>/dev/null); then
-                    log_error "无法删除 IPv6 rule $prio，保留资源清单"
-                    return 1
-                fi
             fi
+            rules=$(ip -6 rule show 2>/dev/null) || return 1
+            verify_egress_rule "$mark" "$prio" "$table" "$rules" || {
+                log_error "IPv6 fwmark $mark 仍残留或已被重新分配，保留资源清单"
+                return 1
+            }
             if [[ -n "$(ip -6 route show table "$table" 2>/dev/null)" ]]; then
                 if [[ "$gateway" == "-" ]]; then
                     ip -6 route del default dev "$dev" src "$addr" table "$table" || return 1
                 else
                     ip -6 route del default via "$gateway" dev "$dev" src "$addr" table "$table" || return 1
                 fi
+                if [[ -n "$(ip -6 route show table "$table" 2>/dev/null)" ]]; then
+                    log_error "路由表 $table 清理后仍存在路由，保留资源清单"
+                    return 1
+                fi
             fi
         done < "$EGRESS_STATE_FILE"
-        rm -f -- "$EGRESS_STATE_FILE"
+        rm -f -- "$EGRESS_STATE_FILE" || return 1
     else
         log_warn "未找到本脚本的出口资源清单；不会按编号范围删除任何系统策略路由"
     fi
