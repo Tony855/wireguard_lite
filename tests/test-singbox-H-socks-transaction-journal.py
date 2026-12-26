@@ -143,6 +143,117 @@ class TransactionJournalTests(unittest.TestCase):
         with self.assertRaises(JOURNAL.JournalError):
             JOURNAL.list_records(self.directory)
 
+
+    def test_recovery_required_cannot_be_marked_terminal_without_verified_recovery(self):
+        txid = JOURNAL.create(self.directory, "tenant-recovery-guard")
+        JOURNAL.attach_snapshots(self.directory, txid, {
+            "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
+        })
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
+            "config": {"path": "/etc/singbox/config.json", "kind": "file",
+                       "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
+        })
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        JOURNAL.transition(self.directory, txid, "recovery_required")
+        for terminal in ("rolled_back", "committed"):
+            with self.assertRaises(JOURNAL.JournalError):
+                JOURNAL.transition(self.directory, txid, terminal)
+
+    def test_recovery_progress_is_ordered_durable_and_required_for_terminal_state(self):
+        txid = JOURNAL.create(self.directory, "tenant-recovery-progress")
+        JOURNAL.attach_snapshots(self.directory, txid, {
+            "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
+        })
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
+            "config": {"path": "/etc/singbox/config.json", "kind": "file",
+                       "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
+        })
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        JOURNAL.transition(self.directory, txid, "recovery_required")
+        record = JOURNAL.begin_recovery(self.directory, txid, "rollback", {
+            "config": "/etc/singbox/config.json",
+        })
+        self.assertEqual(record["recovery"]["artifacts"]["config"]["status"], "pending")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_recovery_artifact(self.directory, txid, "config", "applied")
+        JOURNAL.record_recovery_artifact(self.directory, txid, "config", "started")
+        JOURNAL.record_recovery_artifact(self.directory, txid, "config", "applied")
+        fingerprint = {
+            "path": "/etc/singbox/config.json", "kind": "file",
+            "sha256": "b" * 64, "mode": 0o600, "entry_count": 1,
+        }
+        JOURNAL.record_recovery_artifact(self.directory, txid, "config", "verified", fingerprint)
+        JOURNAL.complete_recovery(self.directory, txid)
+        record = JOURNAL.transition(self.directory, txid, "rolled_back")
+        self.assertEqual(record["phase"], "rolled_back")
+        self.assertEqual(record["recovery"]["status"], "completed")
+        self.assertEqual(record["recovery"]["artifacts"]["config"]["attempts"], 1)
+        self.assertEqual(os.stat(self.directory / f"{txid}.json").st_mode & 0o777, 0o600)
+
+    def test_recovery_requires_exact_checkpoint_artifact_set_and_paths(self):
+        txid = JOURNAL.create(self.directory, "tenant-recovery-paths")
+        JOURNAL.attach_snapshots(self.directory, txid, {
+            "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
+        })
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
+            "config": {"path": "/etc/singbox/config.json", "kind": "file",
+                       "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
+        })
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        JOURNAL.transition(self.directory, txid, "recovery_required")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.begin_recovery(self.directory, txid, "rollback", {
+                "config": "/tmp/attacker-controlled.json",
+            })
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.begin_recovery(self.directory, txid, "rollback", {
+                "config": "/etc/singbox/config.json", "extra": "/tmp/extra",
+            })
+
+    def test_recovery_cannot_complete_with_unverified_artifacts(self):
+        txid = JOURNAL.create(self.directory, "tenant-recovery-incomplete")
+        JOURNAL.attach_snapshots(self.directory, txid, {
+            "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
+        })
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
+            "config": {"path": "/etc/singbox/config.json", "kind": "file",
+                       "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
+        })
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        JOURNAL.transition(self.directory, txid, "recovery_required")
+        JOURNAL.begin_recovery(self.directory, txid, "rollback", {
+            "config": "/etc/singbox/config.json",
+        })
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.complete_recovery(self.directory, txid)
+
+    def test_recovery_fingerprint_must_match_checkpointed_artifact(self):
+        txid = JOURNAL.create(self.directory, "tenant-recovery-fingerprint")
+        JOURNAL.attach_snapshots(self.directory, txid, {
+            "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
+        })
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
+            "config": {"path": "/etc/singbox/config.json", "kind": "file",
+                       "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
+        })
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        JOURNAL.transition(self.directory, txid, "recovery_required")
+        JOURNAL.begin_recovery(self.directory, txid, "rollback", {
+            "config": "/etc/singbox/config.json",
+        })
+        JOURNAL.record_recovery_artifact(self.directory, txid, "config", "started")
+        JOURNAL.record_recovery_artifact(self.directory, txid, "config", "applied")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_recovery_artifact(self.directory, txid, "config", "verified", {
+                "path": "/tmp/not-config", "kind": "file", "sha256": "b" * 64,
+                "mode": 0o600, "entry_count": 1,
+            })
+
     def test_does_not_store_credentials_or_arbitrary_payload(self):
         txid = JOURNAL.create(self.directory, "tenant-006")
         raw = (self.directory / f"{txid}.json").read_text()

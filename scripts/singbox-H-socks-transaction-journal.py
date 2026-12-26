@@ -14,6 +14,8 @@ from pathlib import Path
 
 SERVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 CHECKPOINT_PHASES = ("allocated", "core_applied", "exports_published")
+RECOVERY_STATUSES = ("pending", "started", "applied", "verified")
+RECOVERY_ACTIONS = {"rollback": "rolled_back", "commit": "committed"}
 PHASES = {
     "prepared": {"allocated", "rolled_back"},
     "allocated": {"core_applied", "rolled_back", "recovery_required"},
@@ -99,6 +101,59 @@ def _read_record(path: Path) -> dict:
                         (not isinstance(item["mode"], int) or not 0 <= item["mode"] <= 0o7777))
                     or not isinstance(item.get("entry_count"), int) or item["entry_count"] < 0):
                 raise JournalError("transaction journal checkpoint artifact failed schema validation")
+    recovery = record.get("recovery")
+    if recovery is not None:
+        if (not isinstance(recovery, dict)
+                or recovery.get("version") != 1
+                or recovery.get("action") not in RECOVERY_ACTIONS
+                or recovery.get("status") not in {"in_progress", "completed"}
+                or not isinstance(recovery.get("started_at"), int)
+                or not isinstance(recovery.get("updated_at"), int)
+                or not isinstance(recovery.get("artifacts"), dict)
+                or not recovery["artifacts"]
+                or not isinstance(recovery.get("events"), list)
+                or not recovery["events"]):
+            raise JournalError("transaction recovery progress failed schema validation")
+        for label, item in recovery["artifacts"].items():
+            if (not isinstance(label, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label)
+                    or not isinstance(item, dict)
+                    or not isinstance(item.get("path"), str)
+                    or not Path(item["path"]).is_absolute()
+                    or item.get("status") not in RECOVERY_STATUSES
+                    or not isinstance(item.get("attempts"), int) or item["attempts"] < 0
+                    or not isinstance(item.get("updated_at"), int)):
+                raise JournalError("transaction recovery artifact failed schema validation")
+            fingerprint = item.get("fingerprint")
+            if fingerprint is not None:
+                if (not isinstance(fingerprint, dict)
+                        or fingerprint.get("path") != item["path"]
+                        or fingerprint.get("kind") not in {"missing", "file", "directory"}
+                        or not isinstance(fingerprint.get("sha256"), str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", fingerprint["sha256"])
+                        or (fingerprint.get("mode") is not None
+                            and (not isinstance(fingerprint.get("mode"), int)
+                                 or not 0 <= fingerprint["mode"] <= 0o7777))
+                        or not isinstance(fingerprint.get("entry_count"), int)
+                        or fingerprint["entry_count"] < 0):
+                    raise JournalError("transaction recovery fingerprint failed schema validation")
+                if item["status"] != "verified":
+                    raise JournalError("only verified recovery artifacts may contain a fingerprint")
+        if recovery["status"] == "completed" and (
+                not isinstance(recovery.get("completed_at"), int)
+                or any(item["status"] != "verified" or item.get("fingerprint") is None
+                       for item in recovery["artifacts"].values())):
+            raise JournalError("completed recovery contains unverified artifacts")
+        if recovery["status"] == "in_progress" and "completed_at" in recovery:
+            raise JournalError("in-progress recovery cannot have a completion timestamp")
+        for label, item in recovery["artifacts"].items():
+            if item["status"] == "verified" and item.get("fingerprint") is None:
+                raise JournalError(f"verified recovery artifact has no fingerprint: {label}")
+        for event in recovery["events"]:
+            if (not isinstance(event, dict)
+                    or event.get("artifact") not in recovery["artifacts"]
+                    or event.get("status") not in RECOVERY_STATUSES
+                    or not isinstance(event.get("at"), int)):
+                raise JournalError("transaction recovery event failed schema validation")
     return record
 
 
@@ -212,6 +267,124 @@ def record_checkpoint(journal_dir: Path, txid: str, phase: str, fingerprints: di
     return record
 
 
+
+def begin_recovery(journal_dir: Path, txid: str, action: str, artifact_paths: dict) -> dict:
+    """Persist a recovery intent bound to the latest transaction-owned checkpoint."""
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise JournalError("invalid transaction id")
+    if action not in RECOVERY_ACTIONS:
+        raise JournalError("recovery action must be rollback or commit")
+    if not isinstance(artifact_paths, dict) or not artifact_paths:
+        raise JournalError("recovery requires a non-empty artifact path map")
+    path = journal_dir / f"{txid}.json"
+    record = _read_record(path)
+    if record["phase"] != "recovery_required" or "recovery" in record:
+        raise JournalError("recovery intent may only be started once for a recovery_required transaction")
+    checkpoints = record.get("checkpoints", [])
+    if not checkpoints:
+        raise JournalError("recovery requires a post-apply ownership checkpoint")
+    expected = checkpoints[-1]["artifacts"]
+    if set(artifact_paths) != set(expected):
+        raise JournalError("recovery artifact set must exactly match the latest ownership checkpoint")
+    now = int(time.time())
+    artifacts = {}
+    for label, raw_path in sorted(artifact_paths.items()):
+        if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+            raise JournalError(f"invalid recovery artifact path: {label}")
+        if raw_path != expected[label]["path"]:
+            raise JournalError(f"recovery artifact path differs from ownership checkpoint: {label}")
+        artifacts[label] = {
+            "path": raw_path, "status": "pending", "attempts": 0, "updated_at": now,
+        }
+    record["recovery"] = {
+        "version": 1, "action": action, "status": "in_progress",
+        "started_at": now, "updated_at": now, "artifacts": artifacts,
+        "events": [
+            {"artifact": label, "status": "pending", "at": now}
+            for label in sorted(artifacts)
+        ],
+    }
+    record["updated_at"] = now
+    _write_record(path, record)
+    return record
+
+
+def record_recovery_artifact(
+    journal_dir: Path, txid: str, label: str, status: str, fingerprint: dict | None = None,
+) -> dict:
+    """Durably advance one artifact through pending -> started -> applied -> verified."""
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise JournalError("invalid transaction id")
+    if status not in RECOVERY_STATUSES:
+        raise JournalError("unsupported recovery artifact status")
+    path = journal_dir / f"{txid}.json"
+    record = _read_record(path)
+    recovery = record.get("recovery")
+    if record["phase"] != "recovery_required" or not isinstance(recovery, dict) or recovery["status"] != "in_progress":
+        raise JournalError("recovery artifact progress requires an active recovery intent")
+    artifacts = recovery["artifacts"]
+    item = artifacts.get(label)
+    if item is None:
+        raise JournalError("recovery artifact is not part of this transaction's checkpoint")
+    expected_next = {
+        "pending": {"started"},
+        # A process may crash after recording "started". Re-recording
+        # "started" is an explicit retry marker; the future executor must
+        # inspect live state before repeating any mutation.
+        "started": {"started", "applied"},
+        "applied": {"verified"},
+        "verified": set(),
+    }[item["status"]]
+    if status not in expected_next:
+        raise JournalError(f"invalid recovery artifact transition: {item['status']} -> {status}")
+    if status == "verified":
+        if not isinstance(fingerprint, dict) or fingerprint.get("path") != item["path"]:
+            raise JournalError("verified recovery artifact requires a matching live fingerprint")
+        kind, digest = fingerprint.get("kind"), fingerprint.get("sha256")
+        mode, count = fingerprint.get("mode"), fingerprint.get("entry_count")
+        if (kind not in {"missing", "file", "directory"}
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or (mode is not None and (not isinstance(mode, int) or not 0 <= mode <= 0o7777))
+                or not isinstance(count, int) or count < 0):
+            raise JournalError("invalid verified recovery fingerprint")
+        item["fingerprint"] = {
+            "path": item["path"], "kind": kind, "sha256": digest,
+            "mode": mode, "entry_count": count,
+        }
+    elif fingerprint is not None:
+        raise JournalError("fingerprints may only be attached at the verified recovery step")
+    now = int(time.time())
+    item["status"] = status
+    item["updated_at"] = now
+    if status == "started":
+        item["attempts"] += 1
+    recovery["events"].append({"artifact": label, "status": status, "at": now})
+    recovery["updated_at"] = now
+    record["updated_at"] = now
+    _write_record(path, record)
+    return record
+
+
+def complete_recovery(journal_dir: Path, txid: str) -> dict:
+    """Seal a recovery only after every checkpointed artifact is verified."""
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise JournalError("invalid transaction id")
+    path = journal_dir / f"{txid}.json"
+    record = _read_record(path)
+    recovery = record.get("recovery")
+    if record["phase"] != "recovery_required" or not isinstance(recovery, dict) or recovery["status"] != "in_progress":
+        raise JournalError("there is no active recovery to complete")
+    if any(item["status"] != "verified" for item in recovery["artifacts"].values()):
+        raise JournalError("cannot complete recovery while artifacts remain unverified")
+    now = int(time.time())
+    recovery["status"] = "completed"
+    recovery["updated_at"] = now
+    recovery["completed_at"] = now
+    record["updated_at"] = now
+    _write_record(path, record)
+    return record
+
+
 def transition(journal_dir: Path, txid: str, phase: str) -> dict:
     if not re.fullmatch(r"[0-9a-f]{32}", txid):
         raise JournalError("invalid transaction id")
@@ -220,6 +393,11 @@ def transition(journal_dir: Path, txid: str, phase: str) -> dict:
     path = journal_dir / f"{txid}.json"
     record = _read_record(path)
     current = record["phase"]
+    if current == "recovery_required" and phase in {"committed", "rolled_back"}:
+        recovery = record.get("recovery")
+        expected_action = "commit" if phase == "committed" else "rollback"
+        if not isinstance(recovery, dict) or recovery.get("status") != "completed" or recovery.get("action") != expected_action:
+            raise JournalError("recovery_required may only become terminal after all recovery artifacts are verified")
     if phase not in PHASES[current]:
         raise JournalError(f"invalid transaction transition: {current} -> {phase}")
     now = int(time.time())
