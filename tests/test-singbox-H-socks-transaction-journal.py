@@ -198,11 +198,11 @@ class TransactionJournalTests(unittest.TestCase):
             "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
         })
         JOURNAL.transition(self.directory, txid, "allocated")
-        JOURNAL.transition(self.directory, txid, "core_applied")
         JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
             "config": {"path": "/etc/singbox/config.json", "kind": "file",
                        "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
         })
+        JOURNAL.transition(self.directory, txid, "core_applied")
         JOURNAL.transition(self.directory, txid, "recovery_required")
         with self.assertRaises(JOURNAL.JournalError):
             JOURNAL.begin_recovery(self.directory, txid, "rollback", {
@@ -219,11 +219,11 @@ class TransactionJournalTests(unittest.TestCase):
             "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
         })
         JOURNAL.transition(self.directory, txid, "allocated")
-        JOURNAL.transition(self.directory, txid, "core_applied")
         JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
             "config": {"path": "/etc/singbox/config.json", "kind": "file",
                        "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
         })
+        JOURNAL.transition(self.directory, txid, "core_applied")
         JOURNAL.transition(self.directory, txid, "recovery_required")
         JOURNAL.begin_recovery(self.directory, txid, "rollback", {
             "config": "/etc/singbox/config.json",
@@ -237,11 +237,11 @@ class TransactionJournalTests(unittest.TestCase):
             "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
         })
         JOURNAL.transition(self.directory, txid, "allocated")
-        JOURNAL.transition(self.directory, txid, "core_applied")
         JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
             "config": {"path": "/etc/singbox/config.json", "kind": "file",
                        "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
         })
+        JOURNAL.transition(self.directory, txid, "core_applied")
         JOURNAL.transition(self.directory, txid, "recovery_required")
         JOURNAL.begin_recovery(self.directory, txid, "rollback", {
             "config": "/etc/singbox/config.json",
