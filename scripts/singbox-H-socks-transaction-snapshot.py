@@ -163,6 +163,12 @@ def inspect_snapshot(manifest_path: Path) -> dict:
             raise SnapshotError("snapshot manifest contains an invalid artifact label")
         if not isinstance(entry, dict):
             raise SnapshotError(f"invalid snapshot artifact entry: {label}")
+        entry_mode = entry.get("mode")
+        if entry_mode is not None and (
+            isinstance(entry_mode, bool) or not isinstance(entry_mode, int)
+            or not 0 <= entry_mode <= 0o7777
+        ):
+            raise SnapshotError(f"invalid snapshot artifact mode: {label}")
         source_raw = entry.get("source")
         exists = entry.get("exists")
         kind = entry.get("kind")
@@ -171,6 +177,10 @@ def inspect_snapshot(manifest_path: Path) -> dict:
             raise SnapshotError(f"invalid snapshot source path: {label}")
         if not isinstance(exists, bool) or not isinstance(files, list):
             raise SnapshotError(f"invalid snapshot artifact metadata: {label}")
+        if exists and (kind not in {"file", "directory"} or entry_mode is None):
+            raise SnapshotError(f"existing snapshot artifact has invalid kind or mode: {label}")
+        if not exists and (kind != "missing" or files or entry_mode is not None):
+            raise SnapshotError(f"missing snapshot artifact has inconsistent metadata: {label}")
         source = Path(source_raw)
         _reject_symlink_components(source)
 
@@ -222,6 +232,10 @@ def inspect_snapshot(manifest_path: Path) -> dict:
         for item in files:
             if not isinstance(item, dict) or not isinstance(item.get("backup"), str):
                 raise SnapshotError(f"invalid snapshot backup metadata: {label}")
+            item_mode = item.get("mode")
+            if (isinstance(item_mode, bool) or not isinstance(item_mode, int)
+                    or not 0 <= item_mode <= 0o7777):
+                raise SnapshotError(f"invalid snapshot backup mode: {label}")
             digest = item.get("sha256")
             if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
                 raise SnapshotError(f"invalid snapshot backup digest: {label}")
