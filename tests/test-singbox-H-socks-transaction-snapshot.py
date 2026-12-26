@@ -23,7 +23,8 @@ class TransactionSnapshotTests(unittest.TestCase):
 
     def test_snapshots_file_directory_and_missing_artifact(self):
         config = self.root / "config.json"
-        config.write_text('{"inbounds":[]}\n')
+        config.write_text('{"inbounds":[]}
+')
         os.chmod(config, 0o640)
         exports = self.root / "exports"
         exports.mkdir()
@@ -286,8 +287,10 @@ class TransactionSnapshotTests(unittest.TestCase):
         manifest_path = Path(result["manifest_path"])
         valid = manifest_path.read_text(encoding="utf-8")
         duplicate_cases = (
-            valid.replace('"version": 1,', '"version": 1,\\n  "version": 1,', 1),
-            valid.replace('"source": ', '"source": "/tmp/first",\\n      "source": ', 1),
+            valid.replace('"version": 1,', '"version": 1,\
+  "version": 1,', 1),
+            valid.replace('"source": ', '"source": "/tmp/first",\
+      "source": ', 1),
             valid.replace('"relative": ".",', '"relative": ".", "relative": ".",', 1),
         )
         for malformed in duplicate_cases:
