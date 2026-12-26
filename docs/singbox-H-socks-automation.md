@@ -148,6 +148,40 @@ automatically. A process or host crash can leave a non-terminal phase that
 requires operator review. Snapshot-backed automated recovery is the next
 transaction milestone and is required before multi-service CRUD is enabled.
 
+## Read-only interrupted-transaction recovery assessment
+
+The recovery audit command evaluates a non-terminal transaction without changing
+configuration, allocations, exports, journal phases, or service state:
+
+```bash
+sudo python3 scripts/singbox-H-socks-transaction-recovery-audit.py \
+  --journal-dir /var/lib/singbox-H/transactions \
+  --transaction-id <32-hex-id>
+```
+
+Possible decisions:
+
+- `terminal_no_recovery`: the journal is already `committed` or
+  `rolled_back`; no recovery action is indicated.
+- `manual_review_required`: the snapshot is readable and intact, but the
+  transaction cannot safely be restored automatically.
+- `blocked_snapshot_corrupt`: one or more snapshot copies failed integrity
+  verification; do not attempt restoration from this snapshot.
+
+The audit rejects symlinks in journal/snapshot paths, non-regular snapshot
+artifacts, manifest paths outside the transaction's private snapshot directory,
+and backup paths that escape that directory. It reports whether live artifacts
+still match their pre-transaction snapshots.
+
+**Important safety boundary:** this command is deliberately read-only. The
+current journal does not record post-apply ownership fingerprints or allocator
+per-service before/after deltas. Therefore, even an intact snapshot is not
+sufficient evidence that restoring it would not erase later valid changes.
+No `restore`, `rollback`, or service reload is performed. A future recovery
+executor must first add transaction-owned post-state fingerprints and
+service-scoped allocator deltas, then revalidate them under the shared apply
+lock immediately before any atomic replacement.
+
 ## Client configuration export
 
 After the server config contains the SOCKS listener and matching global
