@@ -128,8 +128,13 @@ symlinks inside export directories, and non-regular files are rejected.
 
 The journal stores only snapshot metadata and the manifest path. The manifest
 contains original paths, file hashes, and original permission bits; the snapshot
-copies preserve the pre-transaction bytes. To inspect whether the live artifacts
-have changed since the snapshot and whether backup copies remain intact:
+copies preserve the pre-transaction bytes. After allocation, the journal also
+stores a secret-free service-scoped allocator delta: the service ID, registry
+path, prior port (or null), and allocated port. This is enough to identify the
+single service entry that the transaction intended to change, without recording
+credentials or copying the full registry into the journal. To inspect whether
+the live artifacts have changed since the snapshot and whether backup copies
+remain intact:
 
 ```bash
 sudo python3 scripts/singbox-H-socks-transaction-snapshot.py inspect \
@@ -182,11 +187,20 @@ with the current live artifacts and reports `ownership_verified`,
 the last checkpoint, it is reported as a conflict. A crash between a mutation
 and its checkpoint deliberately leaves that phase without an ownership proof.
 
+The allocator module also exposes a compare-and-swap helper,
+`compare_and_restore_service(...)`, which can restore or remove only one service
+entry if its current value still equals the expected transaction value. It
+preserves unrelated allocations, rejects port reuse collisions, and supports
+idempotent retries. This helper is a tested primitive only; the recovery audit
+does not call it and no operator-facing restore command is enabled yet.
+
 **Important safety boundary:** this command remains deliberately read-only.
-Ownership fingerprints help identify later changes, but the allocator registry
-is still a shared file and does not yet contain a service-scoped before/after
-delta suitable for safe selective restoration. Therefore, even a matching
-checkpoint does not authorize restoring snapshots. No `restore`, `rollback`,
+Ownership fingerprints and the service-scoped allocation delta help identify
+later changes and the exact registry entry affected by this transaction.
+However, the config and export restore executor, cross-artifact rollback
+ordering, and crash-safe restore journal transitions are not yet implemented.
+Therefore, even a matching checkpoint and allocator delta do not authorize
+restoring snapshots. No `restore`, `rollback`,
 or service reload is performed. A future recovery executor must add a
 service-scoped allocation delta and revalidate all ownership fingerprints under
 the shared apply lock immediately before any atomic replacement.
