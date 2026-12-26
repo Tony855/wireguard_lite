@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -63,11 +64,16 @@ def _safe_manifest_path(journal_dir: Path, txid: str, raw: str) -> Path:
 
 
 def assess_transaction(journal_dir: Path, txid: str) -> dict:
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise RecoveryAuditError("invalid transaction id")
     if not journal_dir.is_dir() or journal_dir.is_symlink():
         raise RecoveryAuditError("journal directory must exist and must not be a symlink")
     _reject_symlink_components(journal_dir)
     journal_file = journal_dir / f"{txid}.json"
     _reject_symlink_components(journal_file)
+    journal_info = journal_file.stat()
+    if not stat.S_ISREG(journal_info.st_mode) or journal_info.st_mode & 0o077:
+        raise RecoveryAuditError("journal record must be a private regular file (mode 0600)")
     record = JOURNAL._read_record(journal_file)
     phase = record["phase"]
     result = {
@@ -96,6 +102,9 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
     # Reject links anywhere in the private snapshot tree before the snapshot
     # inspector opens any backup file.
     snapshot_root = manifest.parent
+    root_info = snapshot_root.stat()
+    if not stat.S_ISDIR(root_info.st_mode) or root_info.st_mode & 0o077:
+        raise RecoveryAuditError("snapshot directory must be private (mode 0700)")
     for item in [snapshot_root, *snapshot_root.rglob("*")]:
         if item.is_symlink():
             raise RecoveryAuditError(f"refusing symlink in snapshot tree: {item}")
@@ -123,6 +132,9 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
             if backup.is_absolute() or ".." in backup.parts:
                 raise RecoveryAuditError(f"unsafe snapshot backup path: {label}")
             resolved_backup = (snapshot_root / backup).resolve(strict=True)
+            backup_info = resolved_backup.stat()
+            if not stat.S_ISREG(backup_info.st_mode) or backup_info.st_mode & 0o077:
+                raise RecoveryAuditError(f"snapshot backup must be a private regular file: {label}")
             if snapshot_root.resolve(strict=True) not in resolved_backup.parents:
                 raise RecoveryAuditError(f"snapshot backup escapes transaction directory: {label}")
 
