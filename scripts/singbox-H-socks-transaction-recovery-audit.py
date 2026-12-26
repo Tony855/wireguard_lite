@@ -222,7 +222,7 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         result["reasons"].append("live artifacts match the pre-transaction snapshot")
 
     result["reasons"].append(
-        "automatic restore remains disabled until service-scoped allocator deltas and restore conflict checks are implemented"
+        "automatic restore remains disabled until config/export restoration and crash-safe rollback transitions are implemented"
     )
     result["reasons"].append(
         "automatic restore is disabled to avoid overwriting later valid service changes"
