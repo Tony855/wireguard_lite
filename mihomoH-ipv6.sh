@@ -548,15 +548,16 @@ generate_mihomo_config() {
         [[ -r "$tls_cert" && -r "$tls_key" ]] || { log_error "TLS 证书或私钥不存在/不可读"; return 1; }
         [[ "$tls_domain" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || { log_error "TLS 域名格式无效"; return 1; }
         openssl x509 -in "$tls_cert" -noout >/dev/null 2>&1 || { log_error "TLS 证书无法解析"; return 1; }
-        openssl pkey -in "$tls_key" -noout >/dev/null 2>&1 || { log_error "TLS 私钥无法解析"; return 1; }
+        openssl pkey -in "$tls_key" -passin pass: -noout >/dev/null 2>&1 || { log_error "TLS 私钥无法解析或受密码保护；请提供可由服务直接读取的 PEM 私钥"; return 1; }
         openssl x509 -in "$tls_cert" -noout -checkhost "$tls_domain" >/dev/null 2>&1 || { log_error "TLS 证书 SAN/CN 不匹配域名 $tls_domain"; return 1; }
+        openssl x509 -in "$tls_cert" -noout -checkend 604800 >/dev/null 2>&1 || { log_error "TLS 证书已过期或将在 7 天内过期"; return 1; }
         local cert_pub key_pub
         cert_pub=$(openssl x509 -in "$tls_cert" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
-        key_pub=$(openssl pkey -in "$tls_key" -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        key_pub=$(openssl pkey -in "$tls_key" -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
         [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
         install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
-        install -o nobody -g "$(detect_group)" -m 0640 "$tls_cert" "$CONFIG_DIR/server.crt"
-        install -o nobody -g "$(detect_group)" -m 0640 "$tls_key" "$CONFIG_DIR/server.key"
+        [[ "$tls_cert" == "$CONFIG_DIR/server.crt" ]] || install -o nobody -g "$(detect_group)" -m 0640 "$tls_cert" "$CONFIG_DIR/server.crt"
+        [[ "$tls_key" == "$CONFIG_DIR/server.key" ]] || install -o nobody -g "$(detect_group)" -m 0640 "$tls_key" "$CONFIG_DIR/server.key"
         tls_cert="$CONFIG_DIR/server.crt"
         tls_key="$CONFIG_DIR/server.key"
     fi
