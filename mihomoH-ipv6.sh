@@ -46,6 +46,31 @@ validate_port_range() {
     (( start + count - 1 <= 65535 ))
 }
 
+validate_uuid() {
+    [[ "${1:-}" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]
+}
+
+validate_ws_path() {
+    local value="${1:-}"
+    [[ "$value" =~ ^/[A-Za-z0-9._~/%-]*$ && ${#value} -le 1024 ]]
+}
+
+validate_proxy_credential() {
+    local value="${1:-}" label="${2:-凭证}"
+    [[ -n "$value" && ${#value} -le 128 ]] || {
+        log_error "$label 长度必须为 1–128 个字符"
+        return 1
+    }
+    if LC_ALL=C grep -q '[[:cntrl:]]' <<< "$value"; then
+        log_error "$label 不能包含控制字符"
+        return 1
+    }
+}
+
+yaml_quote() {
+    jq -Rn --arg value "$1" '$value'
+}
+
 DEFAULT_START_PORT=21080
 DEFAULT_WS_PATH="/ws"
 DEFAULT_UUID=$(cat /proc/sys/kernel/random/uuid)
@@ -506,7 +531,22 @@ generate_mihomo_config() {
     local proxy_pass="${7:-}"
     local timestamp
     timestamp=$(date +%Y%m%d_%H%M%S)
-    local i
+    local i uuid_yaml="" ws_path_yaml="" proxy_user_yaml="" proxy_pass_yaml=""
+
+    case "$config_type" in vmess|socks|http) ;; *) log_error "不支持的代理协议"; return 1 ;; esac
+    validate_port_range "$start_port" "$port_count" || return 1
+    if [[ "$config_type" == "vmess" ]]; then
+        validate_uuid "$uuid" || { log_error "VMess UUID 格式无效"; return 1; }
+        validate_ws_path "$ws_path" || { log_error "WebSocket 路径格式无效，仅允许以 / 开头的安全 ASCII 路径"; return 1; }
+        uuid_yaml=$(yaml_quote "$uuid") || return 1
+        ws_path_yaml=$(yaml_quote "$ws_path") || return 1
+    fi
+    if [[ -n "$proxy_user" || -n "$proxy_pass" ]]; then
+        validate_proxy_credential "$proxy_user" "代理用户名" || return 1
+        validate_proxy_credential "$proxy_pass" "代理密码" || return 1
+        proxy_user_yaml=$(yaml_quote "$proxy_user") || return 1
+        proxy_pass_yaml=$(yaml_quote "$proxy_pass") || return 1
+    fi
 
     install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
     if [[ -f "$CONFIG_FILE" ]]; then
@@ -553,9 +593,9 @@ EOF
     listen: 0.0.0.0
     users:
       - username: user-$port
-        uuid: $uuid
+        uuid: $uuid_yaml
         alterId: 0
-    ws-path: "$ws_path"
+    ws-path: $ws_path_yaml
 EOF
         elif [[ "$config_type" == "socks" ]]; then
             cat <<EOF >> "$CONFIG_FILE"
@@ -567,8 +607,8 @@ EOF
             if [[ -n "$proxy_user" ]]; then
                 cat <<EOF >> "$CONFIG_FILE"
     users:
-      - username: "$proxy_user"
-        password: "$proxy_pass"
+      - username: $proxy_user_yaml
+        password: $proxy_pass_yaml
 EOF
             fi
         elif [[ "$config_type" == "http" ]]; then
@@ -688,23 +728,13 @@ generate_config_files() {
             echo "WebSocket路径: $ws_path" >> "$share_file"
 
             local vmess_json
-            vmess_json=$(cat <<JSON
-{
-  "v": "2",
-  "ps": "Mihomo-IPv6-${port}",
-  "add": "$PUBLIC_IPV4",
-  "port": "$port",
-  "id": "$uuid",
-  "aid": "0",
-  "scy": "auto",
-  "net": "ws",
-  "type": "none",
-  "host": "",
-  "path": "$ws_path",
-  "tls": ""
-}
-JSON
-            )
+            vmess_json=$(jq -cn \
+                --arg remarks "Mihomo-IPv6-$port" \
+                --arg address "$PUBLIC_IPV4" \
+                --arg port "$port" \
+                --arg uuid "$uuid" \
+                --arg path "$ws_path" \
+                '{v:"2",ps:$remarks,add:$address,port:$port,id:$uuid,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}') || return 1
             local vmess_base64
             vmess_base64=$(printf '%s' "$vmess_json" | base64 -w 0)
             link="vmess://$vmess_base64"
@@ -712,18 +742,13 @@ JSON
             echo "$link" >> "$tmp_import"
 
             if [ "$i" -gt 0 ]; then echo "," >> "$tmp_v2rayn"; fi
-            cat <<EOF >> "$tmp_v2rayn"
-        {
-            "address": "$PUBLIC_IPV4",
-            "port": $port,
-            "id": "$uuid",
-            "alterId": 0,
-            "security": "auto",
-            "network": "ws",
-            "path": "$ws_path",
-            "remarks": "Mihomo-IPv6-${port}"
-        }
-EOF
+            jq -cn \
+                --arg address "$PUBLIC_IPV4" \
+                --argjson port "$port" \
+                --arg uuid "$uuid" \
+                --arg path "$ws_path" \
+                --arg remarks "Mihomo-IPv6-$port" \
+                '{address:$address,port:$port,id:$uuid,alterId:0,security:"auto",network:"ws",path:$path,remarks:$remarks}' >> "$tmp_v2rayn" || return 1
 
         elif [[ "$config_type" == "socks" ]]; then
             if [[ -n "$proxy_user" ]]; then
@@ -761,18 +786,15 @@ EOF
     printf '    ]\n}\n' >> "$tmp_v2rayn"
     chmod 0600 "$share_file" "$tmp_v2rayn" "$tmp_import"
 
-    cat <<EOF > "$share_dir/json/metadata.json"
-{
-    "protocol": "$config_type",
-    "timestamp": "$(date -Iseconds)",
-    "outbound_ip_version": "$OUTBOUND_IP_VERSION",
-    "ipv4_outbound_disabled": $OUTBOUND_IPV4_DISABLED,
-    "egress_dev": "$EGRESS_DEV",
-    "servers": [
-        {"port": $start_port, "count": $port_count}
-    ]
-}
-EOF
+    jq -n \
+        --arg protocol "$config_type" \
+        --arg timestamp "$(date -Iseconds)" \
+        --arg outbound_ip_version "$OUTBOUND_IP_VERSION" \
+        --arg egress_dev "$EGRESS_DEV" \
+        --argjson ipv4_outbound_disabled "$OUTBOUND_IPV4_DISABLED" \
+        --argjson port "$start_port" \
+        --argjson count "$port_count" \
+        '{protocol:$protocol,timestamp:$timestamp,outbound_ip_version:$outbound_ip_version,ipv4_outbound_disabled:$ipv4_outbound_disabled,egress_dev:$egress_dev,servers:[{port:$port,count:$count}]}' > "$share_dir/json/metadata.json" || return 1
 
     chmod 0600 "$share_dir/json/metadata.json"
     find "$share_dir/qrcodes" -type f -exec chmod 0600 {} + 2>/dev/null || true
@@ -789,6 +811,7 @@ EOF
 # ==========================================
 config_mihomo() {
     local config_type="$1"
+    case "$config_type" in vmess|socks|http) ;; *) log_error "不支持的代理协议"; return 1 ;; esac
     local PORT_COUNT=1
     local START_PORT=""
     local UUID=""
@@ -811,9 +834,11 @@ config_mihomo() {
     if [ "$config_type" == "vmess" ]; then
         read -r -p "UUID (默认随机): " UUID
         UUID=${UUID:-$DEFAULT_UUID}
+        validate_uuid "$UUID" || { log_error "UUID 格式无效"; return 1; }
         read -r -p "WebSocket 路径 (默认 $DEFAULT_WS_PATH): " WS_PATH
         WS_PATH=${WS_PATH:-$DEFAULT_WS_PATH}
         WS_PATH="/${WS_PATH#/}"
+        validate_ws_path "$WS_PATH" || { log_error "WebSocket 路径格式无效"; return 1; }
     fi
 
     if [ "$config_type" == "socks" ] || [ "$config_type" == "http" ]; then
@@ -825,13 +850,18 @@ config_mihomo() {
             DEFAULT_PASS=$(openssl rand -base64 12 | tr -d '=+/' | cut -c1-16)
             read -r -p "密码 (默认: $DEFAULT_PASS): " input_pass
             PROXY_PASS=${input_pass:-$DEFAULT_PASS}
+            validate_proxy_credential "$PROXY_USER" "代理用户名" || return 1
+            validate_proxy_credential "$PROXY_PASS" "代理密码" || return 1
         fi
     fi
 
     # 先检测出口并分配地址（端口与出口一一对应）
     prepare_egress "$START_PORT" "$PORT_COUNT" || return 1
 
-    generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
+    if ! generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"; then
+        log_error "代理配置生成失败，未启动 Mihomo"
+        return 1
+    fi
 
     echo -e "\n测试配置..."
     if ! "$BIN_PATH" -t -d "$CONFIG_DIR"; then
@@ -848,7 +878,10 @@ config_mihomo() {
     fi
     echo -e "\033[32mMihomo 服务启动成功\033[0m"
 
-    generate_config_files "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
+    if ! generate_config_files "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"; then
+        log_error "客户端配置导出失败；代理服务已启动，请检查导出目录与 jq/qrencode 日志"
+        return 1
+    fi
 
     echo -e "\n\033[32m=== 配置已生效 ===\033[0m"
     echo "出站策略: $OUTBOUND_IP_VERSION - $OUTBOUND_DESC"
