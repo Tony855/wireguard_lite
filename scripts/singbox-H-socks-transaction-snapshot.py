@@ -105,22 +105,106 @@ def create_snapshot(snapshot_dir: Path, artifacts: dict[str, Path]) -> dict:
         raise
 
 
-def inspect_snapshot(manifest_path: Path) -> dict:
+def _reject_symlink_components(path: Path) -> None:
+    absolute = Path(os.path.abspath(path))
+    current = Path(absolute.parts[0])
+    for part in absolute.parts[1:]:
+        current = current / part
+        if current.is_symlink():
+            raise SnapshotError(f"snapshot path contains a symlink: {current}")
+
+
+def _backup_path(root: Path, relative: str) -> Path:
+    """Resolve a manifest backup path without permitting traversal or symlinks."""
+    from pathlib import PurePosixPath
+
+    if not isinstance(relative, str):
+        raise SnapshotError("snapshot backup path must be a string")
+    pure = PurePosixPath(relative)
+    if pure.is_absolute() or not pure.parts or any(part in {"", ".", ".."} for part in pure.parts):
+        raise SnapshotError("snapshot backup path escapes its private directory")
+    root_resolved = root.resolve(strict=True)
+    candidate = root.joinpath(*pure.parts)
+    _reject_symlink_components(candidate)
     try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise SnapshotError(f"snapshot backup is missing or inaccessible: {relative}") from exc
+    if root_resolved not in resolved.parents:
+        raise SnapshotError("snapshot backup path escapes its private directory")
+    info = resolved.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise SnapshotError("snapshot backup is not a regular file")
+    if info.st_mode & 0o077:
+        raise SnapshotError("snapshot backup permissions are broader than 0600")
+    return resolved
+
+
+def inspect_snapshot(manifest_path: Path) -> dict:
+    manifest_path = Path(manifest_path)
+    _reject_symlink_components(manifest_path)
+    try:
+        manifest_info = manifest_path.stat()
+        if not stat.S_ISREG(manifest_info.st_mode) or manifest_info.st_mode & 0o077:
+            raise SnapshotError("snapshot manifest must be a private regular file (mode 0600)")
+        root = manifest_path.parent
+        root_info = root.stat()
+        if not stat.S_ISDIR(root_info.st_mode) or root_info.st_mode & 0o077:
+            raise SnapshotError("snapshot directory must be private (mode 0700)")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise SnapshotError(f"cannot read snapshot manifest: {exc}") from exc
     if not isinstance(manifest, dict) or manifest.get("version") != 1 or not isinstance(manifest.get("artifacts"), dict):
         raise SnapshotError("snapshot manifest has an unsupported or corrupt format")
-    root = manifest_path.parent
+
     results = {}
     for label, entry in manifest["artifacts"].items():
-        source = Path(entry["source"])
-        if not entry["exists"]:
+        if not isinstance(label, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label):
+            raise SnapshotError("snapshot manifest contains an invalid artifact label")
+        if not isinstance(entry, dict):
+            raise SnapshotError(f"invalid snapshot artifact entry: {label}")
+        source_raw = entry.get("source")
+        exists = entry.get("exists")
+        kind = entry.get("kind")
+        files = entry.get("files")
+        if not isinstance(source_raw, str) or not Path(source_raw).is_absolute():
+            raise SnapshotError(f"invalid snapshot source path: {label}")
+        if not isinstance(exists, bool) or not isinstance(files, list):
+            raise SnapshotError(f"invalid snapshot artifact metadata: {label}")
+        source = Path(source_raw)
+        _reject_symlink_components(source)
+
+        if not exists:
+            if kind != "missing" or files:
+                raise SnapshotError(f"invalid missing-artifact metadata: {label}")
             current = "still_missing" if not source.exists() else "created_since_snapshot"
-        elif entry["kind"] == "file":
-            current = "unchanged" if source.is_file() and _digest(source) == entry["files"][0]["sha256"] else "changed_or_missing"
-        elif entry["kind"] == "directory":
+        elif kind == "file":
+            if len(files) != 1 or not isinstance(files[0], dict) or files[0].get("relative") != ".":
+                raise SnapshotError(f"invalid file snapshot metadata: {label}")
+            expected = files[0].get("sha256")
+            if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+                raise SnapshotError(f"invalid file snapshot digest: {label}")
+            if source.is_file():
+                current = "unchanged" if _digest(source) == expected else "changed_or_missing"
+            else:
+                current = "changed_or_missing"
+        elif kind == "directory":
+            expected = {}
+            for item in files:
+                if not isinstance(item, dict):
+                    raise SnapshotError(f"invalid directory snapshot entry: {label}")
+                relative = item.get("relative")
+                digest = item.get("sha256")
+                if not isinstance(relative, str) or not relative or relative == ".":
+                    raise SnapshotError(f"invalid directory relative path: {label}")
+                relative_path = Path(relative)
+                if relative_path.is_absolute() or ".." in relative_path.parts:
+                    raise SnapshotError(f"directory snapshot path escapes source: {label}")
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise SnapshotError(f"invalid directory snapshot digest: {label}")
+                if relative in expected:
+                    raise SnapshotError(f"duplicate directory snapshot entry: {label}")
+                expected[relative] = digest
             actual = {}
             if source.is_dir():
                 for item in sorted(source.rglob("*")):
@@ -128,13 +212,26 @@ def inspect_snapshot(manifest_path: Path) -> dict:
                         actual["<symlink>"] = "invalid"
                     elif item.is_file():
                         actual[item.relative_to(source).as_posix()] = _digest(item)
-            expected = {item["relative"]: item["sha256"] for item in entry["files"]}
+                    elif not item.is_dir():
+                        actual["<unsupported>"] = "invalid"
             current = "unchanged" if actual == expected else "changed_or_missing"
         else:
             raise SnapshotError(f"unknown snapshot artifact kind: {label}")
-        backup_ok = all((root / item["backup"]).is_file() and _digest(root / item["backup"]) == item["sha256"]
-                        for item in entry["files"])
-        results[label] = {"current_state": current, "snapshot_integrity": "ok" if backup_ok else "corrupt"}
+
+        backup_ok = True
+        for item in files:
+            if not isinstance(item, dict) or not isinstance(item.get("backup"), str):
+                raise SnapshotError(f"invalid snapshot backup metadata: {label}")
+            digest = item.get("sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise SnapshotError(f"invalid snapshot backup digest: {label}")
+            backup = _backup_path(root, item["backup"])
+            if _digest(backup) != digest:
+                backup_ok = False
+        results[label] = {
+            "current_state": current,
+            "snapshot_integrity": "ok" if backup_ok else "corrupt",
+        }
     return {"version": 1, "artifacts": results}
 
 
