@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# Restrict permissions for generated credentials, configs, and exports.
+umask 077
 # Mihomo Server Configuration Utility
 # Version: 3.2.3
 # Features: Auto-install Mihomo, Export configs, IPv6-only/IPv6-prefer outbound,
@@ -400,9 +403,8 @@ install_mihomo() {
 
     gunzip -f /tmp/mihomo.gz && mv /tmp/mihomo "$BIN_PATH" && chmod +x "$BIN_PATH" && rm -f /tmp/mihomo*
 
-    mkdir -p "$CONFIG_DIR" "$LOG_DIR"
-    touch "$LOG_FILE"
-    chown -R nobody:"$(detect_group)" "$CONFIG_DIR" "$LOG_DIR" 2>/dev/null || true
+    install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR" "$LOG_DIR"
+    install -o nobody -g "$(detect_group)" -m 0640 /dev/null "$LOG_FILE"
 
     write_service_unit
     systemctl enable mihomo.service
@@ -424,8 +426,11 @@ generate_mihomo_config() {
     timestamp=$(date +%Y%m%d_%H%M%S)
     local i
 
+    install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
     if [[ -f "$CONFIG_FILE" ]]; then
-        cp "$CONFIG_FILE" "${CONFIG_FILE}.bak.${timestamp}"
+        cp -- "$CONFIG_FILE" "${CONFIG_FILE}.bak.${timestamp}"
+        chown nobody:"$(detect_group)" "${CONFIG_FILE}.bak.${timestamp}" 2>/dev/null || true
+        chmod 0640 "${CONFIG_FILE}.bak.${timestamp}"
     fi
 
     cat <<EOF > "$CONFIG_FILE"
@@ -544,6 +549,8 @@ EOF
     echo "  - MATCH,PROXY" >> "$CONFIG_FILE"
 
     chown nobody:"$(detect_group)" "$CONFIG_FILE" 2>/dev/null || true
+    chmod 0640 "$CONFIG_FILE"
+    chmod 0750 "$CONFIG_DIR"
     echo "配置文件已生成: $CONFIG_FILE"
 }
 
@@ -563,7 +570,7 @@ generate_config_files() {
     local i
 
     local share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
-    mkdir -p "$share_dir"/{json,clients,qrcodes,import}
+    install -d -m 0700 "$share_dir" "$share_dir/json" "$share_dir/clients" "$share_dir/qrcodes" "$share_dir/import"
     local share_file="$share_dir/${config_type}_config.txt"
 
     local user_uri="" pass_uri=""
@@ -670,6 +677,7 @@ EOF
         fi
     done
     printf '    ]\n}\n' >> "$tmp_v2rayn"
+    chmod 0600 "$share_file" "$tmp_v2rayn" "$tmp_import"
 
     cat <<EOF > "$share_dir/json/metadata.json"
 {
@@ -684,6 +692,8 @@ EOF
 }
 EOF
 
+    chmod 0600 "$share_dir/json/metadata.json"
+    find "$share_dir/qrcodes" -type f -exec chmod 0600 {} + 2>/dev/null || true
     echo -e "\033[32m=== 配置文件已生成 ===\033[0m"
     echo -e "所有文件已保存至: \033[36m$share_dir\033[0m"
     echo -e "  - 文本说明: \033[36m$share_file\033[0m"
@@ -812,20 +822,33 @@ show_egress() {
 }
 
 install_bbr() {
-    echo "安装 BBR 暴力加速..."
-    if lsmod | grep -q bbr; then
-        echo "BBR 已经安装并启用"
-        return 0
+    echo "配置系统 BBR 加速..."
+    require_command sysctl || return 1
+
+    local available
+    available=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)
+    if ! grep -qw bbr <<< "$available"; then
+        log_error "当前内核未提供 BBR，拒绝下载并执行未经校验的第三方安装脚本"
+        return 1
     fi
-    wget --no-check-certificate -O /tmp/bbr.sh https://github.com/teddysun/across/raw/master/bbr.sh
-    chmod +x /tmp/bbr.sh
-    bash /tmp/bbr.sh
-    rm -f /tmp/bbr.sh
-    echo -e "\033[33mBBR 安装完成，需要重启系统生效。\033[0m"
-    read -r -p "是否立即重启系统? (y/N): " REBOOT_NOW
-    if [[ $REBOOT_NOW =~ ^[Yy]$ ]]; then
-        reboot
+
+    cat > /etc/sysctl.d/99-mihomo-bbr.conf <<'EOF'
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+    chmod 0644 /etc/sysctl.d/99-mihomo-bbr.conf
+
+    if ! sysctl --system; then
+        rm -f /etc/sysctl.d/99-mihomo-bbr.conf
+        log_error "BBR sysctl 配置应用失败，已移除本次配置文件"
+        return 1
     fi
+
+    if [[ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" != "bbr" ]]; then
+        log_error "BBR 未能启用，请检查内核与系统日志"
+        return 1
+    fi
+    echo "BBR 已启用并持久化，无需执行第三方远程安装脚本。"
 }
 
 check_bbr_status() {
