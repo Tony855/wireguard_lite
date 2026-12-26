@@ -58,6 +58,40 @@ class TransactionJournalTests(unittest.TestCase):
         with self.assertRaises(JOURNAL.JournalError):
             JOURNAL.attach_snapshots(self.directory, txid, metadata)
 
+    def test_records_service_scoped_allocator_delta_after_allocation(self):
+        txid = JOURNAL.create(self.directory, "tenant-allocation-delta")
+        metadata = {"manifest_path": "/private/tx.snapshots/manifest.json", "artifact_count": 2}
+        JOURNAL.attach_snapshots(self.directory, txid, metadata)
+        JOURNAL.transition(self.directory, txid, "allocated")
+        state_file = Path(self.directory.parent / "ports.json")
+        record = JOURNAL.record_allocator_delta(
+            self.directory, txid, state_file, before_port=None, after_port=34000,
+        )
+        self.assertEqual(record["allocator_delta"], {
+            "service_id": "tenant-allocation-delta",
+            "state_file": str(state_file.resolve()),
+            "before_port": None,
+            "after_port": 34000,
+        })
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_allocator_delta(
+                self.directory, txid, state_file, before_port=None, after_port=34000,
+            )
+
+    def test_rejects_allocator_delta_before_allocation_or_with_invalid_ports(self):
+        txid = JOURNAL.create(self.directory, "tenant-invalid-delta")
+        metadata = {"manifest_path": "/private/tx.snapshots/manifest.json", "artifact_count": 1}
+        JOURNAL.attach_snapshots(self.directory, txid, metadata)
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_allocator_delta(
+                self.directory, txid, self.directory.parent / "ports.json", None, 34000,
+            )
+        JOURNAL.transition(self.directory, txid, "allocated")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_allocator_delta(
+                self.directory, txid, self.directory.parent / "ports.json", None, True,
+            )
+
     def test_records_ordered_ownership_checkpoints(self):
         txid = JOURNAL.create(self.directory, "tenant-checkpoints")
         metadata = {"manifest_path": "/private/tx.snapshots/manifest.json", "artifact_count": 1}

@@ -152,6 +152,54 @@ def release(path: Path, service_id: str, lock_fd: int | None = None) -> bool:
         return existed
 
 
+
+def compare_and_restore_service(
+    path: Path,
+    service_id: str,
+    expected_current: int | None,
+    restore_to: int | None,
+    lock_fd: int | None = None,
+) -> dict:
+    """Compare-and-swap one service allocation without replacing other services."""
+    if not SERVICE_ID.fullmatch(service_id):
+        raise AllocationError("service id must be 1-128 safe ASCII characters")
+    for label, port in (("expected current", expected_current), ("restore target", restore_to)):
+        if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+            raise AllocationError(f"{label} port must be an integer from 1 to 65535 or null")
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _exclusive_lock(path, lock_fd):
+        state = _load(path)
+        allocations = state["allocations"]
+        current = allocations.get(service_id)
+
+        # A retry after a successful prior restore is idempotent and does not
+        # rewrite the registry.
+        if current == restore_to:
+            return {
+                "service_id": service_id, "previous_port": current,
+                "restored_port": restore_to, "changed": False, "status": "already_restored",
+            }
+        if current != expected_current:
+            raise AllocationError(
+                f"service allocation changed since transaction checkpoint: {service_id}; refusing restore"
+            )
+        if restore_to is not None:
+            for other_service, other_port in allocations.items():
+                if other_service != service_id and other_port == restore_to:
+                    raise AllocationError(
+                        f"restore target port {restore_to} is now allocated to {other_service}"
+                    )
+            allocations[service_id] = restore_to
+        else:
+            allocations.pop(service_id, None)
+        _write(path, state)
+        return {
+            "service_id": service_id, "previous_port": current,
+            "restored_port": restore_to, "changed": True, "status": "restored",
+        }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)

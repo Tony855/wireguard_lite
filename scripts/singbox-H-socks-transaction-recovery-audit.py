@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 JOURNAL_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-journal.py"
+ALLOCATOR_PATH = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
 SNAPSHOT_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-snapshot.py"
 
 
@@ -26,6 +27,7 @@ def _load(name: str, path: Path):
 
 
 JOURNAL = _load("socks_recovery_journal", JOURNAL_PATH)
+ALLOCATOR = _load("socks_recovery_allocator", ALLOCATOR_PATH)
 SNAPSHOT = _load("socks_recovery_snapshot", SNAPSHOT_PATH)
 
 
@@ -91,6 +93,8 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         "ownership_verified": False,
         "latest_checkpoint_phase": None,
         "ownership_conflicts": [],
+        "allocator_delta_verified": False,
+        "allocator_delta": None,
     }
 
     if phase in {"committed", "rolled_back"}:
@@ -153,6 +157,27 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         result["reasons"].append("snapshot integrity failed for: " + ", ".join(sorted(corrupt)))
         return result
 
+    allocator_delta = record.get("allocator_delta")
+    if allocator_delta is not None:
+        allocator_entry = artifacts.get("allocator")
+        if not isinstance(allocator_entry, dict) or allocator_delta["state_file"] != allocator_entry["source"]:
+            raise RecoveryAuditError("service allocation delta does not reference the snapshotted allocator registry")
+        allocator_state = ALLOCATOR._load(Path(allocator_delta["state_file"]))
+        current_port = allocator_state["allocations"].get(record["service_id"])
+        result["allocator_delta"] = {
+            "service_id": record["service_id"],
+            "before_port": allocator_delta["before_port"],
+            "after_port": allocator_delta["after_port"],
+            "current_port": current_port,
+        }
+        result["allocator_delta_verified"] = current_port == allocator_delta["after_port"]
+        if not result["allocator_delta_verified"]:
+            result["reasons"].append(
+                "service-specific allocator entry differs from this transaction's recorded after_port"
+            )
+    else:
+        result["reasons"].append("no service-scoped allocator before/after delta is recorded")
+
     checkpoints = record.get("checkpoints", [])
     if checkpoints:
         latest = checkpoints[-1]
@@ -197,7 +222,7 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         result["reasons"].append("live artifacts match the pre-transaction snapshot")
 
     result["reasons"].append(
-        "automatic restore remains disabled until service-scoped allocator deltas and restore conflict checks are implemented"
+        "automatic restore remains disabled until config/export restoration and crash-safe rollback transitions are implemented"
     )
     result["reasons"].append(
         "automatic restore is disabled to avoid overwriting later valid service changes"
@@ -215,7 +240,7 @@ def main() -> int:
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
         sys.stdout.write("\n")
         return 0 if result["decision"] != "blocked_snapshot_corrupt" else 3
-    except (RecoveryAuditError, JOURNAL.JournalError, SNAPSHOT.SnapshotError,
+    except (RecoveryAuditError, JOURNAL.JournalError, ALLOCATOR.AllocationError, SNAPSHOT.SnapshotError,
             OSError, KeyError, TypeError) as exc:
         print(f"SOCKS5 transaction recovery audit: {exc}", file=sys.stderr)
         return 2

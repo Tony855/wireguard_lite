@@ -24,9 +24,15 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.journal.mkdir(mode=0o700)
         self.config = self.root / "config.json"
         self.config.write_text('{"inbounds":[]}\n')
+        self.allocator_state = self.root / "ports.json"
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {},
+        }))
         self.txid = AUDIT.JOURNAL.create(self.journal, "service-a")
         self.snapshots = self.journal / f"{self.txid}.snapshots"
-        metadata = AUDIT.SNAPSHOT.create_snapshot(self.snapshots, {"config": self.config})
+        metadata = AUDIT.SNAPSHOT.create_snapshot(self.snapshots, {
+            "config": self.config, "allocator": self.allocator_state,
+        })
         AUDIT.JOURNAL.attach_snapshots(self.journal, self.txid, metadata)
 
     def test_nonterminal_transaction_is_manual_review_only(self):
@@ -39,10 +45,15 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
 
     def test_matching_checkpoint_verifies_ownership_without_enabling_restore(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
-        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config})
+        AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config, "allocator": self.allocator_state})
         AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
         result = AUDIT.assess_transaction(self.journal, self.txid)
         self.assertTrue(result["ownership_verified"])
+        self.assertTrue(result["allocator_delta_verified"])
         self.assertEqual(result["latest_checkpoint_phase"], "allocated")
         self.assertEqual(result["ownership_conflicts"], [])
         self.assertEqual(result["decision"], "manual_review_required")
@@ -51,13 +62,69 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
 
     def test_checkpoint_detects_later_live_artifact_changes(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
-        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config})
+        self.allocator_state.write_text(json.dumps({"version": 1, "allocations": {"service-a": 31000}}))
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
+            "config": self.config, "allocator": self.allocator_state,
+        })
         AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
         self.config.write_text('{"inbounds":[{"tag":"later-change"}]}\n')
         result = AUDIT.assess_transaction(self.journal, self.txid)
         self.assertFalse(result["ownership_verified"])
         self.assertEqual(result["ownership_conflicts"], ["config"])
         self.assertEqual(result["decision"], "manual_review_required")
+        self.assertFalse(result["safe_to_restore"])
+
+    def test_allocator_delta_verifies_service_entry_against_live_registry(self):
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
+            "config": self.config, "allocator": self.allocator_state,
+        })
+        AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
+        result = AUDIT.assess_transaction(self.journal, self.txid)
+        self.assertTrue(result["allocator_delta_verified"])
+        self.assertEqual(result["allocator_delta"]["before_port"], None)
+        self.assertEqual(result["allocator_delta"]["after_port"], 31000)
+        self.assertEqual(result["allocator_delta"]["current_port"], 31000)
+
+    def test_allocator_delta_detects_service_port_changed_after_checkpoint(self):
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
+            "config": self.config, "allocator": self.allocator_state,
+        })
+        AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31002},
+        }))
+        result = AUDIT.assess_transaction(self.journal, self.txid)
+        self.assertFalse(result["allocator_delta_verified"])
+        self.assertEqual(result["allocator_delta"]["current_port"], 31002)
+        self.assertIn("allocator", result["ownership_conflicts"])
+
+    def test_allocator_delta_survives_unrelated_service_registry_change(self):
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
+            "config": self.config, "allocator": self.allocator_state,
+        })
+        AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000, "service-b": 31001},
+        }))
+        result = AUDIT.assess_transaction(self.journal, self.txid)
+        self.assertTrue(result["allocator_delta_verified"])
+        self.assertIn("allocator", result["ownership_conflicts"])
+        self.assertFalse(result["ownership_verified"])
         self.assertFalse(result["safe_to_restore"])
 
     def test_terminal_transaction_needs_no_recovery(self):

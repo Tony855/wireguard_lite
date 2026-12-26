@@ -66,6 +66,19 @@ def _read_record(path: Path) -> dict:
             or not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id)
             or phase not in PHASES or not isinstance(events, list) or not events):
         raise JournalError("transaction journal record failed schema validation")
+    allocator_delta = record.get("allocator_delta")
+    if allocator_delta is not None:
+        before_port = allocator_delta.get("before_port") if isinstance(allocator_delta, dict) else "invalid"
+        after_port = allocator_delta.get("after_port") if isinstance(allocator_delta, dict) else "invalid"
+        if (("snapshots" not in record or phase not in {"allocated", "core_applied", "exports_published", "recovery_required", "committed", "rolled_back"})
+                or not isinstance(allocator_delta, dict)
+                or allocator_delta.get("service_id") != service_id
+                or not isinstance(allocator_delta.get("state_file"), str)
+                or not Path(allocator_delta["state_file"]).is_absolute()
+                or (before_port is not None and
+                    (isinstance(before_port, bool) or not isinstance(before_port, int) or not 1 <= before_port <= 65535))
+                or isinstance(after_port, bool) or not isinstance(after_port, int) or not 1 <= after_port <= 65535):
+            raise JournalError("transaction allocator delta failed schema validation")
     checkpoints = record.get("checkpoints", [])
     if not isinstance(checkpoints, list) or len(checkpoints) > len(CHECKPOINT_PHASES):
         raise JournalError("transaction journal checkpoint history is invalid")
@@ -121,6 +134,36 @@ def attach_snapshots(journal_dir: Path, txid: str, snapshots: dict) -> dict:
     _write_record(path, record)
     return record
 
+
+
+
+def record_allocator_delta(
+    journal_dir: Path, txid: str, state_file: Path,
+    before_port: int | None, after_port: int,
+) -> dict:
+    """Record the service-scoped allocation change made by this transaction."""
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise JournalError("invalid transaction id")
+    path = journal_dir / f"{txid}.json"
+    record = _read_record(path)
+    if record["phase"] != "allocated" or "snapshots" not in record or "allocator_delta" in record:
+        raise JournalError("allocator delta may only be attached once after allocation and snapshot")
+    if before_port is not None and (
+        isinstance(before_port, bool) or not isinstance(before_port, int) or not 1 <= before_port <= 65535
+    ):
+        raise JournalError("previous service allocation must be a valid port or null")
+    if isinstance(after_port, bool) or not isinstance(after_port, int) or not 1 <= after_port <= 65535:
+        raise JournalError("new service allocation must be a valid port")
+    state_path = Path(os.path.abspath(state_file))
+    record["allocator_delta"] = {
+        "service_id": record["service_id"],
+        "state_file": str(state_path),
+        "before_port": before_port,
+        "after_port": after_port,
+    }
+    record["updated_at"] = int(time.time())
+    _write_record(path, record)
+    return record
 
 
 def record_checkpoint(journal_dir: Path, txid: str, phase: str, fingerprints: dict) -> dict:
