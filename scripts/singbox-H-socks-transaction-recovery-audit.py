@@ -66,7 +66,9 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
     if not journal_dir.is_dir() or journal_dir.is_symlink():
         raise RecoveryAuditError("journal directory must exist and must not be a symlink")
     _reject_symlink_components(journal_dir)
-    journal_file = journal_dir / f"{txid}.json"\n    _reject_symlink_components(journal_file)\n    record = JOURNAL._read_record(journal_file)
+    journal_file = journal_dir / f"{txid}.json"
+    _reject_symlink_components(journal_file)
+    record = JOURNAL._read_record(journal_file)
     phase = record["phase"]
     result = {
         "transaction_id": txid,
@@ -159,7 +161,8 @@ def main() -> int:
     try:
         result = assess_transaction(args.journal_dir, args.transaction_id)
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
-        sys.stdout.write("\n")
+        sys.stdout.write("
+")
         return 0 if result["decision"] != "blocked_snapshot_corrupt" else 3
     except (RecoveryAuditError, JOURNAL.JournalError, SNAPSHOT.SnapshotError,
             OSError, KeyError, TypeError) as exc:
