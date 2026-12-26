@@ -66,7 +66,7 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
     if not journal_dir.is_dir() or journal_dir.is_symlink():
         raise RecoveryAuditError("journal directory must exist and must not be a symlink")
     _reject_symlink_components(journal_dir)
-    record = JOURNAL._read_record(journal_dir / f"{txid}.json")
+    journal_file = journal_dir / f"{txid}.json"\n    _reject_symlink_components(journal_file)\n    record = JOURNAL._read_record(journal_file)
     phase = record["phase"]
     result = {
         "transaction_id": txid,
@@ -99,6 +99,30 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
             raise RecoveryAuditError(f"refusing symlink in snapshot tree: {item}")
         if item.is_file() and not stat.S_ISREG(item.stat().st_mode):
             raise RecoveryAuditError(f"unsupported file in snapshot tree: {item}")
+
+    try:
+        manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RecoveryAuditError(f"cannot parse snapshot manifest: {exc}") from exc
+    artifacts = manifest_data.get("artifacts") if isinstance(manifest_data, dict) else None
+    if not isinstance(artifacts, dict):
+        raise RecoveryAuditError("snapshot manifest has no valid artifacts map")
+    for label, entry in artifacts.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
+            raise RecoveryAuditError(f"invalid snapshot source metadata: {label}")
+        _reject_symlink_components(Path(entry["source"]))
+        files = entry.get("files")
+        if not isinstance(files, list):
+            raise RecoveryAuditError(f"invalid snapshot file list: {label}")
+        for item in files:
+            if not isinstance(item, dict) or not isinstance(item.get("backup"), str):
+                raise RecoveryAuditError(f"invalid snapshot backup metadata: {label}")
+            backup = Path(item["backup"])
+            if backup.is_absolute() or ".." in backup.parts:
+                raise RecoveryAuditError(f"unsafe snapshot backup path: {label}")
+            resolved_backup = (snapshot_root / backup).resolve(strict=True)
+            if snapshot_root.resolve(strict=True) not in resolved_backup.parents:
+                raise RecoveryAuditError(f"snapshot backup escapes transaction directory: {label}")
 
     inspection = SNAPSHOT.inspect_snapshot(manifest)
     result["artifacts"] = inspection["artifacts"]
