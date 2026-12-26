@@ -28,6 +28,7 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.allocator_state.write_text(json.dumps({
             "version": 1, "allocations": {},
         }))
+        os.chmod(self.allocator_state, 0o600)
         self.txid = AUDIT.JOURNAL.create(self.journal, "service-a")
         self.snapshots = self.journal / f"{self.txid}.snapshots"
         metadata = AUDIT.SNAPSHOT.create_snapshot(self.snapshots, {
