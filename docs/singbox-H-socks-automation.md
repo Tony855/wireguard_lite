@@ -201,9 +201,9 @@ However, the config and export restore executor, cross-artifact rollback
 ordering, and crash-safe restore journal transitions are not yet implemented.
 Therefore, even a matching checkpoint and allocator delta do not authorize
 restoring snapshots. No `restore`, `rollback`,
-or service reload is performed. A future recovery executor must add a
-service-scoped allocation delta and revalidate all ownership fingerprints under
-the shared apply lock immediately before any atomic replacement.
+or service reload is performed. A future recovery executor must revalidate
+the config/export ownership fingerprints and service allocation delta under the
+shared apply lock immediately before any atomic replacement.
 
 ## Client configuration export
 
