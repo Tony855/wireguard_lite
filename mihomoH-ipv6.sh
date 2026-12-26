@@ -524,7 +524,7 @@ install_mihomo() {
 generate_mihomo_config() {
     local config_type="$1" start_port="$2" port_count="$3"
     local uuid="${4:-}" ws_path="${5:-}" proxy_user="${6:-}" proxy_pass="${7:-}"
-    local tls_cert="${8:-}" tls_key="${9:-}" tls_domain="${10:-}"
+    local tls_cert="${8:-}" tls_key="${9:-}" tls_domain="${10:-}" config_output="${11:-$CONFIG_FILE}"
     local timestamp i port
     timestamp=$(date +%Y%m%d_%H%M%S)
     case "$config_type" in
@@ -570,12 +570,12 @@ generate_mihomo_config() {
     path_yaml=$(yaml_quote "$ws_path") || return 1
 
     install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
-    if [[ -f "$CONFIG_FILE" ]]; then
-        cp -- "$CONFIG_FILE" "${CONFIG_FILE}.bak.$timestamp"
+    if [[ -f "$config_output" ]]; then
+        cp -- "$config_output" "${CONFIG_FILE}.bak.$timestamp"
         chown nobody:"$(detect_group)" "${CONFIG_FILE}.bak.$timestamp" 2>/dev/null || true
         chmod 0640 "${CONFIG_FILE}.bak.$timestamp"
     fi
-    cat <<EOF > "$CONFIG_FILE"
+    cat <<EOF > "$config_output"
 # Mihomo server config - outbound policy: $OUTBOUND_IP_VERSION
 # Generated: $(date -Iseconds)
 allow-lan: true
@@ -593,8 +593,8 @@ dns:
   enhanced-mode: normal
   nameserver:
 EOF
-    for dns in "${DNS_SERVERS[@]}"; do printf '    - %s\n' "$dns" >> "$CONFIG_FILE"; done
-    printf '\nlisteners:\n' >> "$CONFIG_FILE"
+    for dns in "${DNS_SERVERS[@]}"; do printf '    - %s\n' "$dns" >> "$config_output"; done
+    printf '\nlisteners:\n' >> "$config_output"
     local listener_bind="0.0.0.0"
     if [[ ( "$config_type" == "socks" || "$config_type" == "http" ) && -z "$proxy_user" ]]; then
         listener_bind="127.0.0.1"
@@ -604,7 +604,7 @@ EOF
         port=$((start_port+i))
         case "$config_type" in
             vmess)
-                cat <<EOF >> "$CONFIG_FILE"
+                cat <<EOF >> "$config_output"
   - name: vmess-$port
     type: vmess
     port: $port
@@ -617,13 +617,13 @@ EOF
 EOF
                 ;;
             socks|http)
-                printf '  - name: %s-%s\n    type: %s\n    port: %s\n    listen: %s\n' "$config_type" "$port" "$config_type" "$port" "$listener_bind" >> "$CONFIG_FILE"
+                printf '  - name: %s-%s\n    type: %s\n    port: %s\n    listen: %s\n' "$config_type" "$port" "$config_type" "$port" "$listener_bind" >> "$config_output"
                 if [[ -n "$proxy_user" ]]; then
-                    printf '    users:\n      - username: %s\n        password: %s\n' "$user_yaml" "$pass_yaml" >> "$CONFIG_FILE"
+                    printf '    users:\n      - username: %s\n        password: %s\n' "$user_yaml" "$pass_yaml" >> "$config_output"
                 fi
                 ;;
             shadowsocks)
-                cat <<EOF >> "$CONFIG_FILE"
+                cat <<EOF >> "$config_output"
   - name: shadowsocks-$port
     type: shadowsocks
     port: $port
@@ -634,7 +634,7 @@ EOF
 EOF
                 ;;
             vless)
-                cat <<EOF >> "$CONFIG_FILE"
+                cat <<EOF >> "$config_output"
   - name: vless-$port
     type: vless
     port: $port
@@ -647,7 +647,7 @@ EOF
 EOF
                 ;;
             trojan)
-                cat <<EOF >> "$CONFIG_FILE"
+                cat <<EOF >> "$config_output"
   - name: trojan-$port
     type: trojan
     port: $port
@@ -660,7 +660,7 @@ EOF
 EOF
                 ;;
             anytls)
-                cat <<EOF >> "$CONFIG_FILE"
+                cat <<EOF >> "$config_output"
   - name: anytls-$port
     type: anytls
     port: $port
@@ -672,7 +672,7 @@ EOF
 EOF
                 ;;
             hysteria2)
-                cat <<EOF >> "$CONFIG_FILE"
+                cat <<EOF >> "$config_output"
   - name: hysteria2-$port
     type: hysteria2
     port: $port
@@ -686,7 +686,7 @@ EOF
 EOF
                 ;;
             tuic)
-                cat <<EOF >> "$CONFIG_FILE"
+                cat <<EOF >> "$config_output"
   - name: tuic-$port
     type: tuic
     port: $port
@@ -702,13 +702,13 @@ EOF
                 ;;
         esac
     done
-    cat <<EOF >> "$CONFIG_FILE"
+    cat <<EOF >> "$config_output"
 
 proxies:
 EOF
     for ((i=0; i<port_count; i++)); do
         port=$((start_port+i))
-        cat <<EOF >> "$CONFIG_FILE"
+        cat <<EOF >> "$config_output"
   - name: EGRESS-$port
     type: direct
     udp: true
@@ -716,20 +716,20 @@ EOF
     routing-mark: $((EGRESS_MARK_BASE+i))
 EOF
     done
-    cat <<EOF >> "$CONFIG_FILE"
+    cat <<EOF >> "$config_output"
 
 proxy-groups:
   - name: PROXY
     type: select
     proxies:
 EOF
-    for ((i=0; i<port_count; i++)); do echo "      - EGRESS-$((start_port+i))" >> "$CONFIG_FILE"; done
-    printf '\nrules:\n' >> "$CONFIG_FILE"
-    for ((i=0; i<port_count; i++)); do echo "  - IN-PORT,$((start_port+i)),EGRESS-$((start_port+i))" >> "$CONFIG_FILE"; done
-    if [[ "$OUTBOUND_IP_VERSION" == "ipv6" ]]; then echo "  - IP-CIDR,0.0.0.0/0,REJECT,no-resolve" >> "$CONFIG_FILE"; fi
-    echo "  - MATCH,PROXY" >> "$CONFIG_FILE"
-    chown nobody:"$(detect_group)" "$CONFIG_FILE" 2>/dev/null || true
-    chmod 0640 "$CONFIG_FILE"
+    for ((i=0; i<port_count; i++)); do echo "      - EGRESS-$((start_port+i))" >> "$config_output"; done
+    printf '\nrules:\n' >> "$config_output"
+    for ((i=0; i<port_count; i++)); do echo "  - IN-PORT,$((start_port+i)),EGRESS-$((start_port+i))" >> "$config_output"; done
+    if [[ "$OUTBOUND_IP_VERSION" == "ipv6" ]]; then echo "  - IP-CIDR,0.0.0.0/0,REJECT,no-resolve" >> "$config_output"; fi
+    echo "  - MATCH,PROXY" >> "$config_output"
+    chown nobody:"$(detect_group)" "$config_output" 2>/dev/null || true
+    chmod 0640 "$config_output"
     chmod 0750 "$CONFIG_DIR"
     echo "配置文件已生成: $CONFIG_FILE"
 }
@@ -828,6 +828,60 @@ generate_config_files() {
     echo "配置导出完成: $share_dir"
 }
 
+# Save and restore the files that define Mihomo's owned egress resources.
+# The kernel rules are restored by restarting the restored oneshot egress service.
+snapshot_mihomo_transaction() {
+    local snapshot_dir="$1" path
+    install -d -m 0700 "$snapshot_dir" || return 1
+    for path in config egress-script egress-service egress-state service-unit; do
+        case "$path" in
+            config) path="$CONFIG_FILE" ;;
+            egress-script) path="$EGRESS_SCRIPT" ;;
+            egress-service) path="$EGRESS_SERVICE" ;;
+            egress-state) path="$EGRESS_STATE_FILE" ;;
+            service-unit) path="$SERVICE_FILE" ;;
+        esac
+        if [[ -e "$path" ]]; then
+            cp -a -- "$path" "$snapshot_dir/$([[ "$path" == "$CONFIG_FILE" ]] && echo config || basename "$path").snapshot" || return 1
+        fi
+    done
+}
+
+restore_mihomo_transaction() {
+    local snapshot_dir="$1" had_egress=false had_config=false had_service=false name target
+    [[ -e "$snapshot_dir/config.snapshot" ]] && had_config=true
+    [[ -e "$snapshot_dir/egress-state.snapshot" ]] && had_egress=true
+    [[ -e "$snapshot_dir/service-unit.snapshot" ]] && had_service=true
+
+    if [[ "$had_egress" == true ]]; then
+        install -d -m 0700 "$EGRESS_STATE_DIR" || return 1
+        cp -a -- "$snapshot_dir/egress-script.snapshot" "$EGRESS_SCRIPT" 2>/dev/null || return 1
+        cp -a -- "$snapshot_dir/egress-service.snapshot" "$EGRESS_SERVICE" 2>/dev/null || return 1
+        cp -a -- "$snapshot_dir/egress-state.snapshot" "$EGRESS_STATE_FILE" || return 1
+        systemctl daemon-reload || return 1
+        systemctl restart mihomo-egress.service || return 1
+    else
+        cleanup_egress || return 1
+    fi
+
+    if [[ "$had_config" == true ]]; then
+        cp -a -- "$snapshot_dir/config.snapshot" "$CONFIG_FILE" || return 1
+    else
+        rm -f -- "$CONFIG_FILE"
+    fi
+    if [[ "$had_service" == true ]]; then
+        cp -a -- "$snapshot_dir/service-unit.snapshot" "$SERVICE_FILE" || return 1
+    else
+        rm -f -- "$SERVICE_FILE"
+    fi
+    systemctl daemon-reload || return 1
+    if [[ "$had_config" == true && "$had_service" == true ]]; then
+        systemctl restart mihomo.service || return 1
+    else
+        systemctl stop mihomo.service 2>/dev/null || true
+    fi
+}
+
 # ==========================================
 # 6. 主配置逻辑
 
@@ -884,14 +938,54 @@ config_mihomo() {
         key_pub=$(openssl pkey -in "$TLS_KEY" -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
         [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
     fi
-    prepare_egress "$START_PORT" "$PORT_COUNT" || return 1
-    generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_CERT" "$TLS_KEY" "$TLS_DOMAIN" || { log_error "代理配置生成失败"; return 1; }
-    echo "正在校验 Mihomo 配置..."
-    "$BIN_PATH" -t -d "$CONFIG_DIR" || { log_error "配置校验失败，未重启服务"; return 1; }
-    write_service_unit
-    systemctl restart mihomo.service
-    sleep 1
-    systemctl is-active --quiet mihomo.service || { log_error "Mihomo 启动失败"; return 1; }
+    local stage_dir snapshot_dir staged_config staged_install had_snapshot=false
+    install -d -m 0750 "$CONFIG_DIR" || return 1
+    stage_dir=$(mktemp -d "$CONFIG_DIR/.mihomo-stage.XXXXXX") || return 1
+    staged_config="$stage_dir/config.yaml"
+    snapshot_dir=$(mktemp -d /run/mihomo-transaction.XXXXXX) || { rm -rf -- "$stage_dir"; return 1; }
+    if ! generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_CERT" "$TLS_KEY" "$TLS_DOMAIN" "$staged_config"; then
+        log_error "代理配置生成失败；系统现有配置和出口路由未变更"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    fi
+    echo "正在校验暂存的 Mihomo 配置..."
+    if ! "$BIN_PATH" -t -d "$stage_dir"; then
+        log_error "暂存配置校验失败；系统现有配置和出口路由未变更"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    fi
+    if ! snapshot_mihomo_transaction "$snapshot_dir"; then
+        log_error "无法备份现有配置/出口资源，取消本次变更"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    fi
+    had_snapshot=true
+    if ! prepare_egress "$START_PORT" "$PORT_COUNT"; then
+        log_error "出口路由应用失败；尝试恢复原有出口资源"
+        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：出口资源回滚失败，请检查 mihomo-egress.service 与 IPv6 rule/route"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    fi
+    staged_install="$CONFIG_DIR/.config.yaml.new.$"
+    if ! install -o nobody -g "$(detect_group)" -m 0640 "$staged_config" "$staged_install" || ! mv -f -- "$staged_install" "$CONFIG_FILE"; then
+        log_error "正式配置原子替换失败；正在恢复原配置和出口资源"
+        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：配置/出口回滚失败，需要人工检查服务和策略路由"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    fi
+    write_service_unit || {
+        log_error "服务单元更新失败；正在回滚配置与出口资源"
+        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：事务回滚失败，需要人工检查"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    }
+    if ! systemctl restart mihomo.service || ! systemctl is-active --quiet mihomo.service; then
+        log_error "Mihomo 重启/健康检查失败；正在恢复上一个配置与出口资源"
+        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：事务回滚失败，需要人工检查"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    fi
+    rm -rf -- "$stage_dir" "$snapshot_dir"
     generate_config_files "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_DOMAIN" || { log_error "客户端配置导出失败"; return 1; }
     if [[ "$config_type" == "hysteria2" || "$config_type" == "tuic" ]]; then
         log_warn "该协议使用 UDP/QUIC。请确认云安全组及系统防火墙已放行 UDP/$START_PORT 至 UDP/$((START_PORT+PORT_COUNT-1))。脚本不会自动改写防火墙。"
