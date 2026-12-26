@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Read-only safety assessment for interrupted managed SOCKS5 transactions."""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+JOURNAL_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-journal.py"
+SNAPSHOT_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-snapshot.py"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load recovery dependency: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+JOURNAL = _load("socks_recovery_journal", JOURNAL_PATH)
+SNAPSHOT = _load("socks_recovery_snapshot", SNAPSHOT_PATH)
+
+
+class RecoveryAuditError(ValueError):
+    pass
+
+
+def _reject_symlink_components(path: Path, *, include_leaf: bool = True) -> None:
+    absolute = Path(os.path.abspath(path))
+    parts = absolute.parts
+    current = Path(parts[0])
+    for index, part in enumerate(parts[1:], 1):
+        current = current / part
+        if not include_leaf and index == len(parts) - 1:
+            break
+        if current.is_symlink():
+            raise RecoveryAuditError(f"refusing symlink path component: {current}")
+
+
+def _safe_manifest_path(journal_dir: Path, txid: str, raw: str) -> Path:
+    journal_root = journal_dir.resolve(strict=True)
+    manifest = Path(raw)
+    if not manifest.is_absolute():
+        raise RecoveryAuditError("snapshot manifest path must be absolute")
+    _reject_symlink_components(manifest)
+    resolved = manifest.resolve(strict=True)
+    expected_parent = (journal_root / f"{txid}.snapshots").resolve(strict=True)
+    if resolved.parent != expected_parent or resolved.name != "manifest.json":
+        raise RecoveryAuditError("snapshot manifest is outside this transaction's private snapshot directory")
+    info = resolved.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise RecoveryAuditError("snapshot manifest is not a regular file")
+    if info.st_mode & 0o077:
+        raise RecoveryAuditError("snapshot manifest permissions are broader than 0600")
+    return resolved
+
+
+def assess_transaction(journal_dir: Path, txid: str) -> dict:
+    if not journal_dir.is_dir() or journal_dir.is_symlink():
+        raise RecoveryAuditError("journal directory must exist and must not be a symlink")
+    _reject_symlink_components(journal_dir)
+    record = JOURNAL._read_record(journal_dir / f"{txid}.json")
+    phase = record["phase"]
+    result = {
+        "transaction_id": txid,
+        "service_id": record["service_id"],
+        "phase": phase,
+        "decision": "manual_review_required",
+        "safe_to_restore": False,
+        "mutations_performed": False,
+        "reasons": [],
+        "artifacts": {},
+    }
+
+    if phase in {"committed", "rolled_back"}:
+        result.update({
+            "decision": "terminal_no_recovery",
+            "reasons": ["transaction is already in a terminal phase"],
+        })
+        return result
+
+    snapshots = record.get("snapshots")
+    if not isinstance(snapshots, dict) or not isinstance(snapshots.get("manifest_path"), str):
+        raise RecoveryAuditError("non-terminal transaction has no valid snapshot manifest reference")
+    manifest = _safe_manifest_path(journal_dir, txid, snapshots["manifest_path"])
+
+    # Reject links anywhere in the private snapshot tree before the snapshot
+    # inspector opens any backup file.
+    snapshot_root = manifest.parent
+    for item in [snapshot_root, *snapshot_root.rglob("*")]:
+        if item.is_symlink():
+            raise RecoveryAuditError(f"refusing symlink in snapshot tree: {item}")
+        if item.is_file() and not stat.S_ISREG(item.stat().st_mode):
+            raise RecoveryAuditError(f"unsupported file in snapshot tree: {item}")
+
+    inspection = SNAPSHOT.inspect_snapshot(manifest)
+    result["artifacts"] = inspection["artifacts"]
+    corrupt = [name for name, item in inspection["artifacts"].items()
+               if item.get("snapshot_integrity") != "ok"]
+    if corrupt:
+        result["decision"] = "blocked_snapshot_corrupt"
+        result["reasons"].append("snapshot integrity failed for: " + ", ".join(sorted(corrupt)))
+        return result
+
+    changed = [name for name, item in inspection["artifacts"].items()
+               if item.get("current_state") != "unchanged"]
+    if changed:
+        result["reasons"].append(
+            "live artifacts differ from the pre-transaction snapshot: " + ", ".join(sorted(changed))
+        )
+    else:
+        result["reasons"].append("live artifacts match the pre-transaction snapshot")
+
+    result["reasons"].append(
+        "journal does not record post-apply ownership fingerprints or allocator per-service deltas"
+    )
+    result["reasons"].append(
+        "automatic restore is disabled to avoid overwriting later valid service changes"
+    )
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--journal-dir", type=Path, default=Path("/var/lib/singbox-H/transactions"))
+    parser.add_argument("--transaction-id", required=True)
+    args = parser.parse_args()
+    try:
+        result = assess_transaction(args.journal_dir, args.transaction_id)
+        json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
+        sys.stdout.write("\n")
+        return 0 if result["decision"] != "blocked_snapshot_corrupt" else 3
+    except (RecoveryAuditError, JOURNAL.JournalError, SNAPSHOT.SnapshotError,
+            OSError, KeyError, TypeError) as exc:
+        print(f"SOCKS5 transaction recovery audit: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
