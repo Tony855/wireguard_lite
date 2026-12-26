@@ -275,13 +275,19 @@ egress_state_has() {
 verify_egress_rule() {
     local mark="$1" prio="$2" table="$3" rules="$4"
     awk -v p="${prio}:" -v mark="$(printf '0x%x' "$mark")" -v table="$table" '
-        $1 == p {
-            rows++; fwmark=""; lookup=""
+        {
+            uses_mark=0; fwmark=""; lookup=""
             for (i=1; i<NF; i++) {
-                if ($i=="fwmark") fwmark=$(i+1)
+                if ($i=="fwmark") {
+                    fwmark=$(i+1)
+                    if (fwmark == mark || index(fwmark, mark "/") == 1) uses_mark=1
+                }
                 if ($i=="lookup" || $i=="table") lookup=$(i+1)
             }
-            if (fwmark != mark || lookup != table) bad=1
+            if ($1 == p || uses_mark) {
+                rows++
+                if ($1 != p || fwmark != mark || lookup != table) bad=1
+            }
         }
         END {if (bad || rows > 1) exit 1}
     ' <<< "$rules"
@@ -461,6 +467,7 @@ prepare_egress() {
 cleanup_egress() {
     local mark prio table dev addr gateway owner mode routes
     require_command ip || return 1
+    validate_egress_state || return 1
     if [[ -e "$EGRESS_STATE_FILE" || -L "$EGRESS_STATE_FILE" ]]; then
         if [[ ! -f "$EGRESS_STATE_FILE" || -L "$EGRESS_STATE_FILE" ]]; then
             log_error "出口资源清单不是普通文件或是符号链接，拒绝清理"
