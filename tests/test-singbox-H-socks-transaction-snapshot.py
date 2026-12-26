@@ -23,8 +23,7 @@ class TransactionSnapshotTests(unittest.TestCase):
 
     def test_snapshots_file_directory_and_missing_artifact(self):
         config = self.root / "config.json"
-        config.write_text('{"inbounds":[]}
-')
+        config.write_text('{"inbounds":[]}\n')
         os.chmod(config, 0o640)
         exports = self.root / "exports"
         exports.mkdir()
