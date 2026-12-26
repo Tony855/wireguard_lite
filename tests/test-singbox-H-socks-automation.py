@@ -174,6 +174,52 @@ class SocksAutomationTests(unittest.TestCase):
             finally:
                 os.close(fd)
 
+    def test_service_scoped_compare_and_restore_preserves_other_allocations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            state.write_text(json.dumps({
+                "version": 1,
+                "allocations": {"service-a": 33000, "service-b": 33001},
+            }), encoding="utf-8")
+            result = PROVISIONER.ALLOCATOR.compare_and_restore_service(
+                state, "service-a", expected_current=33000, restore_to=None,
+            )
+            self.assertEqual(result["status"], "restored")
+            self.assertEqual(PROVISIONER.ALLOCATOR._load(state)["allocations"], {"service-b": 33001})
+            retry = PROVISIONER.ALLOCATOR.compare_and_restore_service(
+                state, "service-a", expected_current=33000, restore_to=None,
+            )
+            self.assertEqual(retry["status"], "already_restored")
+            self.assertEqual(PROVISIONER.ALLOCATOR._load(state)["allocations"], {"service-b": 33001})
+
+    def test_service_scoped_compare_and_restore_rejects_changed_allocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            state.write_text(json.dumps({
+                "version": 1,
+                "allocations": {"service-a": 33002, "service-b": 33001},
+            }), encoding="utf-8")
+            with self.assertRaises(PROVISIONER.ALLOCATOR.AllocationError):
+                PROVISIONER.ALLOCATOR.compare_and_restore_service(
+                    state, "service-a", expected_current=33000, restore_to=None,
+                )
+            self.assertEqual(PROVISIONER.ALLOCATOR._load(state)["allocations"],
+                             {"service-a": 33002, "service-b": 33001})
+
+    def test_service_scoped_compare_and_restore_rejects_port_reuse_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            state.write_text(json.dumps({
+                "version": 1,
+                "allocations": {"service-a": 33002, "service-b": 33001},
+            }), encoding="utf-8")
+            with self.assertRaises(PROVISIONER.ALLOCATOR.AllocationError):
+                PROVISIONER.ALLOCATOR.compare_and_restore_service(
+                    state, "service-a", expected_current=33002, restore_to=33001,
+                )
+            self.assertEqual(PROVISIONER.ALLOCATOR._load(state)["allocations"],
+                             {"service-a": 33002, "service-b": 33001})
+
     def test_allocator_rejects_invalid_shared_lock_descriptor(self):
         import importlib.util
         with tempfile.TemporaryDirectory() as tmp:
