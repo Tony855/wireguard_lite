@@ -61,7 +61,7 @@ validate_proxy_credential() {
         log_error "$label 长度必须为 1–128 个字符"
         return 1
     }
-    if LC_ALL=C grep -q '[[:cntrl:]]' <<< "$value"; then
+    if printf '%s' "$value" | LC_ALL=C grep -q '[[:cntrl:]]'; then
         log_error "$label 不能包含控制字符"
         return 1
     }
