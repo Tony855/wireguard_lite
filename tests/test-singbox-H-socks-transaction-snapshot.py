@@ -220,6 +220,65 @@ class TransactionSnapshotTests(unittest.TestCase):
         with self.assertRaises(SNAPSHOT.SnapshotError):
             SNAPSHOT.inspect_snapshot(manifest_path)
 
+    def test_rejects_manifest_with_unknown_or_missing_top_level_fields(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        original = json.loads(manifest_path.read_text())
+        for mutate in (
+            lambda value: value.update({"unexpected": True}),
+            lambda value: value.pop("created_at"),
+            lambda value: value.update({"version": True}),
+        ):
+            manifest = json.loads(json.dumps(original))
+            mutate(manifest)
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaises(SNAPSHOT.SnapshotError):
+                SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_unknown_artifact_and_backup_fields(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        original = json.loads(manifest_path.read_text())
+        manifest = json.loads(json.dumps(original))
+        manifest["artifacts"]["config"]["unexpected"] = "value"
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+        manifest = json.loads(json.dumps(original))
+        manifest["artifacts"]["config"]["files"][0]["unexpected"] = "value"
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_file_backup_path_and_mode_mismatch(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        original = json.loads(manifest_path.read_text())
+        for field, value in (("backup", "other"), ("mode", 0o600)):
+            manifest = json.loads(json.dumps(original))
+            manifest["artifacts"]["config"]["files"][0][field] = value
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaises(SNAPSHOT.SnapshotError):
+                SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_directory_backup_path_not_matching_relative_path(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "client.json").write_text("client")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        manifest["artifacts"]["exports"]["files"][0]["backup"] = "exports/other.json"
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
     def test_detects_corrupt_snapshot_copy(self):
         config = self.root / "config.json"
         config.write_text("original")
