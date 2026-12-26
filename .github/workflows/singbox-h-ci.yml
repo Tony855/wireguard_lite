@@ -24,7 +24,7 @@ on:
       - 'scripts/singbox-H-socks-transaction-snapshot.py'
       - 'tests/test-singbox-H-socks-provision.py'
       - 'tests/test-singbox-H-socks-transaction-journal.py'
-      - 'tests/test-singbox-H-socks-transaction-snapshot.py'
+      - 'tests/test-singbox-H-socks-transaction-snapshot.py'\n      - 'scripts/singbox-H-socks-transaction-recovery-audit.py'\n      - 'tests/test-singbox-H-socks-transaction-recovery-audit.py'
       - 'docs/singbox-H-socks-automation.md'
       - 'tests/test-singbox-H-socks-automation.py'
       - 'tests/test-singbox-H-config-cli.py'
