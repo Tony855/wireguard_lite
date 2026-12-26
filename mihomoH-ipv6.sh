@@ -71,6 +71,8 @@ EGRESS_MARK_BASE=4096          # fwmark 与路由表编号从这里开始，每�
 EGRESS_PRIORITY_BASE=1000      # ip rule 优先级从这里开始，每个端口 +1
 EGRESS_SCRIPT="/usr/local/sbin/mihomo-egress.sh"
 EGRESS_SERVICE="/etc/systemd/system/mihomo-egress.service"
+EGRESS_STATE_DIR="/var/lib/mihomo"
+EGRESS_STATE_FILE="$EGRESS_STATE_DIR/egress.resources"
 EGRESS_DEV=""
 EGRESS_GW=""
 EGRESS_ADDRS=()
@@ -187,50 +189,114 @@ detect_group() {
 # 从默认 IPv6 路由中解析出口网卡和网关
 detect_egress_dev_gw() {
     local line
-    line=$(ip -6 route show default 2>/dev/null | head -n 1)
+    require_command ip || return 1
+    line=$(ip -6 route show default 2>/dev/null | awk 'NR==1 {print; exit}')
     [[ -n "$line" ]] || return 1
     EGRESS_GW=$(awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}' <<< "$line")
     EGRESS_DEV=$(awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}' <<< "$line")
-    [[ -n "$EGRESS_DEV" ]]
+    [[ -n "$EGRESS_DEV" ]] || return 1
+    ip link show dev "$EGRESS_DEV" >/dev/null 2>&1 || {
+        log_error "默认 IPv6 路由引用了不存在的接口: $EGRESS_DEV"
+        return 1
+    }
 }
 
 # 收集候选出口地址：手动指定优先；否则取出口网卡上的全局单播 IPv6（2000::/3），
 # 排除 deprecated / tentative / temporary（隐私扩展临时地址）
 collect_egress_candidates() {
-    if [[ -n "${EGRESS_IPV6:-}" ]]; then
-        tr ',' ' ' <<< "$EGRESS_IPV6" | tr -s ' ' '\n' | awk 'NF'
-        return 0
-    fi
-    ip -o -6 addr show dev "$EGRESS_DEV" scope global 2>/dev/null | awk '
+    local available requested
+    available=$(ip -o -6 addr show dev "$EGRESS_DEV" scope global 2>/dev/null | awk '
         $0 ~ /deprecated|tentative|temporary/ { next }
         {
             split($4, a, "/")
-            addr = a[1]
-            if (addr ~ /^[23][0-9a-fA-F]*:/ && !seen[addr]++) print addr
-        }'
+            addr = tolower(a[1])
+            if (addr ~ /^[23][0-9a-f]*:/ && !seen[addr]++) print addr
+        }')
+    [[ -n "$available" ]] || return 0
+
+    if [[ -n "${EGRESS_IPV6:-}" ]]; then
+        while IFS= read -r requested; do
+            [[ -n "$requested" ]] || continue
+            if grep -qxF "$requested" <<< "$available"; then
+                printf '%s\n' "$requested"
+            else
+                log_warn "手动出口地址 $requested 不是接口 $EGRESS_DEV 上可用的全局 IPv6 地址，已忽略"
+            fi
+        done < <(tr ',' '\n' <<< "$EGRESS_IPV6" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]' | awk 'NF && !seen[$0]++')
+        return 0
+    fi
+    printf '%s\n' "$available"
 }
 
 # 写入出口策略路由脚本：每个端口一个 fwmark、一张路由表、一条带 src 的 default 路由
+egress_state_has() {
+    local field="$1" value="$2"
+    [[ -r "$EGRESS_STATE_FILE" ]] || return 1
+    awk -v field="$field" -v value="$value" '
+        NF == 3 && $field == value { found=1 }
+        END { exit(found ? 0 : 1) }
+    ' "$EGRESS_STATE_FILE"
+}
+
+check_egress_resource_conflicts() {
+    local count="$1" i mark prio table rules routes
+    for ((i=0; i<count; i++)); do
+        mark=$((EGRESS_MARK_BASE + i))
+        prio=$((EGRESS_PRIORITY_BASE + i))
+        table=$mark
+        rules=$(ip -6 rule show 2>/dev/null || true)
+        routes=$(ip -6 route show table "$table" 2>/dev/null || true)
+        if awk -v p="$prio" '$1 ~ /^[0-9]+:$/ {sub(/:$/, "", $1); if ($1 == p) found=1} END {exit(found ? 0 : 1)}' <<< "$rules" && ! egress_state_has 2 "$prio"; then
+            log_error "IPv6 rule priority $prio 已被其他程序占用，拒绝覆盖"
+            return 1
+        fi
+        if grep -Eq "fwmark ([^ ]*0x0*$(printf '%x' "$mark")|$mark)( |$)" <<< "$rules" && ! egress_state_has 1 "$mark"; then
+            log_error "fwmark $mark 已被其他程序使用，拒绝覆盖"
+            return 1
+        fi
+        if [[ -n "$routes" ]] && ! egress_state_has 3 "$table"; then
+            log_error "IPv6 路由表 $table 已有路由且不属于本脚本，拒绝清空"
+            return 1
+        fi
+    done
+}
+
+write_egress_state() {
+    local count="$1" i mark prio tmp
+    install -d -m 0700 "$EGRESS_STATE_DIR" || return 1
+    tmp=$(mktemp "$EGRESS_STATE_DIR/.egress.resources.XXXXXX") || return 1
+    chmod 0600 "$tmp"
+    for ((i=0; i<count; i++)); do
+        mark=$((EGRESS_MARK_BASE + i))
+        prio=$((EGRESS_PRIORITY_BASE + i))
+        printf '%s %s %s\n' "$mark" "$prio" "$mark" >> "$tmp"
+    done
+    mv -f -- "$tmp" "$EGRESS_STATE_FILE"
+    chmod 0600 "$EGRESS_STATE_FILE"
+}
+
 write_egress_script() {
     local count="$1"
     local i mark prio addr gw_part=""
     [[ -n "$EGRESS_GW" ]] && gw_part="via $EGRESS_GW "
 
+    install -d -m 0755 "$(dirname "$EGRESS_SCRIPT")" || return 1
     {
         echo "#!/usr/bin/env bash"
+        echo "set -euo pipefail"
         echo "# 由 Xraysocks 脚本自动生成，请勿手动修改。生成时间: $(date -Iseconds)"
         echo "# 每个端口：fwmark -> 路由表 -> default 路由（src 指定出口 IPv6）"
         for ((i=0; i<count; i++)); do
             mark=$((EGRESS_MARK_BASE + i))
             prio=$((EGRESS_PRIORITY_BASE + i))
             addr=${EGRESS_ADDRS[i]}
-            echo "ip -6 rule del fwmark $mark table $mark 2>/dev/null || true"
+            echo "ip -6 rule del fwmark $mark table $mark priority $prio 2>/dev/null || true"
             echo "ip -6 route flush table $mark 2>/dev/null || true"
             echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
         done
     } > "$EGRESS_SCRIPT"
-    chmod 755 "$EGRESS_SCRIPT"
+    chmod 0755 "$EGRESS_SCRIPT"
 }
 
 write_egress_service() {
@@ -254,24 +320,23 @@ EOF
 # 检测出口地址并为每个端口分配一个（轮询），写入策略路由脚本并立即生效
 prepare_egress() {
     local start="$1" count="$2"
-    local candidates=() assigned="" valid=() a i
+    local candidates=() valid=() a i
 
+    validate_port_range "$start" "$count" || {
+        log_error "出口绑定端口范围无效"
+        return 1
+    }
+    require_command ip || return 1
+    require_command systemctl || return 1
     if ! detect_egress_dev_gw; then
-        log_error "未找到 IPv6 默认路由，无法配置出口绑定"
+        log_error "未找到有效的 IPv6 默认路由，无法配置出口绑定"
         return 1
     fi
 
     mapfile -t candidates < <(collect_egress_candidates)
-    assigned=$(ip -o -6 addr show dev "$EGRESS_DEV" 2>/dev/null | awk '{split($4,a,"/"); print a[1]}')
-
     for a in "${candidates[@]}"; do
-        if grep -qxF "$a" <<< "$assigned"; then
-            valid+=("$a")
-        else
-            log_warn "地址 $a 不在接口 $EGRESS_DEV 上，已忽略"
-        fi
+        [[ -n "$a" ]] && valid+=("$a")
     done
-
     if (( ${#valid[@]} == 0 )); then
         log_error "接口 $EGRESS_DEV 上没有可用的全局 IPv6 出口地址"
         return 1
@@ -281,6 +346,7 @@ prepare_egress() {
     for ((i=0; i<count; i++)); do
         EGRESS_ADDRS[i]="${valid[$(( i % ${#valid[@]} ))]}"
     done
+    check_egress_resource_conflicts "$count" || return 1
 
     echo ""
     echo "=== 出口 IPv6 分配 ==="
@@ -293,12 +359,13 @@ prepare_egress() {
         log_warn "端口数 ($count) 多于可用出口地址数 (${#valid[@]})，部分端口将共享出口地址"
     fi
 
-    write_egress_script "$count"
+    write_egress_script "$count" || return 1
     write_egress_service
+    write_egress_state "$count" || return 1
     systemctl daemon-reload
     systemctl enable mihomo-egress.service >/dev/null 2>&1 || true
     if ! systemctl restart mihomo-egress.service; then
-        log_error "出口策略路由应用失败，请执行 journalctl -u mihomo-egress -n 20 查看"
+        log_error "出口策略路由应用失败；资源清单已保留以便安全清理，请检查 journalctl -u mihomo-egress"
         return 1
     fi
     echo "出口策略路由已生效"
@@ -306,15 +373,23 @@ prepare_egress() {
 
 # 清理出口策略路由（卸载时使用）
 cleanup_egress() {
-    local i mark
-    for ((i=0; i<1000; i++)); do
-        mark=$((EGRESS_MARK_BASE + i))
-        ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
-        ip -6 route flush table "$mark" 2>/dev/null || true
-    done
+    local mark prio table
+    if [[ -r "$EGRESS_STATE_FILE" ]]; then
+        while read -r mark prio table; do
+            [[ "$mark" =~ ^[0-9]+$ && "$prio" =~ ^[0-9]+$ && "$table" =~ ^[0-9]+$ ]] || {
+                log_warn "出口资源清单格式异常，停止清理以避免误删系统路由"
+                return 1
+            }
+            ip -6 rule del fwmark "$mark" table "$table" priority "$prio" 2>/dev/null || true
+            ip -6 route flush table "$table" 2>/dev/null || true
+        done < "$EGRESS_STATE_FILE"
+        rm -f -- "$EGRESS_STATE_FILE"
+    else
+        log_warn "未找到本脚本的出口资源清单；不会按编号范围删除任何系统策略路由"
+    fi
     systemctl stop mihomo-egress.service 2>/dev/null || true
     systemctl disable mihomo-egress.service 2>/dev/null || true
-    rm -f "$EGRESS_SERVICE" "$EGRESS_SCRIPT"
+    rm -f -- "$EGRESS_SERVICE" "$EGRESS_SCRIPT"
     systemctl daemon-reload
 }
 
