@@ -18,7 +18,7 @@ umask 077
 #   该端口使用的出口 IPv6 地址。mihomo 的 direct 出站通过 routing-mark 打标记，
 #   从而让该端口的流量走对应的源地址。端口与地址按顺序轮询分配。
 
-SCRIPT_VERSION="3.2.3"
+SCRIPT_VERSION="3.3.1"
 
 log_info()  { printf '[INFO] %s\n' "$*"; }
 log_warn()  { printf '[WARN] %s\n' "$*" >&2; }
@@ -44,6 +44,31 @@ validate_port_range() {
     [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
     (( start >= 1 && start <= 65535 && count >= 1 && count <= 1000 )) || return 1
     (( start + count - 1 <= 65535 ))
+}
+
+validate_uuid() {
+    [[ "${1:-}" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]
+}
+
+validate_ws_path() {
+    local value="${1:-}"
+    [[ "$value" =~ ^/[A-Za-z0-9._~/%-]*$ && ${#value} -le 1024 ]]
+}
+
+validate_proxy_credential() {
+    local value="${1:-}" label="${2:-凭证}"
+    [[ -n "$value" && ${#value} -le 128 ]] || {
+        log_error "$label 长度必须为 1–128 个字符"
+        return 1
+    }
+    if printf '%s' "$value" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+        log_error "$label 不能包含控制字符"
+        return 1
+    }
+}
+
+yaml_quote() {
+    jq -Rn --arg value "$1" '$value'
 }
 
 DEFAULT_START_PORT=21080
@@ -686,27 +711,64 @@ install_mihomo() {
 # 4. 配置生成
 # ==========================================
 generate_mihomo_config() {
-    local config_type="$1"
-    local start_port="$2"
-    local port_count="$3"
-    local uuid="${4:-}"
-    local ws_path="${5:-}"
-    local proxy_user="${6:-}"
-    local proxy_pass="${7:-}"
-    local timestamp
+    local config_type="$1" start_port="$2" port_count="$3"
+    local uuid="${4:-}" ws_path="${5:-}" proxy_user="${6:-}" proxy_pass="${7:-}"
+    local tls_cert="${8:-}" tls_key="${9:-}" tls_domain="${10:-}"
+    local timestamp i port
     timestamp=$(date +%Y%m%d_%H%M%S)
-    local i
+    case "$config_type" in
+        vmess|socks|http|shadowsocks|vless|trojan|anytls|hysteria2|tuic) ;;
+        *) log_error "不支持的代理协议"; return 1 ;;
+    esac
+    validate_port_range "$start_port" "$port_count" || return 1
+    if [[ "$config_type" == "vmess" || "$config_type" == "vless" || "$config_type" == "tuic" ]]; then
+        validate_uuid "$uuid" || { log_error "UUID 格式无效"; return 1; }
+    fi
+    if [[ "$config_type" == "vmess" ]]; then
+        validate_ws_path "$ws_path" || { log_error "WebSocket 路径格式无效"; return 1; }
+    fi
+    if [[ "$config_type" != "vmess" && "$config_type" != "socks" && "$config_type" != "http" ]]; then
+        validate_proxy_credential "$proxy_pass" "代理密码" || return 1
+    fi
+    if [[ "$config_type" == "socks" || "$config_type" == "http" || "$config_type" == "trojan" ]]; then
+        if [[ -n "$proxy_user" ]]; then validate_proxy_credential "$proxy_user" "代理用户名" || return 1; fi
+    fi
+    if [[ "$config_type" == "vless" || "$config_type" == "trojan" || "$config_type" == "anytls" || "$config_type" == "hysteria2" || "$config_type" == "tuic" ]]; then
+        [[ -r "$tls_cert" && -r "$tls_key" ]] || { log_error "TLS 证书或私钥不存在/不可读"; return 1; }
+        [[ "$tls_domain" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || { log_error "TLS 域名格式无效"; return 1; }
+        openssl x509 -in "$tls_cert" -noout >/dev/null 2>&1 || { log_error "TLS 证书无法解析"; return 1; }
+        openssl pkey -in "$tls_key" -passin pass: -noout >/dev/null 2>&1 || { log_error "TLS 私钥无法解析或受密码保护；请提供可由服务直接读取的 PEM 私钥"; return 1; }
+        openssl x509 -in "$tls_cert" -noout -checkhost "$tls_domain" >/dev/null 2>&1 || { log_error "TLS 证书 SAN/CN 不匹配域名 $tls_domain"; return 1; }
+        openssl x509 -in "$tls_cert" -noout -checkend 604800 >/dev/null 2>&1 || { log_error "TLS 证书已过期或将在 7 天内过期"; return 1; }
+        local cert_pub key_pub
+        cert_pub=$(openssl x509 -in "$tls_cert" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        key_pub=$(openssl pkey -in "$tls_key" -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
+        install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
+        [[ "$tls_cert" == "$CONFIG_DIR/server.crt" ]] || install -o nobody -g "$(detect_group)" -m 0640 "$tls_cert" "$CONFIG_DIR/server.crt"
+        [[ "$tls_key" == "$CONFIG_DIR/server.key" ]] || install -o nobody -g "$(detect_group)" -m 0640 "$tls_key" "$CONFIG_DIR/server.key"
+        tls_cert="$CONFIG_DIR/server.crt"
+        tls_key="$CONFIG_DIR/server.key"
+        chown nobody:"$(detect_group)" "$tls_cert" "$tls_key" || return 1
+        chmod 0640 "$tls_cert" "$tls_key" || return 1
+    fi
+    local pass_yaml user_yaml uuid_yaml cert_yaml key_yaml path_yaml
+    pass_yaml=$(yaml_quote "$proxy_pass") || return 1
+    user_yaml=$(yaml_quote "$proxy_user") || return 1
+    uuid_yaml=$(yaml_quote "$uuid") || return 1
+    cert_yaml=$(yaml_quote "$tls_cert") || return 1
+    key_yaml=$(yaml_quote "$tls_key") || return 1
+    path_yaml=$(yaml_quote "$ws_path") || return 1
 
     install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
     if [[ -f "$CONFIG_FILE" ]]; then
-        cp -- "$CONFIG_FILE" "${CONFIG_FILE}.bak.${timestamp}"
-        chown nobody:"$(detect_group)" "${CONFIG_FILE}.bak.${timestamp}" 2>/dev/null || true
-        chmod 0640 "${CONFIG_FILE}.bak.${timestamp}"
+        cp -- "$CONFIG_FILE" "${CONFIG_FILE}.bak.$timestamp"
+        chown nobody:"$(detect_group)" "${CONFIG_FILE}.bak.$timestamp" 2>/dev/null || true
+        chmod 0640 "${CONFIG_FILE}.bak.$timestamp"
     fi
-
     cat <<EOF > "$CONFIG_FILE"
-# Mihomo 服务端配置 - 出站策略: $OUTBOUND_IP_VERSION
-# 生成时间: $(date -Iseconds)
+# Mihomo server config - outbound policy: $OUTBOUND_IP_VERSION
+# Generated: $(date -Iseconds)
 allow-lan: true
 bind-address: '*'
 mode: rule
@@ -722,77 +784,129 @@ dns:
   enhanced-mode: normal
   nameserver:
 EOF
-    for dns in "${DNS_SERVERS[@]}"; do
-        echo "    - $dns" >> "$CONFIG_FILE"
-    done
-
-    cat <<EOF >> "$CONFIG_FILE"
-
-listeners:
-EOF
-
+    for dns in "${DNS_SERVERS[@]}"; do printf '    - %s\n' "$dns" >> "$CONFIG_FILE"; done
+    printf '\nlisteners:\n' >> "$CONFIG_FILE"
+    local listener_bind="0.0.0.0"
+    if [[ ( "$config_type" == "socks" || "$config_type" == "http" ) && -z "$proxy_user" ]]; then
+        listener_bind="127.0.0.1"
+        log_warn "$config_type 未启用认证：入口仅绑定 127.0.0.1，不会暴露到公网"
+    fi
     for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i))
-        if [[ "$config_type" == "vmess" ]]; then
-            # mihomo 入站 VMess 的 WebSocket 路径字段是 ws-path
-            cat <<EOF >> "$CONFIG_FILE"
+        port=$((start_port+i))
+        case "$config_type" in
+            vmess)
+                cat <<EOF >> "$CONFIG_FILE"
   - name: vmess-$port
     type: vmess
     port: $port
     listen: 0.0.0.0
     users:
       - username: user-$port
-        uuid: $uuid
+        uuid: $uuid_yaml
         alterId: 0
-    ws-path: "$ws_path"
+    ws-path: $path_yaml
 EOF
-        elif [[ "$config_type" == "socks" ]]; then
-            cat <<EOF >> "$CONFIG_FILE"
-  - name: socks-$port
-    type: socks
+                ;;
+            socks|http)
+                printf '  - name: %s-%s\n    type: %s\n    port: %s\n    listen: %s\n' "$config_type" "$port" "$config_type" "$port" "$listener_bind" >> "$CONFIG_FILE"
+                if [[ -n "$proxy_user" ]]; then
+                    printf '    users:\n      - username: %s\n        password: %s\n' "$user_yaml" "$pass_yaml" >> "$CONFIG_FILE"
+                fi
+                ;;
+            shadowsocks)
+                cat <<EOF >> "$CONFIG_FILE"
+  - name: shadowsocks-$port
+    type: shadowsocks
     port: $port
     listen: 0.0.0.0
+    cipher: chacha20-ietf-poly1305
+    password: $pass_yaml
+    udp: true
 EOF
-            if [[ -n "$proxy_user" ]]; then
+                ;;
+            vless)
                 cat <<EOF >> "$CONFIG_FILE"
-    users:
-      - username: "$proxy_user"
-        password: "$proxy_pass"
-EOF
-            fi
-        elif [[ "$config_type" == "http" ]]; then
-            cat <<EOF >> "$CONFIG_FILE"
-  - name: http-$port
-    type: http
+  - name: vless-$port
+    type: vless
     port: $port
     listen: 0.0.0.0
-EOF
-            if [[ -n "$proxy_user" ]]; then
-                cat <<EOF >> "$CONFIG_FILE"
     users:
-      - username: "$proxy_user"
-        password: "$proxy_pass"
+      - username: user-$port
+        uuid: $uuid_yaml
+    certificate: $cert_yaml
+    private-key: $key_yaml
 EOF
-            fi
-        fi
+                ;;
+            trojan)
+                cat <<EOF >> "$CONFIG_FILE"
+  - name: trojan-$port
+    type: trojan
+    port: $port
+    listen: 0.0.0.0
+    users:
+      - username: user-$port
+        password: $pass_yaml
+    certificate: $cert_yaml
+    private-key: $key_yaml
+EOF
+                ;;
+            anytls)
+                cat <<EOF >> "$CONFIG_FILE"
+  - name: anytls-$port
+    type: anytls
+    port: $port
+    listen: 0.0.0.0
+    users:
+      user-$port: $pass_yaml
+    certificate: $cert_yaml
+    private-key: $key_yaml
+EOF
+                ;;
+            hysteria2)
+                cat <<EOF >> "$CONFIG_FILE"
+  - name: hysteria2-$port
+    type: hysteria2
+    port: $port
+    listen: 0.0.0.0
+    users:
+      user-$port: $pass_yaml
+    alpn:
+      - h3
+    certificate: $cert_yaml
+    private-key: $key_yaml
+EOF
+                ;;
+            tuic)
+                cat <<EOF >> "$CONFIG_FILE"
+  - name: tuic-$port
+    type: tuic
+    port: $port
+    listen: 0.0.0.0
+    users:
+      $uuid_yaml: $pass_yaml
+    certificate: $cert_yaml
+    private-key: $key_yaml
+    congestion-controller: bbr
+    alpn:
+      - h3
+EOF
+                ;;
+        esac
     done
-
-    # 每个端口一个带 routing-mark 的 direct 出站，绑定到对应的出口 IPv6
     cat <<EOF >> "$CONFIG_FILE"
 
 proxies:
 EOF
     for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i))
+        port=$((start_port+i))
         cat <<EOF >> "$CONFIG_FILE"
   - name: EGRESS-$port
     type: direct
     udp: true
     ip-version: $OUTBOUND_IP_VERSION
-    routing-mark: $((EGRESS_MARK_BASE + i))
+    routing-mark: $((EGRESS_MARK_BASE+i))
 EOF
     done
-
     cat <<EOF >> "$CONFIG_FILE"
 
 proxy-groups:
@@ -800,25 +914,11 @@ proxy-groups:
     type: select
     proxies:
 EOF
-    for ((i=0; i<port_count; i++)); do
-        echo "      - EGRESS-$((start_port + i))" >> "$CONFIG_FILE"
-    done
-
-    cat <<EOF >> "$CONFIG_FILE"
-
-rules:
-EOF
-    # 按入站端口分流到对应出口
-    for ((i=0; i<port_count; i++)); do
-        echo "  - IN-PORT,$((start_port + i)),EGRESS-$((start_port + i))" >> "$CONFIG_FILE"
-    done
-
-    # 纯 IPv6 策略下拒绝 IPv4 字面量目标
-    if [[ "$OUTBOUND_IP_VERSION" == "ipv6" ]]; then
-        echo "  - IP-CIDR,0.0.0.0/0,REJECT,no-resolve" >> "$CONFIG_FILE"
-    fi
+    for ((i=0; i<port_count; i++)); do echo "      - EGRESS-$((start_port+i))" >> "$CONFIG_FILE"; done
+    printf '\nrules:\n' >> "$CONFIG_FILE"
+    for ((i=0; i<port_count; i++)); do echo "  - IN-PORT,$((start_port+i)),EGRESS-$((start_port+i))" >> "$CONFIG_FILE"; done
+    if [[ "$OUTBOUND_IP_VERSION" == "ipv6" ]]; then echo "  - IP-CIDR,0.0.0.0/0,REJECT,no-resolve" >> "$CONFIG_FILE"; fi
     echo "  - MATCH,PROXY" >> "$CONFIG_FILE"
-
     chown nobody:"$(detect_group)" "$CONFIG_FILE" 2>/dev/null || true
     chmod 0640 "$CONFIG_FILE"
     chmod 0750 "$CONFIG_DIR"
@@ -827,223 +927,171 @@ EOF
 
 # ==========================================
 # 5. 配置导出模块
+
+# ==========================================
+# 5. 配置导出模块
 # ==========================================
 generate_config_files() {
-    local config_type="$1"
-    local start_port="$2"
-    local port_count="$3"
-    local uuid="$4"
-    local ws_path="$5"
-    local proxy_user="$6"
-    local proxy_pass="$7"
-    local timestamp
+    local config_type="$1" start_port="$2" port_count="$3" uuid="$4" ws_path="$5"
+    local proxy_user="$6" proxy_pass="$7" tls_domain="${8:-}"
+    local timestamp share_dir share_file tmp_import i port link userinfo vmess_json vmess_base64 share_host
     timestamp=$(date +%Y%m%d_%H%M%S)
-    local i
-
-    local share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
+    share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
     install -d -m 0700 "$share_dir" "$share_dir/json" "$share_dir/clients" "$share_dir/qrcodes" "$share_dir/import"
-    local share_file="$share_dir/${config_type}_config.txt"
-
-    local user_uri="" pass_uri=""
-    if [[ -n "$proxy_user" ]]; then
-        user_uri=$(jq -nr --arg value "$proxy_user" '$value | @uri')
-        pass_uri=$(jq -nr --arg value "$proxy_pass" '$value | @uri')
-    fi
-
-    echo "=== Mihomo ${config_type^^} 配置信息 ===" > "$share_file"
-    echo "生成时间: $(date)" >> "$share_file"
-    echo "协议类型: $config_type" >> "$share_file"
-    echo "起始端口: $start_port" >> "$share_file"
-    echo "结束端口: $((start_port + port_count - 1))" >> "$share_file"
-    echo "对外连接服务器 IPv4: $PUBLIC_IPV4" >> "$share_file"
-    echo "出站策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)" >> "$share_file"
-    echo "" >> "$share_file"
-
+    share_host="$PUBLIC_IPV4"
+    if [[ ( "$config_type" == "socks" || "$config_type" == "http" ) && -z "$proxy_user" ]]; then share_host="127.0.0.1"; fi
+    share_file="$share_dir/${config_type}_config.txt"
+    tmp_import="$share_dir/import/import_links.txt"
+    : > "$tmp_import"
+    {
+        echo "=== Mihomo ${config_type^^} 配置信息 ==="
+        echo "生成时间: $(date)"
+        echo "协议类型: $config_type"
+        echo "服务器地址: $share_host"
+        echo "出站策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)"
+        [[ -n "$tls_domain" ]] && echo "TLS SNI: $tls_domain"
+        echo ""
+    } > "$share_file"
     local tmp_v2rayn="$share_dir/clients/v2rayn_config.json"
-    local tmp_import="$share_dir/import/import_links.txt"
-    printf '{\n    "version": "1.0",\n    "remarks": "Mihomo IPv6 配置",\n    "servers": [\n' > "$tmp_v2rayn"
-
+    local vmess_entries='[]'
+    printf '{\n  "version":"1.0",\n  "remarks":"Mihomo IPv6",\n  "servers":[]\n}\n' > "$tmp_v2rayn"
     for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i))
-        local link=""
-        echo "=== 配置 $((i + 1)) ===" >> "$share_file"
-        echo "服务器: $PUBLIC_IPV4" >> "$share_file"
-        echo "端口: $port" >> "$share_file"
-        echo "出口IPv6: ${EGRESS_ADDRS[i]}" >> "$share_file"
-
-        if [[ "$config_type" == "vmess" ]]; then
-            echo "协议: VMess + WebSocket" >> "$share_file"
-            echo "UUID: $uuid" >> "$share_file"
-            echo "WebSocket路径: $ws_path" >> "$share_file"
-
-            local vmess_json
-            vmess_json=$(cat <<JSON
-{
-  "v": "2",
-  "ps": "Mihomo-IPv6-${port}",
-  "add": "$PUBLIC_IPV4",
-  "port": "$port",
-  "id": "$uuid",
-  "aid": "0",
-  "scy": "auto",
-  "net": "ws",
-  "type": "none",
-  "host": "",
-  "path": "$ws_path",
-  "tls": ""
-}
-JSON
-            )
-            local vmess_base64
-            vmess_base64=$(printf '%s' "$vmess_json" | base64 -w 0)
-            link="vmess://$vmess_base64"
-            echo "分享链接: $link" >> "$share_file"
-            echo "$link" >> "$tmp_import"
-
-            if [ "$i" -gt 0 ]; then echo "," >> "$tmp_v2rayn"; fi
-            cat <<EOF >> "$tmp_v2rayn"
+        port=$((start_port+i)); link=""
+        case "$config_type" in
+            vmess)
+                vmess_json=$(jq -cn --arg ps "Mihomo-$port" --arg add "$PUBLIC_IPV4" --arg port "$port" --arg id "$uuid" --arg path "$ws_path" '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}') || return 1
+                vmess_base64=$(printf '%s' "$vmess_json" | base64 -w 0)
+                link="vmess://$vmess_base64"
+                vmess_entries=$(jq -cn --argjson old "$vmess_entries" --arg address "$PUBLIC_IPV4" --argjson port "$port" --arg uuid "$uuid" --arg path "$ws_path" --arg remarks "Mihomo-$port" '$old + [{address:$address,port:$port,id:$uuid,alterId:0,security:"auto",network:"ws",path:$path,remarks:$remarks}]') || return 1
+                ;;
+            socks)
+                if [[ -n "$proxy_user" ]]; then
+                    local eu ep
+                    eu=$(jq -nr --arg v "$proxy_user" '$v|@uri'); ep=$(jq -nr --arg v "$proxy_pass" '$v|@uri')
+                    link="socks5h://$eu:$ep@$share_host:$port"
+                else link="socks5h://$share_host:$port"; fi
+                ;;
+            http)
+                if [[ -n "$proxy_user" ]]; then
+                    local eu ep
+                    eu=$(jq -nr --arg v "$proxy_user" '$v|@uri'); ep=$(jq -nr --arg v "$proxy_pass" '$v|@uri')
+                    link="http://$eu:$ep@$share_host:$port"
+                else link="http://$share_host:$port"; fi
+                ;;
+            shadowsocks)
+                userinfo=$(printf 'chacha20-ietf-poly1305:%s' "$proxy_pass" | base64 -w 0 | tr '+/' '-_' | tr -d '=\n')
+                link="ss://$userinfo@$PUBLIC_IPV4:$port#Mihomo-$port"
+                ;;
+            vless)
+                link="vless://$uuid@$tls_domain:$port?encryption=none&security=tls&sni=$tls_domain&type=tcp#Mihomo-$port"
+                ;;
+            trojan)
+                link="trojan://$(jq -nr --arg v "$proxy_pass" '$v|@uri')@$tls_domain:$port?sni=$tls_domain&security=tls&type=tcp#Mihomo-$port"
+                ;;
+            anytls)
+                link="anytls://$(jq -nr --arg v "$proxy_pass" '$v|@uri')@$tls_domain:$port?sni=$tls_domain#Mihomo-$port"
+                ;;
+            hysteria2)
+                link="hysteria2://$(jq -nr --arg v "$proxy_pass" '$v|@uri')@$tls_domain:$port/?sni=$tls_domain&alpn=h3#Mihomo-$port"
+                ;;
+            tuic)
+                link="tuic://$uuid:$(jq -nr --arg v "$proxy_pass" '$v|@uri')@$tls_domain:$port?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=$tls_domain#Mihomo-$port"
+                ;;
+        esac
         {
-            "address": "$PUBLIC_IPV4",
-            "port": $port,
-            "id": "$uuid",
-            "alterId": 0,
-            "security": "auto",
-            "network": "ws",
-            "path": "$ws_path",
-            "remarks": "Mihomo-IPv6-${port}"
-        }
-EOF
-
-        elif [[ "$config_type" == "socks" ]]; then
-            if [[ -n "$proxy_user" ]]; then
-                echo "协议: SOCKS5 (带认证)" >> "$share_file"
-                echo "用户名: $proxy_user" >> "$share_file"
-                echo "密码: $proxy_pass" >> "$share_file"
-                link="socks5h://$user_uri:$pass_uri@$PUBLIC_IPV4:$port"
-            else
-                echo "协议: SOCKS5 (无认证)" >> "$share_file"
-                link="socks5h://$PUBLIC_IPV4:$port"
-            fi
-            echo "分享链接: $link" >> "$share_file"
-            echo "$link" >> "$tmp_import"
-
-        elif [[ "$config_type" == "http" ]]; then
-            if [[ -n "$proxy_user" ]]; then
-                echo "协议: HTTP代理 (带认证)" >> "$share_file"
-                echo "用户名: $proxy_user" >> "$share_file"
-                echo "密码: $proxy_pass" >> "$share_file"
-                link="http://$user_uri:$pass_uri@$PUBLIC_IPV4:$port"
-            else
-                echo "协议: HTTP代理 (无认证)" >> "$share_file"
-                link="http://$PUBLIC_IPV4:$port"
-            fi
-            echo "分享链接: $link" >> "$share_file"
-            echo "$link" >> "$tmp_import"
-        fi
-        echo "" >> "$share_file"
-
-        if command -v qrencode >/dev/null 2>&1 && [[ -n "$link" ]]; then
-            local qr_file="$share_dir/qrcodes/${config_type}_${port}.png"
-            qrencode -s 6 -l H -o "$qr_file" "$link"
-        fi
+            echo "配置 $((i+1))"
+            echo "端口: $port"
+            echo "出口 IPv6: ${EGRESS_ADDRS[i]}"
+            echo "分享链接: $link"
+            echo ""
+        } >> "$share_file"
+        printf '%s\n' "$link" >> "$tmp_import"
+        if command -v qrencode >/dev/null 2>&1; then qrencode -s 6 -l H -o "$share_dir/qrcodes/${config_type}_$port.png" "$link"; fi
     done
-    printf '    ]\n}\n' >> "$tmp_v2rayn"
+    if [[ "$config_type" == "vmess" ]]; then
+        jq --argjson servers "$vmess_entries" '.servers=$servers' "$tmp_v2rayn" > "$tmp_v2rayn.tmp" || return 1
+        mv -f "$tmp_v2rayn.tmp" "$tmp_v2rayn"
+    fi
     chmod 0600 "$share_file" "$tmp_v2rayn" "$tmp_import"
-
-    cat <<EOF > "$share_dir/json/metadata.json"
-{
-    "protocol": "$config_type",
-    "timestamp": "$(date -Iseconds)",
-    "outbound_ip_version": "$OUTBOUND_IP_VERSION",
-    "ipv4_outbound_disabled": $OUTBOUND_IPV4_DISABLED,
-    "egress_dev": "$EGRESS_DEV",
-    "servers": [
-        {"port": $start_port, "count": $port_count}
-    ]
-}
-EOF
-
+    jq -n --arg protocol "$config_type" --arg timestamp "$(date -Iseconds)" --arg domain "$tls_domain" --argjson port "$start_port" --argjson count "$port_count" '{protocol:$protocol,timestamp:$timestamp,tls_domain:$domain,servers:[{port:$port,count:$count}]}' > "$share_dir/json/metadata.json" || return 1
     chmod 0600 "$share_dir/json/metadata.json"
     find "$share_dir/qrcodes" -type f -exec chmod 0600 {} + 2>/dev/null || true
-    echo -e "\033[32m=== 配置文件已生成 ===\033[0m"
-    echo -e "所有文件已保存至: \033[36m$share_dir\033[0m"
-    echo -e "  - 文本说明: \033[36m$share_file\033[0m"
-    echo -e "  - 二维码: \033[36m$share_dir/qrcodes/\033[0m"
-    echo -e "  - 导入链接: \033[36m$tmp_import\033[0m"
-    echo -e "  - v2rayN配置: \033[36m$tmp_v2rayn\033[0m"
+    echo "配置导出完成: $share_dir"
 }
+
+# ==========================================
+# 6. 主配置逻辑
 
 # ==========================================
 # 6. 主配置逻辑
 # ==========================================
 config_mihomo() {
-    local config_type="$1"
-    local PORT_COUNT=1
-    local START_PORT=""
-    local UUID=""
-    local WS_PATH=""
-    local PROXY_USER=""
-    local PROXY_PASS=""
-    local ENABLE_AUTH="" DEFAULT_PASS="" input_pass=""
-
+    local config_type="$1" PORT_COUNT=1 START_PORT="" UUID="" WS_PATH="$DEFAULT_WS_PATH"
+    local PROXY_USER="" PROXY_PASS="" TLS_CERT="" TLS_KEY="" TLS_DOMAIN="" input_pass=""
+    case "$config_type" in vmess|socks|http|shadowsocks|vless|trojan|anytls|hysteria2|tuic) ;; *) log_error "不支持的代理协议"; return 1 ;; esac
     read -r -p "起始端口 (默认 $DEFAULT_START_PORT): " START_PORT
     START_PORT=${START_PORT:-$DEFAULT_START_PORT}
     read -r -p "生成端口数量 (默认 1): " PORT_COUNT
     PORT_COUNT=${PORT_COUNT:-1}
-
-    if ! validate_port_range "$START_PORT" "$PORT_COUNT"; then
-        log_error "端口范围无效"
-        return 1
-    fi
+    validate_port_range "$START_PORT" "$PORT_COUNT" || { log_error "端口范围无效"; return 1; }
     check_port_conflicts "$START_PORT" "$PORT_COUNT" || return 1
 
-    if [ "$config_type" == "vmess" ]; then
+    if [[ "$config_type" == "vmess" || "$config_type" == "vless" || "$config_type" == "tuic" ]]; then
         read -r -p "UUID (默认随机): " UUID
         UUID=${UUID:-$DEFAULT_UUID}
-        read -r -p "WebSocket 路径 (默认 $DEFAULT_WS_PATH): " WS_PATH
-        WS_PATH=${WS_PATH:-$DEFAULT_WS_PATH}
-        WS_PATH="/${WS_PATH#/}"
+        validate_uuid "$UUID" || { log_error "UUID 格式无效"; return 1; }
     fi
-
-    if [ "$config_type" == "socks" ] || [ "$config_type" == "http" ]; then
-        read -r -p "启用认证? (Y/n): " ENABLE_AUTH
-        ENABLE_AUTH=${ENABLE_AUTH:-y}
-        if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
-            read -r -p "用户名 (默认: mihomoadmin): " PROXY_USER
+    if [[ "$config_type" == "vmess" ]]; then
+        read -r -p "WebSocket 路径 (默认 $DEFAULT_WS_PATH): " WS_PATH
+        WS_PATH=${WS_PATH:-$DEFAULT_WS_PATH}; WS_PATH="/${WS_PATH#/}"
+        validate_ws_path "$WS_PATH" || return 1
+    fi
+    if [[ "$config_type" == "socks" || "$config_type" == "http" ]]; then
+        read -r -p "启用认证? (Y/n): " input_pass
+        if [[ ! "$input_pass" =~ ^[Nn]$ ]]; then
+            read -r -p "用户名 (默认 mihomoadmin): " PROXY_USER
             PROXY_USER=${PROXY_USER:-mihomoadmin}
-            DEFAULT_PASS=$(openssl rand -base64 12 | tr -d '=+/' | cut -c1-16)
-            read -r -p "密码 (默认: $DEFAULT_PASS): " input_pass
-            PROXY_PASS=${input_pass:-$DEFAULT_PASS}
+            read -r -s -p "密码 (留空自动生成): " PROXY_PASS; echo
+            PROXY_PASS=${PROXY_PASS:-$(openssl rand -hex 16)}
         fi
     fi
-
-    # 先检测出口并分配地址（端口与出口一一对应）
-    prepare_egress "$START_PORT" "$PORT_COUNT" || return 1
-
-    generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
-
-    echo -e "\n测试配置..."
-    if ! "$BIN_PATH" -t -d "$CONFIG_DIR"; then
-        log_error "配置校验失败，请检查日志"
-        return 1
+    if [[ "$config_type" != "vmess" && "$config_type" != "socks" && "$config_type" != "http" ]]; then
+        read -r -s -p "代理密码 (留空自动生成): " PROXY_PASS; echo
+        PROXY_PASS=${PROXY_PASS:-$(openssl rand -hex 24)}
+        validate_proxy_credential "$PROXY_PASS" "代理密码" || return 1
     fi
-
+    if [[ "$config_type" == "vless" || "$config_type" == "trojan" || "$config_type" == "anytls" || "$config_type" == "hysteria2" || "$config_type" == "tuic" ]]; then
+        read -r -p "TLS 域名 (必须已解析到本机): " TLS_DOMAIN
+        read -r -p "TLS 证书文件路径 (PEM): " TLS_CERT
+        read -r -p "TLS 私钥文件路径 (PEM): " TLS_KEY
+        [[ -r "$TLS_CERT" && -r "$TLS_KEY" ]] || { log_error "证书或私钥文件不可读"; return 1; }
+        openssl x509 -in "$TLS_CERT" -noout >/dev/null 2>&1 || { log_error "TLS 证书无法解析"; return 1; }
+        openssl pkey -in "$TLS_KEY" -passin pass: -noout >/dev/null 2>&1 || { log_error "TLS 私钥无法解析或受密码保护"; return 1; }
+        [[ "$TLS_DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || { log_error "域名格式无效"; return 1; }
+        openssl x509 -in "$TLS_CERT" -noout -checkhost "$TLS_DOMAIN" >/dev/null 2>&1 || { log_error "证书域名不匹配"; return 1; }
+        openssl x509 -in "$TLS_CERT" -noout -checkend 604800 >/dev/null 2>&1 || { log_error "TLS 证书已过期或将在 7 天内过期"; return 1; }
+        local cert_pub key_pub
+        cert_pub=$(openssl x509 -in "$TLS_CERT" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        key_pub=$(openssl pkey -in "$TLS_KEY" -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
+        [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
+    fi
+    prepare_egress "$START_PORT" "$PORT_COUNT" || return 1
+    generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_CERT" "$TLS_KEY" "$TLS_DOMAIN" || { log_error "代理配置生成失败"; return 1; }
+    echo "正在校验 Mihomo 配置..."
+    "$BIN_PATH" -t -d "$CONFIG_DIR" || { log_error "配置校验失败，未重启服务"; return 1; }
     write_service_unit
     systemctl restart mihomo.service
     sleep 1
-    if ! systemctl is-active --quiet mihomo.service; then
-        log_error "Mihomo 启动失败，请执行 journalctl -u mihomo -n 20 查看日志"
-        return 1
+    systemctl is-active --quiet mihomo.service || { log_error "Mihomo 启动失败"; return 1; }
+    generate_config_files "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_DOMAIN" || { log_error "客户端配置导出失败"; return 1; }
+    if [[ "$config_type" == "hysteria2" || "$config_type" == "tuic" ]]; then
+        log_warn "该协议使用 UDP/QUIC。请确认云安全组及系统防火墙已放行 UDP/$START_PORT 至 UDP/$((START_PORT+PORT_COUNT-1))。脚本不会自动改写防火墙。"
     fi
-    echo -e "\033[32mMihomo 服务启动成功\033[0m"
-
-    generate_config_files "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
-
-    echo -e "\n\033[32m=== 配置已生效 ===\033[0m"
-    echo "出站策略: $OUTBOUND_IP_VERSION - $OUTBOUND_DESC"
-    echo "出口绑定: 每个端口使用独立的 IPv6 出口地址（见上方分配表）"
-    echo -e "\033[33m提示：如果手机连不上，请检查小火箭里是否关闭了「多路复用 (Mux)」，并确认 TLS 已关闭、传输方式为 WebSocket。\033[0m"
+    echo "代理服务已启动；出口策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)"
 }
+
+# ==========================================
+# 7. 连接统计与系统管理
 
 # ==========================================
 # 7. 连接统计与系统管理
@@ -1236,34 +1284,35 @@ main() {
     else
         echo ""
         echo "请选择操作:"
-        echo "1) 配置 VMess + WS"
+        echo "1) 配置 VMess + WebSocket"
         echo "2) 配置 SOCKS5"
         echo "3) 配置 HTTP"
-        echo "4) 安装 BBR 加速"
-        echo "5) 检查 BBR 状态"
-        echo "6) 连接统计"
-        echo "7) 列出历史配置文件"
-        echo "8) 一键重装 Mihomo"
-        echo "9) 一键完全卸载 Mihomo"
-        echo "10) 查看出口绑定状态"
-        read -r -p "选择 (1-10): " choice
+        echo "4) 配置 Shadowsocks"
+        echo "5) 配置 VLESS + TLS"
+        echo "6) 配置 Trojan + TLS"
+        echo "7) 配置 AnyTLS"
+        echo "8) 配置 Hysteria2 (UDP/QUIC)"
+        echo "9) 配置 TUIC v5 (UDP/QUIC)"
+        echo "10) 安装 BBR 加速"
+        echo "11) 检查 BBR 状态"
+        echo "12) 连接统计"
+        echo "13) 列出历史配置文件"
+        echo "14) 一键重装 Mihomo"
+        echo "15) 一键完全卸载 Mihomo"
+        echo "16) 查看出口绑定状态"
+        read -r -p "选择 (1-16): " choice
         case $choice in
-            1) config_type="vmess" ;;
-            2) config_type="socks" ;;
-            3) config_type="http" ;;
-            4) install_bbr; exit 0 ;;
-            5) check_bbr_status; exit 0 ;;
-            6) stats_ips; exit 0 ;;
-            7) list_configs; exit 0 ;;
-            8) reinstall_mihomo; exit 0 ;;
-            9) uninstall_mihomo; exit 0 ;;
-            10) show_egress; exit 0 ;;
-            *) exit 1 ;;
+            1) config_type="vmess" ;; 2) config_type="socks" ;; 3) config_type="http" ;;
+            4) config_type="shadowsocks" ;; 5) config_type="vless" ;; 6) config_type="trojan" ;;
+            7) config_type="anytls" ;; 8) config_type="hysteria2" ;; 9) config_type="tuic" ;;
+            10) install_bbr; exit 0 ;; 11) check_bbr_status; exit 0 ;; 12) stats_ips; exit 0 ;;
+            13) list_configs; exit 0 ;; 14) reinstall_mihomo; exit 0 ;; 15) uninstall_mihomo || exit 1; exit 0 ;;
+            16) show_egress; exit 0 ;; *) exit 1 ;;
         esac
     fi
 
     case $config_type in
-        vmess|socks|http) config_mihomo "$config_type" ;;
+        vmess|socks|http|shadowsocks|vless|trojan|anytls|hysteria2|tuic) config_mihomo "$config_type" ;;
         *) echo "不支持的协议"; exit 1 ;;
     esac
 }
