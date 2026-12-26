@@ -173,8 +173,7 @@ def main() -> int:
     try:
         result = assess_transaction(args.journal_dir, args.transaction_id)
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2, sort_keys=True)
-        sys.stdout.write("
-")
+        sys.stdout.write("\n")
         return 0 if result["decision"] != "blocked_snapshot_corrupt" else 3
     except (RecoveryAuditError, JOURNAL.JournalError, SNAPSHOT.SnapshotError,
             OSError, KeyError, TypeError) as exc:
