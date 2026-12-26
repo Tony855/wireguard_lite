@@ -49,10 +49,14 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.allocator_state.write_text(json.dumps({
             "version": 1, "allocations": {"service-a": 31000},
         }))
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config, "allocator": self.allocator_state})
         AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
         result = AUDIT.assess_transaction(self.journal, self.txid)
         self.assertTrue(result["ownership_verified"])
+        self.assertTrue(result["allocator_delta_verified"])
         self.assertEqual(result["latest_checkpoint_phase"], "allocated")
         self.assertEqual(result["ownership_conflicts"], [])
         self.assertEqual(result["decision"], "manual_review_required")
@@ -76,6 +80,9 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
     def test_allocator_delta_verifies_service_entry_against_live_registry(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
         AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
             "config": self.config, "allocator": self.allocator_state,
         })
@@ -89,6 +96,9 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
     def test_allocator_delta_detects_service_port_changed_after_checkpoint(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
         AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
             "config": self.config, "allocator": self.allocator_state,
         })
@@ -104,6 +114,9 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
     def test_allocator_delta_survives_unrelated_service_registry_change(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
         AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
             "config": self.config, "allocator": self.allocator_state,
         })
