@@ -254,6 +254,55 @@ class TransactionJournalTests(unittest.TestCase):
                 "mode": 0o600, "entry_count": 1,
             })
 
+    def test_rejects_tampered_transaction_phase_event_history(self):
+        txid = JOURNAL.create(self.directory, "tenant-event-history")
+        path = self.directory / f"{txid}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["events"][0]["phase"] = "allocated"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.list_records(self.directory)
+
+    def test_rejects_recovery_event_history_that_disagrees_with_artifact_state(self):
+        txid = JOURNAL.create(self.directory, "tenant-recovery-event-history")
+        JOURNAL.attach_snapshots(self.directory, txid, {
+            "manifest_path": "/private/transactions/tx.snapshots/manifest.json", "artifact_count": 1,
+        })
+        JOURNAL.transition(self.directory, txid, "allocated")
+        JOURNAL.record_checkpoint(self.directory, txid, "allocated", {
+            "config": {"path": "/etc/singbox/config.json", "kind": "file",
+                       "sha256": "a" * 64, "mode": 0o600, "entry_count": 1},
+        })
+        JOURNAL.transition(self.directory, txid, "core_applied")
+        JOURNAL.transition(self.directory, txid, "recovery_required")
+        JOURNAL.begin_recovery(self.directory, txid, "rollback", {
+            "config": "/etc/singbox/config.json",
+        })
+        path = self.directory / f"{txid}.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["recovery"]["events"].append({
+            "artifact": "config", "status": "started", "at": record["updated_at"],
+        })
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.list_records(self.directory)
+
+    def test_rejects_symlinked_journal_record(self):
+        txid = JOURNAL.create(self.directory, "tenant-journal-symlink")
+        path = self.directory / f"{txid}.json"
+        external = Path(self.tmp.name) / "external.json"
+        external.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        path.unlink()
+        path.symlink_to(external)
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.list_records(self.directory)
+
+    def test_rejects_permissive_journal_directory(self):
+        JOURNAL.create(self.directory, "tenant-journal-permissions")
+        os.chmod(self.directory, 0o755)
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.list_records(self.directory)
+
     def test_does_not_store_credentials_or_arbitrary_payload(self):
         txid = JOURNAL.create(self.directory, "tenant-006")
         raw = (self.directory / f"{txid}.json").read_text()
