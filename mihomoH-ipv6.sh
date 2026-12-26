@@ -1060,30 +1060,56 @@ show_egress() {
 install_bbr() {
     echo "配置系统 BBR 加速..."
     require_command sysctl || return 1
+    require_command install || return 1
 
-    local available
+    local available config_file="/etc/sysctl.d/99-mihomo-bbr.conf"
+    local tmp backup="" had_previous=0
     available=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)
     if ! grep -qw bbr <<< "$available"; then
         log_error "当前内核未提供 BBR，拒绝下载并执行未经校验的第三方安装脚本"
         return 1
     fi
 
-    cat > /etc/sysctl.d/99-mihomo-bbr.conf <<'EOF'
+    if [[ -L "$config_file" || ( -e "$config_file" && ! -f "$config_file" ) ]]; then
+        log_error "$config_file 不是普通文件，拒绝覆盖"
+        return 1
+    fi
+    if [[ -f "$config_file" ]]; then
+        backup=$(mktemp /etc/sysctl.d/.mihomo-bbr-backup.XXXXXX) || return 1
+        cp -a -- "$config_file" "$backup" || {
+            rm -f -- "$backup"
+            return 1
+        }
+        had_previous=1
+    fi
+
+    tmp=$(mktemp /etc/sysctl.d/.mihomo-bbr.XXXXXX) || {
+        [[ -n "$backup" ]] && rm -f -- "$backup"
+        return 1
+    }
+    cat > "$tmp" <<'EOF'
 net.core.default_qdisc=fq
 net.ipv4.tcp_congestion_control=bbr
 EOF
-    chmod 0644 /etc/sysctl.d/99-mihomo-bbr.conf
-
-    if ! sysctl --system; then
-        rm -f /etc/sysctl.d/99-mihomo-bbr.conf
-        log_error "BBR sysctl 配置应用失败，已移除本次配置文件"
+    chmod 0644 "$tmp"
+    if ! mv -f -- "$tmp" "$config_file"; then
+        rm -f -- "$tmp"
+        [[ -n "$backup" ]] && rm -f -- "$backup"
         return 1
     fi
 
-    if [[ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" != "bbr" ]]; then
-        log_error "BBR 未能启用，请检查内核与系统日志"
+    if ! sysctl --system || [[ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" != "bbr" ]]; then
+        log_error "BBR 配置应用失败，正在恢复原有 sysctl 配置"
+        if (( had_previous )); then
+            mv -f -- "$backup" "$config_file"
+        else
+            rm -f -- "$config_file"
+        fi
+        sysctl --system >/dev/null 2>&1 || log_warn "原 sysctl 配置重新应用失败，请检查系统状态"
         return 1
     fi
+
+    [[ -n "$backup" ]] && rm -f -- "$backup"
     echo "BBR 已启用并持久化，无需执行第三方远程安装脚本。"
 }
 
