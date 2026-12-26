@@ -631,15 +631,46 @@ install_mihomo() {
         latest_version="$MIHOMO_FALLBACK_VERSION"
     fi
 
-    local download_url="https://github.com/MetaCubeX/mihomo/releases/download/${latest_version}/mihomo-linux-${download_arch}-${latest_version}.gz"
-    echo "下载 Mihomo: $download_url"
-
-    if ! curl -fsSL -o /tmp/mihomo.gz "$download_url"; then
-        log_error "Mihomo 下载失败"
-        exit 1
+    if [[ ! "$latest_version" =~ ^v?[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+        log_warn "GitHub 返回的版本标签格式无效，使用回退版本 $MIHOMO_FALLBACK_VERSION"
+        latest_version="$MIHOMO_FALLBACK_VERSION"
     fi
 
-    gunzip -f /tmp/mihomo.gz && mv /tmp/mihomo "$BIN_PATH" && chmod +x "$BIN_PATH" && rm -f /tmp/mihomo*
+    local download_url="https://github.com/MetaCubeX/mihomo/releases/download/${latest_version}/mihomo-linux-${download_arch}-${latest_version}.gz"
+    local archive_tmp binary_tmp binary_dir
+    binary_dir=$(dirname "$BIN_PATH")
+    install -d -o root -g root -m 0755 "$binary_dir" || return 1
+    archive_tmp=$(mktemp /tmp/mihomo-download.XXXXXX.gz) || return 1
+    binary_tmp=$(mktemp "$binary_dir/.mihomo.XXXXXX") || {
+        rm -f -- "$archive_tmp"
+        return 1
+    }
+
+    echo "下载 Mihomo: $download_url"
+    if ! curl --proto '=https' --tlsv1.2 -fsSL --max-time 180 -o "$archive_tmp" "$download_url"; then
+        log_error "Mihomo 下载失败"
+        rm -f -- "$archive_tmp" "$binary_tmp"
+        return 1
+    fi
+    if ! gzip -t "$archive_tmp" || ! gzip -dc "$archive_tmp" > "$binary_tmp"; then
+        log_error "Mihomo 压缩包校验或解压失败"
+        rm -f -- "$archive_tmp" "$binary_tmp"
+        return 1
+    fi
+    chmod 0755 "$binary_tmp" || {
+        rm -f -- "$archive_tmp" "$binary_tmp"
+        return 1
+    }
+    chown root:root "$binary_tmp" || {
+        rm -f -- "$archive_tmp" "$binary_tmp"
+        return 1
+    }
+    if ! mv -f -- "$binary_tmp" "$BIN_PATH"; then
+        log_error "无法原子安装 Mihomo 二进制文件"
+        rm -f -- "$archive_tmp" "$binary_tmp"
+        return 1
+    fi
+    rm -f -- "$archive_tmp"
 
     install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR" "$LOG_DIR"
     touch "$LOG_FILE"
