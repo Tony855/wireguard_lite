@@ -844,14 +844,18 @@ egress-script|$EGRESS_SCRIPT
 egress-service|$EGRESS_SERVICE
 egress-state|$EGRESS_STATE_FILE
 service-unit|$SERVICE_FILE
+tls-cert|$CONFIG_DIR/server.crt
+tls-key|$CONFIG_DIR/server.key
 EOF
 }
 
 restore_mihomo_transaction() {
-    local snapshot_dir="$1" had_egress=false had_config=false had_service=false name target
+    local snapshot_dir="$1" had_egress=false had_config=false had_service=false had_cert=false had_key=false name target
     [[ -e "$snapshot_dir/config.snapshot" ]] && had_config=true
     [[ -e "$snapshot_dir/egress-state.snapshot" ]] && had_egress=true
     [[ -e "$snapshot_dir/service-unit.snapshot" ]] && had_service=true
+    [[ -e "$snapshot_dir/tls-cert.snapshot" ]] && had_cert=true
+    [[ -e "$snapshot_dir/tls-key.snapshot" ]] && had_key=true
 
     if [[ "$had_egress" == true ]]; then
         install -d -m 0700 "$EGRESS_STATE_DIR" || return 1
@@ -874,6 +878,8 @@ restore_mihomo_transaction() {
     else
         rm -f -- "$SERVICE_FILE"
     fi
+    if [[ "$had_cert" == true ]]; then cp -a -- "$snapshot_dir/tls-cert.snapshot" "$CONFIG_DIR/server.crt" || return 1; else rm -f -- "$CONFIG_DIR/server.crt"; fi
+    if [[ "$had_key" == true ]]; then cp -a -- "$snapshot_dir/tls-key.snapshot" "$CONFIG_DIR/server.key" || return 1; else rm -f -- "$CONFIG_DIR/server.key"; fi
     systemctl daemon-reload || return 1
     if [[ "$had_config" == true && "$had_service" == true ]]; then
         systemctl restart mihomo.service || return 1
