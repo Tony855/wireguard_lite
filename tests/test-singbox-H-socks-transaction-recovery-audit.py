@@ -26,7 +26,7 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.config.write_text('{"inbounds":[]}\n')
         self.allocator_state = self.root / "ports.json"
         self.allocator_state.write_text(json.dumps({
-            "version": 1, "allocations": {"service-a": 31000},
+            "version": 1, "allocations": {},
         }))
         self.txid = AUDIT.JOURNAL.create(self.journal, "service-a")
         self.snapshots = self.journal / f"{self.txid}.snapshots"
@@ -46,6 +46,9 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
     def test_matching_checkpoint_verifies_ownership_without_enabling_restore(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
         AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config, "allocator": self.allocator_state})
         AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
         result = AUDIT.assess_transaction(self.journal, self.txid)
@@ -58,6 +61,7 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
 
     def test_checkpoint_detects_later_live_artifact_changes(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        self.allocator_state.write_text(json.dumps({"version": 1, "allocations": {"service-a": 31000}}))
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
             "config": self.config, "allocator": self.allocator_state,
         })
