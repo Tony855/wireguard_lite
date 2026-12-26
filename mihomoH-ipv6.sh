@@ -404,7 +404,9 @@ install_mihomo() {
     gunzip -f /tmp/mihomo.gz && mv /tmp/mihomo "$BIN_PATH" && chmod +x "$BIN_PATH" && rm -f /tmp/mihomo*
 
     install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR" "$LOG_DIR"
-    install -o nobody -g "$(detect_group)" -m 0640 /dev/null "$LOG_FILE"
+    touch "$LOG_FILE"
+    chown nobody:"$(detect_group)" "$LOG_FILE" 2>/dev/null || true
+    chmod 0640 "$LOG_FILE"
 
     write_service_unit
     systemctl enable mihomo.service
