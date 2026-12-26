@@ -58,6 +58,10 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.assertEqual(result["artifacts"]["config"]["current_state"], "changed_or_missing")
         self.assertIn("config", " ".join(result["reasons"]))
 
+    def test_rejects_path_like_transaction_id(self):
+        with self.assertRaises(AUDIT.RecoveryAuditError):
+            AUDIT.assess_transaction(self.journal, "../../outside")
+
     def test_rejects_manifest_outside_transaction_snapshot_directory(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
         record_path = self.journal / f"{self.txid}.json"
