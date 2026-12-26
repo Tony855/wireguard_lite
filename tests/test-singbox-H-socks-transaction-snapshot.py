@@ -96,6 +96,26 @@ class TransactionSnapshotTests(unittest.TestCase):
         inspection = SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
         self.assertEqual(inspection["artifacts"]["exports"]["current_state"], "changed_or_missing")
 
+    def test_rejects_source_with_symlinked_parent_component(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        source = outside / "config.json"
+        source.write_text("secret")
+        alias = self.root / "alias"
+        alias.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.create_snapshot(self.root / "snap", {"config": alias / "config.json"})
+        self.assertFalse((self.root / "snap").exists())
+
+    def test_rejects_snapshot_destination_under_symlinked_parent(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        alias = self.root / "alias"
+        alias.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.create_snapshot(alias / "snap", {"config": self.root / "missing.json"})
+        self.assertFalse((outside / "snap").exists())
+
     def test_rejects_symlink_source(self):
         target = self.root / "target"
         target.write_text("secret")
