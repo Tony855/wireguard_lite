@@ -12,7 +12,8 @@ import time
 import uuid
 from pathlib import Path
 
-SERVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")\nCHECKPOINT_PHASES = ("allocated", "core_applied", "exports_published")
+SERVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+CHECKPOINT_PHASES = ("allocated", "core_applied", "exports_published")
 PHASES = {
     "prepared": {"allocated", "rolled_back"},
     "allocated": {"core_applied", "rolled_back", "recovery_required"},
