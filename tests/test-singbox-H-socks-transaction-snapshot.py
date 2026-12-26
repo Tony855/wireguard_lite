@@ -167,6 +167,39 @@ class TransactionSnapshotTests(unittest.TestCase):
         with self.assertRaises(SNAPSHOT.SnapshotError):
             SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
 
+    def test_rejects_boolean_or_out_of_range_artifact_mode(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        for invalid_mode in (True, 0o10000):
+            manifest = json.loads(manifest_path.read_text())
+            manifest["artifacts"]["config"]["mode"] = invalid_mode
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaises(SNAPSHOT.SnapshotError):
+                SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_invalid_backup_mode_metadata(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        manifest["artifacts"]["config"]["files"][0]["mode"] = True
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_missing_artifact_with_inconsistent_metadata(self):
+        missing = self.root / "missing.json"
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"allocator": missing})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        manifest["artifacts"]["allocator"]["mode"] = 0o600
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
     def test_detects_corrupt_snapshot_copy(self):
         config = self.root / "config.json"
         config.write_text("original")
