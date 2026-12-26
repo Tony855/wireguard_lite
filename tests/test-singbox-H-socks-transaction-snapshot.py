@@ -279,6 +279,23 @@ class TransactionSnapshotTests(unittest.TestCase):
         with self.assertRaises(SNAPSHOT.SnapshotError):
             SNAPSHOT.inspect_snapshot(manifest_path)
 
+    def test_rejects_duplicate_json_keys_at_manifest_and_nested_levels(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        valid = manifest_path.read_text(encoding="utf-8")
+        duplicate_cases = (
+            valid.replace('"version": 1,', '"version": 1,\\n  "version": 1,', 1),
+            valid.replace('"source": ', '"source": "/tmp/first",\\n      "source": ', 1),
+            valid.replace('"relative": ".",', '"relative": ".", "relative": ".",', 1),
+        )
+        for malformed in duplicate_cases:
+            manifest_path.write_text(malformed, encoding="utf-8")
+            with self.assertRaises(SNAPSHOT.SnapshotError):
+                SNAPSHOT.inspect_snapshot(manifest_path)
+
+
     def test_detects_corrupt_snapshot_copy(self):
         config = self.root / "config.json"
         config.write_text("original")
