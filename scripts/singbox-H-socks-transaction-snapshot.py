@@ -19,6 +19,16 @@ class SnapshotError(ValueError):
     pass
 
 
+def _unique_object_pairs(pairs):
+    """Reject duplicate JSON object keys instead of silently accepting the last value."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise SnapshotError(f"duplicate JSON object key: {key}")
+        result[key] = value
+    return result
+
+
 def _digest(path: Path) -> str:
     value = hashlib.sha256()
     with path.open("rb") as stream:
@@ -155,7 +165,10 @@ def inspect_snapshot(manifest_path: Path) -> dict:
         root_info = root.stat()
         if not stat.S_ISDIR(root_info.st_mode) or root_info.st_mode & 0o077:
             raise SnapshotError("snapshot directory must be private (mode 0700)")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = json.loads(
+            manifest_path.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_object_pairs,
+        )
     except (OSError, json.JSONDecodeError) as exc:
         raise SnapshotError(f"cannot read snapshot manifest: {exc}") from exc
     if (
