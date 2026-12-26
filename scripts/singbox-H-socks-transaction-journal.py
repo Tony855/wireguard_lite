@@ -299,7 +299,10 @@ def begin_recovery(journal_dir: Path, txid: str, action: str, artifact_paths: di
     record["recovery"] = {
         "version": 1, "action": action, "status": "in_progress",
         "started_at": now, "updated_at": now, "artifacts": artifacts,
-        "events": [],
+        "events": [
+            {"artifact": label, "status": "pending", "at": now}
+            for label in sorted(artifacts)
+        ],
     }
     record["updated_at"] = now
     _write_record(path, record)
