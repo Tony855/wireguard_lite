@@ -51,8 +51,11 @@ def _safe_manifest_path(journal_dir: Path, txid: str, raw: str) -> Path:
     if not manifest.is_absolute():
         raise RecoveryAuditError("snapshot manifest path must be absolute")
     _reject_symlink_components(manifest)
-    resolved = manifest.resolve(strict=True)
-    expected_parent = (journal_root / f"{txid}.snapshots").resolve(strict=True)
+    try:
+        resolved = manifest.resolve(strict=True)
+        expected_parent = (journal_root / f"{txid}.snapshots").resolve(strict=True)
+    except OSError as exc:
+        raise RecoveryAuditError(f"snapshot manifest path cannot be resolved: {exc}") from exc
     if resolved.parent != expected_parent or resolved.name != "manifest.json":
         raise RecoveryAuditError("snapshot manifest is outside this transaction's private snapshot directory")
     info = resolved.stat()
