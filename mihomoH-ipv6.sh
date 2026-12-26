@@ -613,7 +613,7 @@ install_mihomo() {
 
     require_command curl || exit 1
     require_command jq || exit 1
-    require_command gunzip || exit 1
+    require_command gzip || exit 1
     require_command ip || exit 1
 
     local arch
