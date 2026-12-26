@@ -949,23 +949,25 @@ config_mihomo() {
     stage_dir=$(mktemp -d "$CONFIG_DIR/.mihomo-stage.XXXXXX") || return 1
     staged_config="$stage_dir/config.yaml"
     snapshot_dir=$(mktemp -d /run/mihomo-transaction.XXXXXX) || { rm -rf -- "$stage_dir"; return 1; }
+    if ! snapshot_mihomo_transaction "$snapshot_dir"; then
+        log_error "无法备份现有配置、证书或出口资源，取消本次变更"
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 1
+    fi
+    had_snapshot=true
     if ! generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_CERT" "$TLS_KEY" "$TLS_DOMAIN" "$staged_config"; then
-        log_error "代理配置生成失败；系统现有配置和出口路由未变更"
+        log_error "代理配置生成失败；正在恢复可能已暂存的 TLS 材料"
+        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：TLS 材料回滚失败，需要人工检查"
         rm -rf -- "$stage_dir" "$snapshot_dir"
         return 1
     fi
     echo "正在校验暂存的 Mihomo 配置..."
     if ! "$BIN_PATH" -t -d "$stage_dir"; then
         log_error "暂存配置校验失败；系统现有配置和出口路由未变更"
+        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：暂存配置回滚失败，需要人工检查"
         rm -rf -- "$stage_dir" "$snapshot_dir"
         return 1
     fi
-    if ! snapshot_mihomo_transaction "$snapshot_dir"; then
-        log_error "无法备份现有配置/出口资源，取消本次变更"
-        rm -rf -- "$stage_dir" "$snapshot_dir"
-        return 1
-    fi
-    had_snapshot=true
     if ! prepare_egress "$START_PORT" "$PORT_COUNT"; then
         log_error "出口路由应用失败；尝试恢复原有出口资源"
         restore_mihomo_transaction "$snapshot_dir" || log_error "严重：出口资源回滚失败，请检查 mihomo-egress.service 与 IPv6 rule/route"
