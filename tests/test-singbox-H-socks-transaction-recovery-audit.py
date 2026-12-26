@@ -49,9 +49,6 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.allocator_state.write_text(json.dumps({
             "version": 1, "allocations": {"service-a": 31000},
         }))
-        self.allocator_state.write_text(json.dumps({
-            "version": 1, "allocations": {"service-a": 31000},
-        }))
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config, "allocator": self.allocator_state})
         AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
         result = AUDIT.assess_transaction(self.journal, self.txid)
