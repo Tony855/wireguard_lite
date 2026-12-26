@@ -173,14 +173,23 @@ artifacts, manifest paths outside the transaction's private snapshot directory,
 and backup paths that escape that directory. It reports whether live artifacts
 still match their pre-transaction snapshots.
 
-**Important safety boundary:** this command is deliberately read-only. The
-current journal does not record post-apply ownership fingerprints or allocator
-per-service before/after deltas. Therefore, even an intact snapshot is not
-sufficient evidence that restoring it would not erase later valid changes.
-No `restore`, `rollback`, or service reload is performed. A future recovery
-executor must first add transaction-owned post-state fingerprints and
-service-scoped allocator deltas, then revalidate them under the shared apply
-lock immediately before any atomic replacement.
+**Ownership checkpoints:** the provisioner now records secret-free SHA256
+fingerprints for the active config, allocator registry, and service export
+directory immediately after the `allocated`, `core_applied`, and
+`exports_published` phases. The recovery audit compares the latest checkpoint
+with the current live artifacts and reports `ownership_verified`,
+`latest_checkpoint_phase`, and `ownership_conflicts`. If a file changed after
+the last checkpoint, it is reported as a conflict. A crash between a mutation
+and its checkpoint deliberately leaves that phase without an ownership proof.
+
+**Important safety boundary:** this command remains deliberately read-only.
+Ownership fingerprints help identify later changes, but the allocator registry
+is still a shared file and does not yet contain a service-scoped before/after
+delta suitable for safe selective restoration. Therefore, even a matching
+checkpoint does not authorize restoring snapshots. No `restore`, `rollback`,
+or service reload is performed. A future recovery executor must add a
+service-scoped allocation delta and revalidate all ownership fingerprints under
+the shared apply lock immediately before any atomic replacement.
 
 ## Client configuration export
 
