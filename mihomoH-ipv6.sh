@@ -229,6 +229,40 @@ collect_egress_candidates() {
 }
 
 # 写入出口策略路由脚本：每个端口一个 fwmark、一张路由表、一条带 src 的 default 路由
+egress_state_row() {
+    local mark="$1"
+    [[ -r "$EGRESS_STATE_FILE" ]] || return 1
+    awk -v mark="$mark" '$1 == mark && NF == 6 {print; found=1; exit} END {if (!found) exit 1}' "$EGRESS_STATE_FILE"
+}
+
+validate_egress_state() {
+    [[ -e "$EGRESS_STATE_FILE" || -L "$EGRESS_STATE_FILE" ]] || return 0
+    if [[ ! -f "$EGRESS_STATE_FILE" || -L "$EGRESS_STATE_FILE" || ! -d "$EGRESS_STATE_DIR" || -L "$EGRESS_STATE_DIR" ]]; then
+        log_error "出口资源清单或目录不是安全的普通文件/目录"
+        return 1
+    fi
+    local owner mode dir_owner dir_mode
+    owner=$(stat -c '%u' -- "$EGRESS_STATE_FILE" 2>/dev/null) || return 1
+    mode=$(stat -c '%a' -- "$EGRESS_STATE_FILE" 2>/dev/null) || return 1
+    dir_owner=$(stat -c '%u' -- "$EGRESS_STATE_DIR" 2>/dev/null) || return 1
+    dir_mode=$(stat -c '%a' -- "$EGRESS_STATE_DIR" 2>/dev/null) || return 1
+    if [[ "$owner" != 0 || "$dir_owner" != 0 ]] || (( (8#$mode & 077) != 0 || (8#$dir_mode & 077) != 0 )); then
+        log_error "出口资源清单及目录必须由 root 拥有且权限不能开放给组/其他用户"
+        return 1
+    fi
+    awk -v base="$EGRESS_MARK_BASE" -v pbase="$EGRESS_PRIORITY_BASE" '
+        NF != 6 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ ||
+        $1 < base || $1 >= base + 1000 || $3 != $1 || $2 != pbase + ($1-base) ||
+        $4 !~ /^[[:alnum:]_.:-]+$/ || $5 !~ /^[23][0-9a-fA-F:]+$/ ||
+        ($6 != "-" && $6 !~ /^[23][0-9a-fA-F:]+$/) || seen[$1]++ {bad=1}
+        {rows++}
+        END {if (bad || rows == 0) exit 1}
+    ' "$EGRESS_STATE_FILE" || {
+        log_error "出口资源清单格式或资源范围校验失败"
+        return 1
+    }
+}
+
 egress_state_has() {
     local field="$1" value="$2"
     [[ -r "$EGRESS_STATE_FILE" ]] || return 1
@@ -239,7 +273,8 @@ egress_state_has() {
 }
 
 check_egress_resource_conflicts() {
-    local count="$1" i mark mark_hex prio table rules routes
+    local count="$1" i mark mark_hex prio table rules routes row owned_mark owned_prio owned_table owned_dev owned_addr owned_gateway
+    validate_egress_state || return 1
     if [[ -r "$EGRESS_STATE_FILE" ]] && awk -v base="$EGRESS_MARK_BASE" -v count="$count" '$1 < base || $1 >= base + count {stale=1} END {exit(stale ? 0 : 1)}' "$EGRESS_STATE_FILE"; then
         log_error "现有出口资源数量大于本次配置；请先执行安全卸载清理旧出口规则，再重新配置，避免遗留路由"
         return 1
@@ -259,9 +294,30 @@ check_egress_resource_conflicts() {
             log_error "fwmark $mark 已被其他程序使用，拒绝覆盖"
             return 1
         fi
-        if [[ -n "$routes" ]] && ! egress_state_has 3 "$table"; then
-            log_error "IPv6 路由表 $table 已有路由且不属于本脚本，拒绝清空"
-            return 1
+        if [[ -n "$routes" ]]; then
+            row=$(egress_state_row "$mark" 2>/dev/null || true)
+            if [[ -z "$row" ]]; then
+                log_error "IPv6 路由表 $table 已有路由且没有有效的本脚本所有权记录"
+                return 1
+            fi
+            read -r owned_mark owned_prio owned_table owned_dev owned_addr owned_gateway <<< "$row"
+            awk -v dev="$owned_dev" -v addr="$owned_addr" -v gw="$owned_gateway" '
+                NF {
+                    rows++
+                    if ($1 != "default") bad=1
+                    d=""; s=""; v=""
+                    for (i=1; i<NF; i++) {
+                        if ($i=="dev") d=$(i+1)
+                        if ($i=="src") s=$(i+1)
+                        if ($i=="via") v=$(i+1)
+                    }
+                    if (d!=dev || s!=addr || v!=gw) bad=1
+                }
+                END {if (bad || rows!=1) exit 1}
+            ' <<< "$routes" || {
+                log_error "IPv6 路由表 $table 已偏离所有权清单，拒绝覆盖"
+                return 1
+            }
         fi
     done
 }
