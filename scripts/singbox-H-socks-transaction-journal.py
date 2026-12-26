@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -54,8 +55,22 @@ def _write_record(path: Path, record: dict) -> None:
 
 
 def _read_record(path: Path) -> dict:
+    # Journal records are security-sensitive recovery authority. Never follow
+    # a symlink or trust a permissively readable record/directory.
+    absolute = Path(os.path.abspath(path))
+    current = Path(absolute.parts[0])
+    for part in absolute.parts[1:]:
+        current = current / part
+        if current.is_symlink():
+            raise JournalError(f"refusing symlink in transaction journal path: {current}")
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        parent_info = absolute.parent.stat()
+        record_info = absolute.stat()
+        if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_mode & 0o077:
+            raise JournalError("transaction journal directory must be private (mode 0700)")
+        if not stat.S_ISREG(record_info.st_mode) or record_info.st_mode & 0o077:
+            raise JournalError("transaction journal record must be a private regular file (mode 0600)")
+        record = json.loads(absolute.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise JournalError(f"cannot read transaction journal: {exc}") from exc
     if not isinstance(record, dict) or record.get("version") != 1:
@@ -68,6 +83,20 @@ def _read_record(path: Path) -> dict:
             or not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id)
             or phase not in PHASES or not isinstance(events, list) or not events):
         raise JournalError("transaction journal record failed schema validation")
+    previous_phase = None
+    for event in events:
+        if (not isinstance(event, dict) or event.get("phase") not in PHASES
+                or not isinstance(event.get("at"), int)):
+            raise JournalError("transaction journal phase event failed schema validation")
+        event_phase = event["phase"]
+        if previous_phase is None:
+            if event_phase != "prepared":
+                raise JournalError("transaction journal history must begin at prepared")
+        elif event_phase not in PHASES[previous_phase]:
+            raise JournalError("transaction journal contains an invalid phase history")
+        previous_phase = event_phase
+    if previous_phase != phase:
+        raise JournalError("transaction journal current phase does not match its event history")
     allocator_delta = record.get("allocator_delta")
     if allocator_delta is not None:
         before_port = allocator_delta.get("before_port") if isinstance(allocator_delta, dict) else "invalid"
@@ -148,12 +177,29 @@ def _read_record(path: Path) -> dict:
         for label, item in recovery["artifacts"].items():
             if item["status"] == "verified" and item.get("fingerprint") is None:
                 raise JournalError(f"verified recovery artifact has no fingerprint: {label}")
+        progress = {}
+        attempts = {label: 0 for label in recovery["artifacts"]}
+        allowed = {
+            None: {"pending"},
+            "pending": {"started"},
+            "started": {"started", "applied"},
+            "applied": {"verified"},
+            "verified": set(),
+        }
         for event in recovery["events"]:
-            if (not isinstance(event, dict)
-                    or event.get("artifact") not in recovery["artifacts"]
-                    or event.get("status") not in RECOVERY_STATUSES
+            label = event.get("artifact") if isinstance(event, dict) else None
+            status = event.get("status") if isinstance(event, dict) else None
+            if (label not in recovery["artifacts"] or status not in RECOVERY_STATUSES
                     or not isinstance(event.get("at"), int)):
                 raise JournalError("transaction recovery event failed schema validation")
+            if status not in allowed[progress.get(label)]:
+                raise JournalError(f"invalid persisted recovery event sequence for artifact: {label}")
+            progress[label] = status
+            if status == "started":
+                attempts[label] += 1
+        for label, item in recovery["artifacts"].items():
+            if progress.get(label) != item["status"] or attempts[label] != item["attempts"]:
+                raise JournalError(f"recovery artifact state does not match its event history: {label}")
     return record
 
 
