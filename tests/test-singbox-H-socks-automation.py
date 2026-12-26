@@ -192,6 +192,42 @@ class SocksAutomationTests(unittest.TestCase):
             self.assertEqual(retry["status"], "already_restored")
             self.assertEqual(PROVISIONER.ALLOCATOR._load(state)["allocations"], {"service-b": 33001})
 
+    def test_service_scoped_compare_and_restore_reinstates_prior_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "ports.json"
+            state.write_text(json.dumps({
+                "version": 1,
+                "allocations": {"service-a": 33002, "service-b": 33001},
+            }), encoding="utf-8")
+            result = PROVISIONER.ALLOCATOR.compare_and_restore_service(
+                state, "service-a", expected_current=33002, restore_to=33000,
+            )
+            self.assertEqual(result["status"], "restored")
+            self.assertEqual(PROVISIONER.ALLOCATOR._load(state)["allocations"],
+                             {"service-a": 33000, "service-b": 33001})
+
+    def test_service_scoped_compare_and_restore_uses_caller_lock_without_releasing_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "ports.json"
+            state.write_text(json.dumps({"version": 1, "allocations": {"service-a": 33000}}))
+            lock_path = root / "apply.lock"
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = PROVISIONER.ALLOCATOR.compare_and_restore_service(
+                    state, "service-a", expected_current=33000, restore_to=None, lock_fd=fd,
+                )
+                self.assertEqual(result["status"], "restored")
+                contender = os.open(lock_path, os.O_RDWR)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(contender)
+            finally:
+                os.close(fd)
+
     def test_service_scoped_compare_and_restore_rejects_changed_allocation(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "ports.json"
