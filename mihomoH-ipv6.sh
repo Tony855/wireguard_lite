@@ -239,9 +239,14 @@ egress_state_has() {
 }
 
 check_egress_resource_conflicts() {
-    local count="$1" i mark prio table rules routes
+    local count="$1" i mark mark_hex prio table rules routes
+    if [[ -r "$EGRESS_STATE_FILE" ]] && awk -v base="$EGRESS_MARK_BASE" -v count="$count" '$1 < base || $1 >= base + count {stale=1} END {exit(stale ? 0 : 1)}' "$EGRESS_STATE_FILE"; then
+        log_error "现有出口资源数量大于本次配置；请先执行安全卸载清理旧出口规则，再重新配置，避免遗留路由"
+        return 1
+    fi
     for ((i=0; i<count; i++)); do
         mark=$((EGRESS_MARK_BASE + i))
+        printf -v mark_hex '%x' "$mark"
         prio=$((EGRESS_PRIORITY_BASE + i))
         table=$mark
         rules=$(ip -6 rule show 2>/dev/null || true)
@@ -250,7 +255,7 @@ check_egress_resource_conflicts() {
             log_error "IPv6 rule priority $prio 已被其他程序占用，拒绝覆盖"
             return 1
         fi
-        if grep -Eq "fwmark ([^ ]*0x0*$(printf '%x' "$mark")|$mark)( |$)" <<< "$rules" && ! egress_state_has 1 "$mark"; then
+        if grep -Eq "fwmark (0x0*${mark_hex}(/[[:xdigit:]x]+)?|${mark})([[:space:]]|$)" <<< "$rules" && ! egress_state_has 1 "$mark"; then
             log_error "fwmark $mark 已被其他程序使用，拒绝覆盖"
             return 1
         fi
