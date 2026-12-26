@@ -48,9 +48,12 @@ def _write_json(path: Path, value: dict) -> None:
 
 
 def create_snapshot(snapshot_dir: Path, artifacts: dict[str, Path]) -> dict:
+    snapshot_dir = Path(os.path.abspath(snapshot_dir))
+    _reject_symlink_components(snapshot_dir)
     if snapshot_dir.exists() or snapshot_dir.is_symlink():
         raise SnapshotError("snapshot destination already exists")
     snapshot_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _reject_symlink_components(snapshot_dir.parent)
     os.chmod(snapshot_dir.parent, 0o700)
     snapshot_dir.mkdir(mode=0o700)
     manifest = {"version": 1, "created_at": int(time.time()), "artifacts": {}}
@@ -58,7 +61,8 @@ def create_snapshot(snapshot_dir: Path, artifacts: dict[str, Path]) -> dict:
         for label, source in sorted(artifacts.items()):
             if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label):
                 raise SnapshotError(f"invalid snapshot artifact label: {label}")
-            source = Path(source).absolute()
+            source = Path(os.path.abspath(source))
+            _reject_symlink_components(source)
             if source.is_symlink():
                 raise SnapshotError(f"refusing symlink snapshot source: {source}")
             entry = {"source": str(source), "exists": source.exists()}
