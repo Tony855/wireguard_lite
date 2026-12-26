@@ -37,6 +37,29 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.assertFalse(result["mutations_performed"])
         self.assertIn("post-apply ownership fingerprints", " ".join(result["reasons"]))
 
+    def test_matching_checkpoint_verifies_ownership_without_enabling_restore(self):
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config})
+        AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
+        result = AUDIT.assess_transaction(self.journal, self.txid)
+        self.assertTrue(result["ownership_verified"])
+        self.assertEqual(result["latest_checkpoint_phase"], "allocated")
+        self.assertEqual(result["ownership_conflicts"], [])
+        self.assertEqual(result["decision"], "manual_review_required")
+        self.assertFalse(result["safe_to_restore"])
+        self.assertFalse(result["mutations_performed"])
+
+    def test_checkpoint_detects_later_live_artifact_changes(self):
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config})
+        AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
+        self.config.write_text('{"inbounds":[{"tag":"later-change"}]}\n')
+        result = AUDIT.assess_transaction(self.journal, self.txid)
+        self.assertFalse(result["ownership_verified"])
+        self.assertEqual(result["ownership_conflicts"], ["config"])
+        self.assertEqual(result["decision"], "manual_review_required")
+        self.assertFalse(result["safe_to_restore"])
+
     def test_terminal_transaction_needs_no_recovery(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "rolled_back")
         result = AUDIT.assess_transaction(self.journal, self.txid)

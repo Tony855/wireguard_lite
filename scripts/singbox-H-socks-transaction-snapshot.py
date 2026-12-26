@@ -235,6 +235,54 @@ def inspect_snapshot(manifest_path: Path) -> dict:
     return {"version": 1, "artifacts": results}
 
 
+
+def fingerprint_artifacts(artifacts: dict[str, Path]) -> dict:
+    """Return secret-free, deterministic ownership fingerprints for live artifacts."""
+    fingerprints = {}
+    for label, raw_path in sorted(artifacts.items()):
+        if not isinstance(label, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label):
+            raise SnapshotError(f"invalid fingerprint artifact label: {label}")
+        source = Path(os.path.abspath(raw_path))
+        _reject_symlink_components(source)
+        if not source.exists():
+            fingerprints[label] = {
+                "path": str(source), "kind": "missing", "sha256": hashlib.sha256(b"missing").hexdigest(),
+                "mode": None, "entry_count": 0,
+            }
+            continue
+        info = source.stat()
+        if stat.S_ISREG(info.st_mode):
+            fingerprints[label] = {
+                "path": str(source), "kind": "file", "sha256": _digest(source),
+                "mode": stat.S_IMODE(info.st_mode), "entry_count": 1,
+            }
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise SnapshotError(f"unsupported live artifact type: {source}")
+        entries = []
+        for item in sorted(source.rglob("*")):
+            if item.is_symlink():
+                raise SnapshotError(f"refusing symlink in live artifact: {item}")
+            item_info = item.stat()
+            relative = item.relative_to(source).as_posix()
+            if stat.S_ISDIR(item_info.st_mode):
+                entries.append({"path": relative, "kind": "directory", "mode": stat.S_IMODE(item_info.st_mode)})
+            elif stat.S_ISREG(item_info.st_mode):
+                entries.append({"path": relative, "kind": "file", "mode": stat.S_IMODE(item_info.st_mode),
+                                "sha256": _digest(item)})
+            else:
+                raise SnapshotError(f"unsupported file type in live artifact: {item}")
+        payload = json.dumps(
+            {"root_mode": stat.S_IMODE(info.st_mode), "entries": entries},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        fingerprints[label] = {
+            "path": str(source), "kind": "directory", "sha256": hashlib.sha256(payload).hexdigest(),
+            "mode": stat.S_IMODE(info.st_mode), "entry_count": len(entries),
+        }
+    return fingerprints
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)

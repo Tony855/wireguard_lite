@@ -44,6 +44,41 @@ class TransactionSnapshotTests(unittest.TestCase):
         self.assertEqual(inspection["artifacts"]["allocator"]["current_state"], "still_missing")
         self.assertTrue(all(x["snapshot_integrity"] == "ok" for x in inspection["artifacts"].values()))
 
+    def test_fingerprints_file_directory_and_missing_artifacts(self):
+        config = self.root / "config.json"
+        config.write_text("config")
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "client.json").write_text("client")
+        missing = self.root / "not-created.json"
+        fingerprints = SNAPSHOT.fingerprint_artifacts({
+            "config": config, "client_export": exports, "allocator": missing,
+        })
+        self.assertEqual(fingerprints["config"]["kind"], "file")
+        self.assertEqual(fingerprints["client_export"]["kind"], "directory")
+        self.assertEqual(fingerprints["allocator"]["kind"], "missing")
+        self.assertEqual(fingerprints["client_export"]["entry_count"], 1)
+        self.assertTrue(all(len(item["sha256"]) == 64 for item in fingerprints.values()))
+
+    def test_fingerprint_changes_when_content_or_mode_changes(self):
+        config = self.root / "config.json"
+        config.write_text("before")
+        before = SNAPSHOT.fingerprint_artifacts({"config": config})["config"]
+        config.write_text("after")
+        after = SNAPSHOT.fingerprint_artifacts({"config": config})["config"]
+        self.assertNotEqual(before["sha256"], after["sha256"])
+        os.chmod(config, 0o600)
+        mode_changed = SNAPSHOT.fingerprint_artifacts({"config": config})["config"]
+        self.assertNotEqual(after["mode"], mode_changed["mode"])
+
+    def test_fingerprint_rejects_symlink_artifact(self):
+        target = self.root / "target"
+        target.write_text("secret")
+        link = self.root / "link"
+        link.symlink_to(target)
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.fingerprint_artifacts({"config": link})
+
     def test_detects_changes_after_snapshot(self):
         config = self.root / "config.json"
         config.write_text("before")

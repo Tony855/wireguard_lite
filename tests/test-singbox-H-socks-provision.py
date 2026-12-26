@@ -81,6 +81,12 @@ PY
         self.assertEqual(os.stat(snapshot_manifest.parent).st_mode & 0o777, 0o700)
         self.assertEqual([event["phase"] for event in transaction["events"]],
                          ["prepared", "allocated", "core_applied", "exports_published", "committed"])
+        self.assertEqual([item["phase"] for item in transaction["checkpoints"]],
+                         ["allocated", "core_applied", "exports_published"])
+        self.assertEqual(set(transaction["checkpoints"][-1]["artifacts"]),
+                         {"config", "allocator", "client_export"})
+        self.assertTrue(all(len(item["sha256"]) == 64
+                            for item in transaction["checkpoints"][-1]["artifacts"].values()))
 
     def test_core_apply_failure_releases_port_allocation(self):
         result = self.command(FAKE_CORE_FAIL=1)
@@ -91,7 +97,9 @@ PY
             self.assertNotIn("test-service", state["allocations"])
         journals = list((self.state / "transactions").glob("*.json"))
         self.assertEqual(len(journals), 1)
-        self.assertEqual(json.loads(journals[0].read_text(encoding="utf-8"))["phase"], "rolled_back")
+        failed_record = json.loads(journals[0].read_text(encoding="utf-8"))
+        self.assertEqual(failed_record["phase"], "rolled_back")
+        self.assertEqual([item["phase"] for item in failed_record["checkpoints"]], ["allocated"])
 
     def test_existing_nonempty_config_is_never_overwritten(self):
         self.config.parent.mkdir(parents=True)

@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 SERVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+CHECKPOINT_PHASES = ("allocated", "core_applied", "exports_published")
 PHASES = {
     "prepared": {"allocated", "rolled_back"},
     "allocated": {"core_applied", "rolled_back", "recovery_required"},
@@ -65,6 +66,26 @@ def _read_record(path: Path) -> dict:
             or not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id)
             or phase not in PHASES or not isinstance(events, list) or not events):
         raise JournalError("transaction journal record failed schema validation")
+    checkpoints = record.get("checkpoints", [])
+    if not isinstance(checkpoints, list) or len(checkpoints) > len(CHECKPOINT_PHASES):
+        raise JournalError("transaction journal checkpoint history is invalid")
+    for index, checkpoint in enumerate(checkpoints):
+        if (not isinstance(checkpoint, dict) or checkpoint.get("phase") != CHECKPOINT_PHASES[index]
+                or not isinstance(checkpoint.get("at"), int)
+                or not isinstance(checkpoint.get("artifacts"), dict)
+                or not checkpoint["artifacts"]):
+            raise JournalError("transaction journal checkpoint failed schema validation")
+        for label, item in checkpoint["artifacts"].items():
+            if (not isinstance(label, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label)
+                    or not isinstance(item, dict) or not isinstance(item.get("path"), str)
+                    or not Path(item["path"]).is_absolute()
+                    or item.get("kind") not in {"missing", "file", "directory"}
+                    or not isinstance(item.get("sha256"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+                    or (item.get("mode") is not None and
+                        (not isinstance(item["mode"], int) or not 0 <= item["mode"] <= 0o7777))
+                    or not isinstance(item.get("entry_count"), int) or item["entry_count"] < 0):
+                raise JournalError("transaction journal checkpoint artifact failed schema validation")
     return record
 
 
@@ -97,6 +118,53 @@ def attach_snapshots(journal_dir: Path, txid: str, snapshots: dict) -> dict:
         raise JournalError("snapshots may only be attached once while transaction is prepared")
     record["snapshots"] = snapshots
     record["updated_at"] = int(time.time())
+    _write_record(path, record)
+    return record
+
+
+
+def record_checkpoint(journal_dir: Path, txid: str, phase: str, fingerprints: dict) -> dict:
+    """Persist one ownership checkpoint immediately after a transaction phase."""
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise JournalError("invalid transaction id")
+    if phase not in CHECKPOINT_PHASES:
+        raise JournalError("unsupported checkpoint phase")
+    if not isinstance(fingerprints, dict) or not fingerprints:
+        raise JournalError("checkpoint fingerprints must be a non-empty object")
+    path = journal_dir / f"{txid}.json"
+    record = _read_record(path)
+    if "snapshots" not in record:
+        raise JournalError("ownership checkpoints require a pre-transaction snapshot")
+    if record["phase"] != phase:
+        raise JournalError("checkpoint phase must match the current journal phase")
+    checkpoints = record.setdefault("checkpoints", [])
+    if not isinstance(checkpoints, list) or len(checkpoints) >= len(CHECKPOINT_PHASES):
+        raise JournalError("transaction checkpoint history is invalid or complete")
+    if phase != CHECKPOINT_PHASES[len(checkpoints)]:
+        raise JournalError("transaction checkpoints must be recorded in lifecycle order")
+    validated = {}
+    for label, item in fingerprints.items():
+        if (not isinstance(label, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label)
+                or not isinstance(item, dict)):
+            raise JournalError("invalid checkpoint artifact entry")
+        artifact_path = item.get("path")
+        kind = item.get("kind")
+        digest = item.get("sha256")
+        mode = item.get("mode")
+        count = item.get("entry_count")
+        if (not isinstance(artifact_path, str) or not Path(artifact_path).is_absolute()
+                or kind not in {"missing", "file", "directory"}
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or (mode is not None and (not isinstance(mode, int) or not 0 <= mode <= 0o7777))
+                or not isinstance(count, int) or count < 0):
+            raise JournalError(f"invalid checkpoint fingerprint: {label}")
+        validated[label] = {
+            "path": artifact_path, "kind": kind, "sha256": digest,
+            "mode": mode, "entry_count": count,
+        }
+    now = int(time.time())
+    checkpoints.append({"phase": phase, "at": now, "artifacts": validated})
+    record["updated_at"] = now
     _write_record(path, record)
     return record
 
