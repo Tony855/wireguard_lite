@@ -139,8 +139,7 @@ jobs:
           digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset" -o "$RUNNER_TEMP/sing-box.tar.gz"
-          printf '%s  %s
-' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/sing-box"
           tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/sing-box"
           binary="$(find "$RUNNER_TEMP/sing-box" -type f -name sing-box -perm -u+x -print -quit)"
