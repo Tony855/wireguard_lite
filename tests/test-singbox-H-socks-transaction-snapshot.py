@@ -286,11 +286,10 @@ class TransactionSnapshotTests(unittest.TestCase):
         result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
         manifest_path = Path(result["manifest_path"])
         valid = manifest_path.read_text(encoding="utf-8")
+        newline = chr(10)
         duplicate_cases = (
-            valid.replace('"version": 1,', '"version": 1,\
-  "version": 1,', 1),
-            valid.replace('"source": ', '"source": "/tmp/first",\
-      "source": ', 1),
+            valid.replace('"version": 1,', '"version": 1,' + newline + '  "version": 1,', 1),
+            valid.replace('"source": ', '"source": "/tmp/first",' + newline + '      "source": ', 1),
             valid.replace('"relative": ".",', '"relative": ".", "relative": ".",', 1),
         )
         for malformed in duplicate_cases:
