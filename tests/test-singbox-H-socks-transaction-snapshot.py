@@ -77,6 +77,61 @@ class TransactionSnapshotTests(unittest.TestCase):
         with self.assertRaises(SNAPSHOT.SnapshotError):
             SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
 
+    def test_rejects_manifest_backup_path_traversal(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        manifest["artifacts"]["config"]["files"][0]["backup"] = "../../outside"
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_symlinked_backup_component(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        backup = self.root / "snap" / "config"
+        outside = self.root / "outside"
+        outside.write_text("original")
+        backup.unlink()
+        backup.symlink_to(outside)
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+
+    def test_rejects_symlinked_manifest(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest = Path(result["manifest_path"])
+        external = self.root / "external-manifest.json"
+        external.write_text(manifest.read_text())
+        manifest.unlink()
+        manifest.symlink_to(external)
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest)
+
+    def test_rejects_manifest_with_malformed_file_metadata(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        manifest["artifacts"]["config"]["files"] = []
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_backup_with_permissive_permissions(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        backup = self.root / "snap" / "config"
+        os.chmod(backup, 0o644)
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+
     def test_detects_corrupt_snapshot_copy(self):
         config = self.root / "config.json"
         config.write_text("original")
