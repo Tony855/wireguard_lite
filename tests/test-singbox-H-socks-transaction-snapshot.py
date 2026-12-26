@@ -86,5 +86,17 @@ class TransactionSnapshotTests(unittest.TestCase):
         self.assertEqual(inspection["artifacts"]["config"]["snapshot_integrity"], "corrupt")
 
 
+    def test_rejects_manifest_backup_path_traversal(self):
+        config = self.root / "config.json"
+        config.write_text("original")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        manifest["artifacts"]["config"]["files"][0]["backup"] = "../../outside"
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
