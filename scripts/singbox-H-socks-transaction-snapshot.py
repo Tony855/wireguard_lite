@@ -27,6 +27,22 @@ def _digest(path: Path) -> str:
     return value.hexdigest()
 
 
+def _backup_path(root: Path, relative: str) -> Path:
+    """Resolve a manifest backup path without permitting traversal or symlinks."""
+    from pathlib import PurePosixPath
+    if not isinstance(relative, str):
+        raise SnapshotError("snapshot backup path must be a string")
+    pure = PurePosixPath(relative)
+    if pure.is_absolute() or not pure.parts or any(part in {"", ".", ".."} for part in pure.parts):
+        raise SnapshotError("snapshot backup path escapes its private directory")
+    candidate = root.joinpath(*pure.parts)
+    current = root
+    for part in pure.parts:
+        current = current / part
+        if current.is_symlink():
+            raise SnapshotError("snapshot backup path contains a symlink")
+    return candidate
+
 def _write_json(path: Path, value: dict) -> None:
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
@@ -132,7 +148,7 @@ def inspect_snapshot(manifest_path: Path) -> dict:
             current = "unchanged" if actual == expected else "changed_or_missing"
         else:
             raise SnapshotError(f"unknown snapshot artifact kind: {label}")
-        backup_ok = all((root / item["backup"]).is_file() and _digest(root / item["backup"]) == item["sha256"]
+        backup_ok = all(_backup_path(root, item["backup"]).is_file() and _digest(_backup_path(root, item["backup"])) == item["sha256"]
                         for item in entry["files"])
         results[label] = {"current_state": current, "snapshot_integrity": "ok" if backup_ok else "corrupt"}
     return {"version": 1, "artifacts": results}
