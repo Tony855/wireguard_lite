@@ -88,6 +88,9 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         "mutations_performed": False,
         "reasons": [],
         "artifacts": {},
+        "ownership_verified": False,
+        "latest_checkpoint_phase": None,
+        "ownership_conflicts": [],
     }
 
     if phase in {"committed", "rolled_back"}:
@@ -150,6 +153,40 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         result["reasons"].append("snapshot integrity failed for: " + ", ".join(sorted(corrupt)))
         return result
 
+    checkpoints = record.get("checkpoints", [])
+    if checkpoints:
+        latest = checkpoints[-1]
+        checkpoint_artifacts = latest["artifacts"]
+        if set(checkpoint_artifacts) != set(artifacts):
+            raise RecoveryAuditError("checkpoint artifact set does not match the snapshot manifest")
+        live_paths = {}
+        for label, entry in artifacts.items():
+            if checkpoint_artifacts[label]["path"] != entry["source"]:
+                raise RecoveryAuditError(f"checkpoint source path does not match snapshot: {label}")
+            live_paths[label] = Path(entry["source"])
+        current_fingerprints = SNAPSHOT.fingerprint_artifacts(live_paths)
+        conflicts = []
+        for label, expected in checkpoint_artifacts.items():
+            actual = current_fingerprints[label]
+            if actual != expected:
+                conflicts.append(label)
+        result["latest_checkpoint_phase"] = latest["phase"]
+        result["ownership_conflicts"] = sorted(conflicts)
+        result["ownership_verified"] = not conflicts
+        if conflicts:
+            result["reasons"].append(
+                "live artifacts no longer match the latest transaction-owned checkpoint: "
+                + ", ".join(sorted(conflicts))
+            )
+        else:
+            result["reasons"].append(
+                f"live artifacts match the transaction-owned {latest['phase']} checkpoint"
+            )
+    else:
+        result["reasons"].append(
+            "no post-apply ownership fingerprints are recorded; recovery cannot be authorized"
+        )
+
     changed = [name for name, item in inspection["artifacts"].items()
                if item.get("current_state") != "unchanged"]
     if changed:
@@ -160,7 +197,7 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         result["reasons"].append("live artifacts match the pre-transaction snapshot")
 
     result["reasons"].append(
-        "journal does not record post-apply ownership fingerprints or allocator per-service deltas"
+        "automatic restore remains disabled until service-scoped allocator deltas and restore conflict checks are implemented"
     )
     result["reasons"].append(
         "automatic restore is disabled to avoid overwriting later valid service changes"
