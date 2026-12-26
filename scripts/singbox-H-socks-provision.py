@@ -182,13 +182,17 @@ def run(args: argparse.Namespace) -> int:
         # An existing stable allocation belongs to the pre-transaction state.
         # Never release it if this attempt later fails.
         prior_allocations = ALLOCATOR._load(defaults["state_file"])["allocations"]
-        allocation_created = args.service_id not in prior_allocations
+        prior_port = prior_allocations.get(args.service_id)
+        allocation_created = prior_port is None
         port = ALLOCATOR.allocate(
             defaults["state_file"], args.service_id, defaults["start"],
             defaults["end"], defaults["listen"], lock_fd=lock_fd,
         )
         JOURNAL.transition(journal_dir, transaction_id, "allocated")
         transaction_phase = "allocated"
+        JOURNAL.record_allocator_delta(
+            journal_dir, transaction_id, defaults["state_file"], prior_port, port,
+        )
         record_ownership_checkpoint("allocated")
         with tempfile.NamedTemporaryFile(prefix="socks5-model-", suffix=".json", dir=defaults["state_file"].parent, delete=False) as stream:
             model_path = Path(stream.name)
