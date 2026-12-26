@@ -65,6 +65,26 @@ def _read_record(path: Path) -> dict:
             or not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id)
             or phase not in PHASES or not isinstance(events, list) or not events):
         raise JournalError("transaction journal record failed schema validation")
+    checkpoints = record.get("checkpoints", [])
+    if not isinstance(checkpoints, list) or len(checkpoints) > len(CHECKPOINT_PHASES):
+        raise JournalError("transaction journal checkpoint history is invalid")
+    for index, checkpoint in enumerate(checkpoints):
+        if (not isinstance(checkpoint, dict) or checkpoint.get("phase") != CHECKPOINT_PHASES[index]
+                or not isinstance(checkpoint.get("at"), int)
+                or not isinstance(checkpoint.get("artifacts"), dict)
+                or not checkpoint["artifacts"]):
+            raise JournalError("transaction journal checkpoint failed schema validation")
+        for label, item in checkpoint["artifacts"].items():
+            if (not isinstance(label, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", label)
+                    or not isinstance(item, dict) or not isinstance(item.get("path"), str)
+                    or not Path(item["path"]).is_absolute()
+                    or item.get("kind") not in {"missing", "file", "directory"}
+                    or not isinstance(item.get("sha256"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+                    or (item.get("mode") is not None and
+                        (not isinstance(item["mode"], int) or not 0 <= item["mode"] <= 0o7777))
+                    or not isinstance(item.get("entry_count"), int) or item["entry_count"] < 0):
+                raise JournalError("transaction journal checkpoint artifact failed schema validation")
     return record
 
 
