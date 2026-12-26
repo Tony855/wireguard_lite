@@ -53,7 +53,7 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
         fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({"config": self.config})
         AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
-        self.config.write_text('{"inbounds":[{"tag":"later-change"}]}\\n')
+        self.config.write_text('{"inbounds":[{"tag":"later-change"}]}\n')
         result = AUDIT.assess_transaction(self.journal, self.txid)
         self.assertFalse(result["ownership_verified"])
         self.assertEqual(result["ownership_conflicts"], ["config"])
