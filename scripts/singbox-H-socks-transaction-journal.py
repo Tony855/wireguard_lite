@@ -138,9 +138,16 @@ def _read_record(path: Path) -> dict:
                     raise JournalError("transaction recovery fingerprint failed schema validation")
                 if item["status"] != "verified":
                     raise JournalError("only verified recovery artifacts may contain a fingerprint")
-        if recovery["status"] == "completed" and any(
-                item["status"] != "verified" for item in recovery["artifacts"].values()):
+        if recovery["status"] == "completed" and (
+                not isinstance(recovery.get("completed_at"), int)
+                or any(item["status"] != "verified" or item.get("fingerprint") is None
+                       for item in recovery["artifacts"].values())):
             raise JournalError("completed recovery contains unverified artifacts")
+        if recovery["status"] == "in_progress" and "completed_at" in recovery:
+            raise JournalError("in-progress recovery cannot have a completion timestamp")
+        for label, item in recovery["artifacts"].items():
+            if item["status"] == "verified" and item.get("fingerprint") is None:
+                raise JournalError(f"verified recovery artifact has no fingerprint: {label}")
         for event in recovery["events"]:
             if (not isinstance(event, dict)
                     or event.get("artifact") not in recovery["artifacts"]
@@ -317,9 +324,15 @@ def record_recovery_artifact(
     if item is None:
         raise JournalError("recovery artifact is not part of this transaction's checkpoint")
     expected_next = {
-        "pending": "started", "started": "applied", "applied": "verified",
-    }.get(item["status"])
-    if status != expected_next:
+        "pending": {"started"},
+        # A process may crash after recording "started". Re-recording
+        # "started" is an explicit retry marker; the future executor must
+        # inspect live state before repeating any mutation.
+        "started": {"started", "applied"},
+        "applied": {"verified"},
+        "verified": set(),
+    }[item["status"]]
+    if status not in expected_next:
         raise JournalError(f"invalid recovery artifact transition: {item['status']} -> {status}")
     if status == "verified":
         if not isinstance(fingerprint, dict) or fingerprint.get("path") != item["path"]:
