@@ -359,7 +359,7 @@ write_egress_state() {
     for ((i=0; i<count; i++)); do
         mark=$((EGRESS_MARK_BASE + i))
         prio=$((EGRESS_PRIORITY_BASE + i))
-        printf '%s %s %s %s %s %s\\n' "$mark" "$prio" "$mark" "$EGRESS_DEV" "${EGRESS_ADDRS[i]}" "$gateway" >> "$tmp" || {
+        printf '%s %s %s %s %s %s\n' "$mark" "$prio" "$mark" "$EGRESS_DEV" "${EGRESS_ADDRS[i]}" "$gateway" >> "$tmp" || {
             rm -f -- "$tmp"
             return 1
         }
