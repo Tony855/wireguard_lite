@@ -28,6 +28,7 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.allocator_state.write_text(json.dumps({
             "version": 1, "allocations": {},
         }))
+        os.chmod(self.allocator_state, 0o600)
         self.txid = AUDIT.JOURNAL.create(self.journal, "service-a")
         self.snapshots = self.journal / f"{self.txid}.snapshots"
         metadata = AUDIT.SNAPSHOT.create_snapshot(self.snapshots, {
@@ -123,9 +124,29 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         }))
         result = AUDIT.assess_transaction(self.journal, self.txid)
         self.assertTrue(result["allocator_delta_verified"])
+        self.assertTrue(result["allocator_registry_unrelated_changes"])
+        self.assertNotIn("allocator", result["ownership_conflicts"])
+        self.assertTrue(result["ownership_verified"])
+        # Ownership verification is necessary but not sufficient: automatic
+        # restore remains disabled until the executor and crash recovery land.
+        self.assertFalse(result["safe_to_restore"])
+
+    def test_allocator_permission_change_is_not_treated_as_unrelated_service_change(self):
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
+        self.allocator_state.write_text(json.dumps({
+            "version": 1, "allocations": {"service-a": 31000},
+        }))
+        fingerprints = AUDIT.SNAPSHOT.fingerprint_artifacts({
+            "config": self.config, "allocator": self.allocator_state,
+        })
+        AUDIT.JOURNAL.record_checkpoint(self.journal, self.txid, "allocated", fingerprints)
+        os.chmod(self.allocator_state, 0o644)
+        result = AUDIT.assess_transaction(self.journal, self.txid)
+        self.assertTrue(result["allocator_delta_verified"])
+        self.assertFalse(result["allocator_registry_unrelated_changes"])
         self.assertIn("allocator", result["ownership_conflicts"])
         self.assertFalse(result["ownership_verified"])
-        self.assertFalse(result["safe_to_restore"])
 
     def test_terminal_transaction_needs_no_recovery(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "rolled_back")

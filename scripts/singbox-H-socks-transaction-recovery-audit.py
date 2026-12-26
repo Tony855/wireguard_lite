@@ -94,6 +94,7 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         "latest_checkpoint_phase": None,
         "ownership_conflicts": [],
         "allocator_delta_verified": False,
+        "allocator_registry_unrelated_changes": False,
         "allocator_delta": None,
     }
 
@@ -193,11 +194,30 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         conflicts = []
         for label, expected in checkpoint_artifacts.items():
             actual = current_fingerprints[label]
-            if actual != expected:
-                conflicts.append(label)
+            if actual == expected:
+                continue
+            # The allocator is a shared registry. Its whole-file digest may
+            # legitimately change when another service is provisioned after
+            # this transaction. Ignore only a content-only delta when the
+            # registry remains a regular file with the same path/mode and the
+            # transaction's own service entry still equals its recorded
+            # after_port. The eventual restore must use service-level CAS,
+            # never the full allocator snapshot.
+            if (label == "allocator" and result["allocator_delta_verified"]
+                    and actual.get("path") == expected.get("path")
+                    and actual.get("kind") == expected.get("kind") == "file"
+                    and actual.get("mode") == expected.get("mode")):
+                result["allocator_registry_unrelated_changes"] = True
+                continue
+            conflicts.append(label)
         result["latest_checkpoint_phase"] = latest["phase"]
         result["ownership_conflicts"] = sorted(conflicts)
         result["ownership_verified"] = not conflicts
+        if result["allocator_registry_unrelated_changes"]:
+            result["reasons"].append(
+                "allocator registry content changed, but this service allocation still matches; "
+                "a future restore must use service-scoped compare-and-swap"
+            )
         if conflicts:
             result["reasons"].append(
                 "live artifacts no longer match the latest transaction-owned checkpoint: "
@@ -205,7 +225,7 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
             )
         else:
             result["reasons"].append(
-                f"live artifacts match the transaction-owned {latest['phase']} checkpoint"
+                f"live transaction-owned artifacts match the {latest['phase']} checkpoint"
             )
     else:
         result["reasons"].append(
