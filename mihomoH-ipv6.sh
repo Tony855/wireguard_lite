@@ -18,7 +18,7 @@ umask 077
 #   该端口使用的出口 IPv6 地址。mihomo 的 direct 出站通过 routing-mark 打标记，
 #   从而让该端口的流量走对应的源地址。端口与地址按顺序轮询分配。
 
-SCRIPT_VERSION="3.3.0"
+SCRIPT_VERSION="3.3.1"
 
 log_info()  { printf '[INFO] %s\n' "$*"; }
 log_warn()  { printf '[WARN] %s\n' "$*" >&2; }
@@ -595,6 +595,11 @@ dns:
 EOF
     for dns in "${DNS_SERVERS[@]}"; do printf '    - %s\n' "$dns" >> "$CONFIG_FILE"; done
     printf '\nlisteners:\n' >> "$CONFIG_FILE"
+    local listener_bind="0.0.0.0"
+    if [[ ( "$config_type" == "socks" || "$config_type" == "http" ) && -z "$proxy_user" ]]; then
+        listener_bind="127.0.0.1"
+        log_warn "$config_type 未启用认证：入口仅绑定 127.0.0.1，不会暴露到公网"
+    fi
     for ((i=0; i<port_count; i++)); do
         port=$((start_port+i))
         case "$config_type" in
@@ -612,7 +617,7 @@ EOF
 EOF
                 ;;
             socks|http)
-                printf '  - name: %s-%s\n    type: %s\n    port: %s\n    listen: 0.0.0.0\n' "$config_type" "$port" "$config_type" "$port" >> "$CONFIG_FILE"
+                printf '  - name: %s-%s\n    type: %s\n    port: %s\n    listen: %s\n' "$config_type" "$port" "$config_type" "$port" "$listener_bind" >> "$CONFIG_FILE"
                 if [[ -n "$proxy_user" ]]; then
                     printf '    users:\n      - username: %s\n        password: %s\n' "$user_yaml" "$pass_yaml" >> "$CONFIG_FILE"
                 fi
@@ -738,10 +743,12 @@ EOF
 generate_config_files() {
     local config_type="$1" start_port="$2" port_count="$3" uuid="$4" ws_path="$5"
     local proxy_user="$6" proxy_pass="$7" tls_domain="${8:-}"
-    local timestamp share_dir share_file tmp_import i port link userinfo vmess_json vmess_base64
+    local timestamp share_dir share_file tmp_import i port link userinfo vmess_json vmess_base64 share_host
     timestamp=$(date +%Y%m%d_%H%M%S)
     share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
     install -d -m 0700 "$share_dir" "$share_dir/json" "$share_dir/clients" "$share_dir/qrcodes" "$share_dir/import"
+    share_host="$PUBLIC_IPV4"
+    if [[ ( "$config_type" == "socks" || "$config_type" == "http" ) && -z "$proxy_user" ]]; then share_host="127.0.0.1"; fi
     share_file="$share_dir/${config_type}_config.txt"
     tmp_import="$share_dir/import/import_links.txt"
     : > "$tmp_import"
@@ -749,7 +756,7 @@ generate_config_files() {
         echo "=== Mihomo ${config_type^^} 配置信息 ==="
         echo "生成时间: $(date)"
         echo "协议类型: $config_type"
-        echo "服务器 IPv4: $PUBLIC_IPV4"
+        echo "服务器地址: $share_host"
         echo "出站策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)"
         [[ -n "$tls_domain" ]] && echo "TLS SNI: $tls_domain"
         echo ""
@@ -770,15 +777,15 @@ generate_config_files() {
                 if [[ -n "$proxy_user" ]]; then
                     local eu ep
                     eu=$(jq -nr --arg v "$proxy_user" '$v|@uri'); ep=$(jq -nr --arg v "$proxy_pass" '$v|@uri')
-                    link="socks5h://$eu:$ep@$PUBLIC_IPV4:$port"
-                else link="socks5h://$PUBLIC_IPV4:$port"; fi
+                    link="socks5h://$eu:$ep@$share_host:$port"
+                else link="socks5h://$share_host:$port"; fi
                 ;;
             http)
                 if [[ -n "$proxy_user" ]]; then
                     local eu ep
                     eu=$(jq -nr --arg v "$proxy_user" '$v|@uri'); ep=$(jq -nr --arg v "$proxy_pass" '$v|@uri')
-                    link="http://$eu:$ep@$PUBLIC_IPV4:$port"
-                else link="http://$PUBLIC_IPV4:$port"; fi
+                    link="http://$eu:$ep@$share_host:$port"
+                else link="http://$share_host:$port"; fi
                 ;;
             shadowsocks)
                 userinfo=$(printf 'chacha20-ietf-poly1305:%s' "$proxy_pass" | base64 -w 0 | tr '+/' '-_' | tr -d '=\n')
