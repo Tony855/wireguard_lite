@@ -168,12 +168,17 @@ def run(args: argparse.Namespace) -> int:
         transaction_id = JOURNAL.create(journal_dir, args.service_id)
         transaction_phase = "prepared"
         snapshot_dir = journal_dir / f"{transaction_id}.snapshots"
-        snapshot_metadata = SNAPSHOT.create_snapshot(snapshot_dir, {
+        transaction_artifacts = {
             "config": args.config_file,
             "allocator": defaults["state_file"],
             "client_export": args.export_dir / args.service_id,
-        })
+        }
+        snapshot_metadata = SNAPSHOT.create_snapshot(snapshot_dir, transaction_artifacts)
         JOURNAL.attach_snapshots(journal_dir, transaction_id, snapshot_metadata)
+
+        def record_ownership_checkpoint(phase: str) -> None:
+            fingerprints = SNAPSHOT.fingerprint_artifacts(transaction_artifacts)
+            JOURNAL.record_checkpoint(journal_dir, transaction_id, phase, fingerprints)
         # An existing stable allocation belongs to the pre-transaction state.
         # Never release it if this attempt later fails.
         prior_allocations = ALLOCATOR._load(defaults["state_file"])["allocations"]
@@ -184,6 +189,7 @@ def run(args: argparse.Namespace) -> int:
         )
         JOURNAL.transition(journal_dir, transaction_id, "allocated")
         transaction_phase = "allocated"
+        record_ownership_checkpoint("allocated")
         with tempfile.NamedTemporaryFile(prefix="socks5-model-", suffix=".json", dir=defaults["state_file"].parent, delete=False) as stream:
             model_path = Path(stream.name)
         write_model(model_path, defaults, port)
@@ -207,6 +213,7 @@ def run(args: argparse.Namespace) -> int:
         keep_allocation = True
         JOURNAL.transition(journal_dir, transaction_id, "core_applied")
         transaction_phase = "core_applied"
+        record_ownership_checkpoint("core_applied")
         export_env = env.copy()
         export_env.update({"SOCKS_USERNAME": defaults["username"], "SOCKS_PASSWORD": defaults["password"]})
         exporter = subprocess.run([
@@ -221,6 +228,7 @@ def run(args: argparse.Namespace) -> int:
             return exporter.returncode
         JOURNAL.transition(journal_dir, transaction_id, "exports_published")
         transaction_phase = "exports_published"
+        record_ownership_checkpoint("exports_published")
         JOURNAL.transition(journal_dir, transaction_id, "committed")
         transaction_phase = "committed"
         print(f"SOCKS5 service provisioned: id={args.service_id} port={port}")
