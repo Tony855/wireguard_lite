@@ -70,7 +70,8 @@ def _read_record(path: Path) -> dict:
     if allocator_delta is not None:
         before_port = allocator_delta.get("before_port") if isinstance(allocator_delta, dict) else "invalid"
         after_port = allocator_delta.get("after_port") if isinstance(allocator_delta, dict) else "invalid"
-        if (not isinstance(allocator_delta, dict)
+        if (("snapshots" not in record or phase not in {"allocated", "core_applied", "exports_published", "recovery_required", "committed", "rolled_back"})
+                or not isinstance(allocator_delta, dict)
                 or allocator_delta.get("service_id") != service_id
                 or not isinstance(allocator_delta.get("state_file"), str)
                 or not Path(allocator_delta["state_file"]).is_absolute()
