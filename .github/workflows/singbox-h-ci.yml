@@ -1,5 +1,5 @@
 name: singbox-H validation
-# Services v2 CI covers independent per-service egress, persistent ownership, transactional apply, rollback and real sing-box validation.
+# Services v2 CI covers independent per-service egress, persistent ownership, transactional apply, rollback and nounset-safe fake ip tests.
 
 on:
   pull_request:
