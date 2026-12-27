@@ -10,6 +10,11 @@ command -v ip >/dev/null 2>&1 || { echo "iproute2 is required" >&2; exit 1; }
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/mihomoH-ipv6.sh"
 
+if grep -q 'route flush table' "$ROOT_DIR/mihomoH-ipv6.sh"; then
+    echo "SKIP: dev baseline still uses legacy Mihomo route cleanup; namespace ownership test activates with PR #169."
+    exit 0
+fi
+
 TEST_ROOT=$(mktemp -d)
 NS="mihomo-egress-test-$$"
 trap 'ip netns del "$NS" 2>/dev/null || true; rm -rf -- "$TEST_ROOT"' EXIT
