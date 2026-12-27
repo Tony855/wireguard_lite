@@ -985,6 +985,14 @@ config_mihomo() {
         rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：暂存配置回滚失败，需要人工检查"
         return 1
     fi
+    if [[ -n "$staged_tls_cert" ]]; then
+        if ! sed -i "s|$staged_tls_cert|$CONFIG_DIR/server.crt|g" "$staged_config" ||
+           ! sed -i "s|$staged_tls_key|$CONFIG_DIR/server.key|g" "$staged_config"; then
+            log_error "无法将已验证配置中的 TLS 暂存路径切换为正式路径"
+            rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：TLS 路径切换回滚失败，需要人工检查"
+            return 1
+        fi
+    fi
     if ! prepare_egress "$START_PORT" "$PORT_COUNT"; then
         log_error "出口路由应用失败；尝试恢复原有出口资源"
         rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：出口资源回滚失败，请检查 mihomo-egress.service 与 IPv6 rule/route"
@@ -1026,8 +1034,7 @@ config_mihomo() {
     }
     if ! systemctl restart mihomo.service || ! systemctl is-active --quiet mihomo.service; then
         log_error "Mihomo 重启/健康检查失败；正在恢复上一个配置与出口资源"
-        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：事务回滚失败，需要人工检查"
-        rm -rf -- "$stage_dir" "$snapshot_dir"
+        rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：事务回滚失败，需要人工检查"
         return 1
     fi
     rm -rf -- "$stage_dir" "$snapshot_dir"
