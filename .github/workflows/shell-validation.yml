@@ -64,7 +64,7 @@ jobs:
           digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "https://github.com/MetaCubeX/mihomo/releases/download/$tag/$asset" -o "$RUNNER_TEMP/mihomo.gz"
-          printf '%s  %s\\n' "${digest#sha256:}" "$RUNNER_TEMP/mihomo.gz" | sha256sum -c -
+          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/mihomo.gz" | sha256sum -c -
           gzip -dc "$RUNNER_TEMP/mihomo.gz" > "$RUNNER_TEMP/mihomo"
           chmod 0755 "$RUNNER_TEMP/mihomo"
 
