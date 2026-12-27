@@ -264,7 +264,7 @@ egress_state_has() {
 }
 
 check_egress_resource_conflicts() {
-    local count="$1" i mark mark_hex prio table rules routes
+    local count="$1" i mark mark_hex prio table rules routes route_defaults route_line state_line old_mark old_prio old_table old_dev old_addr old_gw
     if [[ -r "$EGRESS_STATE_FILE" ]] && awk -F'|' -v base="$EGRESS_MARK_BASE" -v count="$count" 'NF != 6 || $1 < base || $1 >= base + count {stale=1} END {exit(stale ? 0 : 1)}' "$EGRESS_STATE_FILE"; then
         log_error "现有出口资源数量大于本次配置；请先执行安全卸载清理旧出口规则，再重新配置，避免遗留路由"
         return 1
@@ -284,9 +284,33 @@ check_egress_resource_conflicts() {
             log_error "fwmark $mark 已被其他程序使用，拒绝覆盖"
             return 1
         fi
-        if [[ -n "$routes" ]] && ! egress_state_has 3 "$table"; then
-            log_error "IPv6 路由表 $table 已有路由且不属于本脚本，拒绝清空"
-            return 1
+        if [[ -n "$routes" ]]; then
+            if ! egress_state_has 3 "$table"; then
+                log_error "IPv6 路由表 $table 已有路由且不属于本脚本，拒绝覆盖"
+                return 1
+            fi
+            state_line=$(awk -F'|' -v t="$table" '$3 == t { print; found=1 } END { if (!found) exit 1 }' "$EGRESS_STATE_FILE") || {
+                log_error "出口资源清单缺少路由表 $table 的完整归属记录"
+                return 1
+            }
+            IFS='|' read -r old_mark old_prio old_table old_dev old_addr old_gw <<< "$state_line"
+            [[ "$old_mark" == "$mark" && "$old_prio" == "$prio" && "$old_table" == "$table" &&
+               -n "$old_dev" && "$old_addr" =~ ^[0-9a-fA-F:]+$ ]] || {
+                log_error "出口资源清单中的路由表 $table 元组与当前分配不一致"
+                return 1
+            }
+            route_defaults=$(ip -6 route show table "$table" default) || return 1
+            if [[ -n "$route_defaults" ]]; then
+                while IFS= read -r route_line; do
+                    [[ -n "$route_line" ]] || continue
+                    if [[ "$route_line" != *"dev $old_dev"* || "$route_line" != *"src $old_addr"* ]] ||
+                       [[ -n "$old_gw" && "$route_line" != *"via $old_gw"* ]] ||
+                       [[ -z "$old_gw" && "$route_line" == *"via "* ]]; then
+                        log_error "IPv6 路由表 $table 的 default route 与资源清单不一致，拒绝覆盖"
+                        return 1
+                    fi
+                done <<< "$route_defaults"
+            fi
         fi
     done
 }
