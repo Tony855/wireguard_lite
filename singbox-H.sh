@@ -1425,6 +1425,39 @@ allocate_services_v2_resources(){
  for ((i=0;i<count;i++)); do log INFO "services-v2[$i] resource mark=${RESOURCE_MARKS[$i]} table=${RESOURCE_TABLES[$i]} priority=${RESOURCE_PRIORITIES[$i]}" >&2; done
  SERVICES_V2_MARKS_JSON="$marks_json"; SERVICES_V2_TABLES_JSON="$tables_json"; SERVICES_V2_PRIORITIES_JSON="$priorities_json"
 }
+prepare_services_v2_egress(){
+ local input="$1" count i mode addr4 addr6 need4 need6 dev4="" gw4="" dev6="" gw6="" mark table prio
+ local -a resolved4=() resolved6=()
+ count=$(jq -er '.services | length' "$input") || die "Unable to count services v2 entries."
+ need4=$(jq -r '[.services[].egress.ipv4_addresses[]?] | length > 0' "$input")
+ need6=$(jq -r '[.services[].egress.ipv6_addresses[]?] | length > 0' "$input")
+ if [[ "$need4" == true ]]; then detect_default 4 || die "IPv4 default route is unavailable for services v2 egress."; dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; fi
+ if [[ "$need6" == true ]]; then detect_default 6 || die "IPv6 default route is unavailable for services v2 egress."; dev6="$DEFAULT_DEV"; gw6="$DEFAULT_GW"; fi
+ EGRESS_OWNED_ENTRIES=()
+ for ((i=0;i<count;i++)); do
+   mode=$(jq -er --argjson i "$i" '.services[$i].egress.mode' "$input")
+   addr4=$(jq -r --argjson i "$i" '.services[$i].egress.ipv4_addresses[0] // ""' "$input")
+   addr6=$(jq -r --argjson i "$i" '.services[$i].egress.ipv6_addresses[0] // ""' "$input")
+   mark="${RESOURCE_MARKS[$i]}"; table="${RESOURCE_TABLES[$i]}"; prio="${RESOURCE_PRIORITIES[$i]}"
+   resolved4=(); resolved6=()
+   if [[ -n "$addr4" ]]; then
+     collect_addresses 4 "$addr4" "$dev4" resolved4 || die "Service index $i IPv4 source address is not assigned to the physical egress interface."
+     ((${#resolved4[@]} == 1)) || die "Service index $i must resolve to exactly one IPv4 source address."
+     EGRESS_OWNED_ENTRIES+=("4|$mark|$table|$prio|$gw4|$dev4|${resolved4[0]}")
+   fi
+   if [[ -n "$addr6" ]]; then
+     collect_addresses 6 "$addr6" "$dev6" resolved6 || die "Service index $i IPv6 source address is not assigned to the physical egress interface."
+     ((${#resolved6[@]} == 1)) || die "Service index $i must resolve to exactly one IPv6 source address."
+     EGRESS_OWNED_ENTRIES+=("6|$mark|$table|$prio|$gw6|$dev6|${resolved6[0]}")
+   fi
+   [[ "$mode" == auto && ( -n "$addr4" || -n "$addr6" ) || "$mode" != auto ]] || die "Service index $i auto egress has no source address."
+ done
+ PORT_COUNT="$count"
+ EGRESS_PREBUILT_OWNED=true
+ EGRESS_MODE=dual
+ INBOUND_TYPE=""; OUTBOUND_TYPE=""
+ prepare_egress
+}
 build_services_v2_config(){
  local input="$1" output="$2" marks_json="$3" tables_json="$4" priorities_json="$5"
  python3 - "$SCRIPT_DIR" "$input" "$output" "$marks_json" "$tables_json" "$priorities_json" <<'PY'
