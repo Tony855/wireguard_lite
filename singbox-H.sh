@@ -1624,7 +1624,7 @@ main(){
    if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
      trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
      need python3; need jq
-     validate_services_v2_json "$2" || return 2
+     validate_services_v2_json "$2" >&2 || return 2
      CONFIG_FILE="$PREVIEW_DIR/config.json"
      build_services_v2_config "$2" "$CONFIG_FILE" || die "Services v2 config synthesis failed; no host state was changed."
      "$BIN" check -c "$CONFIG_FILE" || die "sing-box rejected the synthesized services v2 config; no host state was changed."
