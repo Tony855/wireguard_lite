@@ -257,7 +257,7 @@ exec "$REAL_PYTHON3" "$@"
         env.update({
             "SINGBOX_H_TEST_MODE": "1",
             "SINGBOX_H_TEST_ROOT": str(self.root),
-            "SINGBOX_H_BIN": str(self.fake_singbox),
+            "SINGBOX_H_BIN": str(self.apply_binary_inside_root()),
             "SINGBOX_H_CONFIG_DIR": str(self.root / "etc" / "singbox-H"),
             "SINGBOX_H_CONFIG_FILE": str(self.root / "etc" / "singbox-H" / "config.json"),
             "SINGBOX_H_SERVICE_FILE": str(self.root / "systemd" / "singbox-H.service"),
