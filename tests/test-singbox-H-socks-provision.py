@@ -45,12 +45,12 @@ PY
         self.bin.mkdir()
         systemctl = self.bin / "systemctl"
         systemctl.write_text(
-            '#!/usr/bin/env bash\\n'
-            'case "$1" in\\n'
-            '  is-active) case "$2" in *egress.timer) echo inactive;; *) echo active;; esac ;;\\n'
-            '  is-enabled) echo enabled ;;\\n'
-            '  *) exit 1 ;;\\n'
-            'esac\\n',
+            '#!/usr/bin/env bash\n'
+            'case "$1" in\n'
+            '  is-active) case "$2" in *egress.timer) echo inactive;; *) echo active;; esac ;;\n'
+            '  is-enabled) echo enabled ;;\n'
+            '  *) exit 1 ;;\n'
+            'esac\n',
             encoding="utf-8",
         )
         systemctl.chmod(0o755)
