@@ -1401,6 +1401,77 @@ uninstall(){
  release_apply_lock
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
+# Services v2 synthesis is preview-only until B5 transactional per-service routing is complete.
+build_services_v2_config(){
+ local input="$1" output="$2"
+ python3 - "$SCRIPT_DIR" "$input" "$output" "$MARK_BASE" <<'PY'
+import importlib.util, json, sys
+from pathlib import Path
+root, source, destination, mark_base = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4])
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("unable to load " + name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+model_module = load("singbox_h_v2_model", root / "scripts/singbox-H-config-model.py")
+renderer = load("singbox_h_v2_renderer", root / "scripts/singbox-H-config-renderer.py")
+data = json.loads(source.read_text(encoding="utf-8"))
+inbounds, outbounds, rules, endpoints = [], [], [], []
+first_egress = None
+for index, service in enumerate(data["services"]):
+    egress = service["egress"]
+    if first_egress is None:
+        first_egress = egress
+    elif egress != first_egress:
+        raise ValueError("per-service egress is not supported until B5; all services must use identical egress settings")
+    inbound = service["inbound"]
+    v1 = {
+        "model_version": 1,
+        "inbound": {
+            "protocol": inbound["protocol"], "listen_address": inbound["listen_address"],
+            "start_port": inbound["listen_port"], "port_count": 1, "options": inbound["options"],
+        },
+        "outbound": service["outbound"],
+        "egress": egress,
+    }
+    if "public_ipv4" in data:
+        v1["public_ipv4"] = data["public_ipv4"]
+    normalized = model_module.validate_model(v1)
+    fragments = renderer.render_protocol_objects(normalized)
+    sid = service["id"]
+    mark = mark_base + index
+    for item in fragments["inbounds"]:
+        item["tag"] = f"in-{sid}"
+        inbounds.append(item)
+    if fragments["endpoints"]:
+        raise ValueError("WireGuard endpoints are not supported in services v2")
+    outbound = dict(fragments["outbound_template"])
+    outbound["tag"] = f"out-{sid}"
+    outbound["routing_mark"] = mark
+    if egress["mode"] in ("ipv4", "dual") and egress["ipv4_addresses"]:
+        outbound["inet4_bind_address"] = egress["ipv4_addresses"][index % len(egress["ipv4_addresses"])]
+    if egress["mode"] in ("ipv6", "dual") and egress["ipv6_addresses"]:
+        outbound["inet6_bind_address"] = egress["ipv6_addresses"][index % len(egress["ipv6_addresses"])]
+    outbounds.append(outbound)
+    if egress["mode"] == "ipv4":
+        rules.append({"inbound": [f"in-{sid}"], "ip_version": 6, "action": "reject"})
+    elif egress["mode"] == "ipv6":
+        rules.append({"inbound": [f"in-{sid}"], "ip_version": 4, "action": "reject"})
+    rules.append({"inbound": [f"in-{sid}"], "action": "route", "outbound": f"out-{sid}"})
+config = {
+    "log": {"level": "info", "timestamp": True},
+    "inbounds": inbounds,
+    "endpoints": endpoints,
+    "outbounds": outbounds + [{"type": "block", "tag": "block"}],
+    "route": {"rules": rules, "final": "block", "auto_detect_interface": False},
+}
+destination.write_text(json.dumps(config, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+PY
+}
+
 # Services v2 remains validation-only until the full multi-listener apply path is complete.
 validate_services_v2_json(){
  local input="$1" tmpdir model_file
@@ -1452,6 +1523,7 @@ if not isinstance(services, list) or not 1 <= len(services) <= 100:
     fail("services must contain 1..100 service objects")
 
 ids, ports = set(), set()
+first_egress = None
 for index, raw in enumerate(services):
     label = "services[" + str(index) + "]"
     service = exact_object(raw, {"id", "inbound", "outbound", "egress"}, label)
@@ -1487,6 +1559,10 @@ for index, raw in enumerate(services):
 
     egress = exact_object(service["egress"],
         {"mode", "ipv4_addresses", "ipv6_addresses"}, label + ".egress")
+    if first_egress is None:
+        first_egress = egress
+    elif egress != first_egress:
+        fail("per-service egress is not supported until B5; all services must use identical egress settings")
     v1 = {
         "model_version": 1,
         "inbound": {
@@ -1542,14 +1618,21 @@ main(){
  if [[ "${1:-}" == --preview-json ]]; then
    [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
    need python3; need jq
-   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
-     die "Services v2 is validate-only in this stage; preview/apply is not yet implemented."
-   fi
-   local normalized_model preview_dir CONFIG_MODEL_FILE="$2"
-   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    BIN="${3:-$BIN}"
    [[ -x "$BIN" ]] || die "Preview requires an executable sing-box binary; pass it as the third argument."
    PREVIEW_DIR=$(mktemp -d); chmod 0700 "$PREVIEW_DIR"
+   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
+     trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
+     need python3; need jq
+     validate_services_v2_json "$2" || return 2
+     CONFIG_FILE="$PREVIEW_DIR/config.json"
+     build_services_v2_config "$2" "$CONFIG_FILE" || die "Services v2 config synthesis failed; no host state was changed."
+     "$BIN" check -c "$CONFIG_FILE" || die "sing-box rejected the synthesized services v2 config; no host state was changed."
+     cat "$CONFIG_FILE"
+     return 0
+   fi
+   local normalized_model preview_dir CONFIG_MODEL_FILE="$2"
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
    CONFIG_DIR="$PREVIEW_DIR/etc"; CONFIG_FILE="$CONFIG_DIR/config.json"
    SERVICE="$PREVIEW_DIR/systemd/singbox-H.service"
