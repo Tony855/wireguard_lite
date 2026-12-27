@@ -57,6 +57,7 @@ class ConfigModelTests(unittest.TestCase):
 
     def test_rejects_unsupported_protocol(self):
         self.assert_invalid(lambda m: m["inbound"].update({"protocol": "ssh"}), "protocol is unsupported")
+        self.assert_invalid(lambda m: m["inbound"].update({"protocol": "mixed"}), "protocol is unsupported")
 
     def test_rejects_boolean_as_port(self):
         self.assert_invalid(lambda m: m["inbound"].update({"start_port": True}), "integer from 1 to 65535")

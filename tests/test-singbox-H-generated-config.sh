@@ -40,9 +40,9 @@ OUTBOUND_TYPE=direct
 START_PORT=21080
 PORT_COUNT=1
 
-for INBOUND_TYPE in mixed socks http vmess vless shadowsocks trojan hysteria2 tuic anytls; do
+for INBOUND_TYPE in socks http vmess vless shadowsocks trojan hysteria2 tuic anytls; do
   case "$INBOUND_TYPE" in
-    mixed|socks|http) answers=$'n\n' ;;
+    socks|http) answers=$'n\n' ;;
     vmess) answers=$'bf000d23-0752-40b4-affe-68f7707a9661\n\n' ;;
     vless) answers=$'bf000d23-0752-40b4-affe-68f7707a9661\n\n'"$tmp/cert.pem"$'\n'"$tmp/key.pem"$'\n' ;;
     shadowsocks) answers=$'\na-schema-test-password\n' ;;
@@ -60,9 +60,9 @@ done
 # one another's interactive answers.
 build_inbound(){
   jq -n --arg tag "in-$2" --argjson port "$2" \
-    '{type:"mixed",tag:$tag,listen:"127.0.0.1",listen_port:$port}'
+    '{type:"socks",tag:$tag,listen:"127.0.0.1",listen_port:$port}'
 }
-INBOUND_TYPE=mixed
+INBOUND_TYPE=socks
 START_PORT=22080
 for OUTBOUND_TYPE in socks http shadowsocks vmess vless trojan hysteria2 tuic anytls; do
   case "$OUTBOUND_TYPE" in

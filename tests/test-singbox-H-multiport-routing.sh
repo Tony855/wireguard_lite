@@ -7,7 +7,7 @@ trap 'rm -rf "$TMP"' EXIT
 source "$SCRIPT"
 CONFIG_FILE="$TMP/config.json"
 BIN=/bin/true
-INBOUND_TYPE=mixed
+INBOUND_TYPE=socks
 OUTBOUND_TYPE=direct
 START_PORT=30000
 PORT_COUNT=3

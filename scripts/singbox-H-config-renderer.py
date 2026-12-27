@@ -49,7 +49,7 @@ def _inbound(protocol: str, options: dict, listen: str, port: int) -> dict:
         "type": protocol, "tag": tag, "listen": listen, "listen_port": port,
     }
     configured_users = options.get("users")
-    if protocol in {"mixed", "socks", "http"}:
+    if protocol in {"socks", "http"}:
         if configured_users is not None:
             obj["users"] = [
                 {"username": user["username"], "password": user["password"]}
