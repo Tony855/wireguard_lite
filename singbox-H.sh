@@ -279,7 +279,7 @@ allocate_proxy_resources(){
  local count="$1" families="$2" payload i
  payload=$(python3 "$SCRIPT_DIR/scripts/singbox-H-resource-allocator.py" \
    --count "$count" --families "$families" \
-   --owned-file "$STATE_DIR/egress-owned.tsv" \
+   --owned-file "${SINGBOX_H_RESOURCE_OWNED_FILE:-$STATE_DIR/egress-owned.tsv}" \
    --rt-tables-file "${RT_TABLES_FILE:-/etc/iproute2/rt_tables}") || die "Unable to allocate collision-free proxy routing resources; no live configuration was changed."
  RESOURCE_MARKS=()
  RESOURCE_TABLES=()
