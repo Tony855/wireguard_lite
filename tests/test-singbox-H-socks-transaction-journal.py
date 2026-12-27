@@ -310,5 +310,28 @@ class TransactionJournalTests(unittest.TestCase):
         self.assertNotIn("username", raw.lower())
 
 
+    def test_rejects_duplicate_top_level_and_nested_json_keys(self):
+        txid = JOURNAL.create(self.directory, "tenant-duplicate-keys")
+        record_path = self.directory / f"{txid}.json"
+        valid = record_path.read_text(encoding="utf-8")
+
+        duplicate_top_level = valid.replace(
+            '"version": 1', '"version": 1, "version": 1', 1
+        )
+        record_path.write_text(duplicate_top_level, encoding="utf-8")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL._read_record(record_path)
+
+        prefix, events = valid.split('"events": [', 1)
+        duplicate_nested = prefix + '"events": [' + events.replace(
+            '"phase": "prepared"',
+            '"phase": "prepared", "phase": "prepared"',
+            1,
+        )
+        record_path.write_text(duplicate_nested, encoding="utf-8")
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL._read_record(record_path)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
