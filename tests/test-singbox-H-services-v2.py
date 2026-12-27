@@ -146,14 +146,13 @@ exec "$REAL_PYTHON3" "$@"
         defaults = self.root / "etc" / "singbox-H" / "socks-defaults.sh"
         defaults.parent.mkdir(parents=True, exist_ok=True)
         port_state = self.root / "var" / "lib" / "singbox-H" / "socks-ports.json"
-        defaults.write_text(
-            "SOCKS_USERNAME=global-user\\n"
-            "SOCKS_PASSWORD=global-password\\n"
-            "SOCKS_PORT_START=24000\\n"
-            "SOCKS_PORT_END=24010\\n"
-            "SOCKS_LISTEN_ADDRESS=127.0.0.1\\n"
-            f"SOCKS_PORT_STATE_FILE={port_state}\\n"
-        )
+        defaults.write_text(f"""SOCKS_USERNAME=global-user
+SOCKS_PASSWORD=global-password
+SOCKS_PORT_START=24000
+SOCKS_PORT_END=24010
+SOCKS_LISTEN_ADDRESS=127.0.0.1
+SOCKS_PORT_STATE_FILE={port_state}
+""")
         return defaults, self.root / "var" / "lib" / "singbox-H" / "client-exports"
 
     def run_socks(self, command):
@@ -176,8 +175,12 @@ exec "$REAL_PYTHON3" "$@"
             "SINGBOX_H_SOCKS_EXPORT_DIR": str(export_root),
             "IP_TEST_APPLY": "1",
         })
-        return subprocess.run(["bash", str(SCRIPT), *command, str(defaults), str(export_root)],
-                              text=True, capture_output=True, env=env, timeout=90)
+        args = ["bash", str(SCRIPT), *command]
+        if command[0] == "--socks-inventory-v2":
+            args.append(str(defaults))
+        else:
+            args.extend([str(defaults), str(export_root)])
+        return subprocess.run(args, text=True, capture_output=True, env=env, timeout=120)
     def run_script(self, command):
         return subprocess.run(
             ["bash", str(SCRIPT), command, str(self.model), str(self.fake_singbox)],
