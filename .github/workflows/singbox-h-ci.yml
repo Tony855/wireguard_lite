@@ -1,5 +1,5 @@
 name: singbox-H validation
-# Services v2 CI covers migration, global-credential SOCKS5 lifecycle including final-service cleanup, inherited lock handoff and rollback.
+# Services v2 CI covers migration, global-credential SOCKS5 lifecycle, final-service cleanup, empty-manifest validation and rollback.
 
 on:
   pull_request:
