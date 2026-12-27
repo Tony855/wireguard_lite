@@ -2016,6 +2016,7 @@ main(){
       return $?
    fi
    root
+   [[ ! -f "$STATE_DIR/services-v2.json" ]] || die "A services-v2 manifest is active; refusing an implicit downgrade to v1. Use a reviewed v2 model or uninstall before switching formats."
    need python3
    local normalized_model CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || die "JSON configuration validation failed; no system changes were made."
@@ -2025,12 +2026,8 @@ main(){
    EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
    PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
    export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
-   if main --model-json < <(printf '%s' "$normalized_model"); then
-     rm -f -- "$STATE_DIR/services-v2.json"
-     return 0
-   else
-     return $?
-   fi
+   main --model-json < <(printf '%s' "$normalized_model")
+   return $?
  fi
  case "${1:-}" in
    --version) echo "$VERSION"; return;;
