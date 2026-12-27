@@ -131,10 +131,20 @@ jobs:
           tag="$(jq -r .tag_name <<<"$release_json")"
           version="${tag#v}"
           asset="sing-box-${version}-linux-amd64.tar.gz"
+          asset_api_url="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .url' <<<"$release_json")"
           digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
+          [[ "$asset_api_url" == https://api.github.com/repos/SagerNet/sing-box/releases/assets/* ]]
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          curl -fL --retry 5 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset" -o "$RUNNER_TEMP/sing-box.tar.gz"
-          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
+          download_and_verify() {
+            local url="$1"
+            curl -fL --retry 3 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "$url" -o "$RUNNER_TEMP/sing-box.tar.gz.tmp" || { rm -f "$RUNNER_TEMP/sing-box.tar.gz.tmp"; return 1; }
+            printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz.tmp" | sha256sum -c - >/dev/null || { rm -f "$RUNNER_TEMP/sing-box.tar.gz.tmp"; return 1; }
+            mv "$RUNNER_TEMP/sing-box.tar.gz.tmp" "$RUNNER_TEMP/sing-box.tar.gz"
+          }
+          if ! download_and_verify "$asset_api_url"; then
+            echo "GitHub release asset API download failed verification; trying the browser download URL."
+            download_and_verify "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset"
+          fi
           mkdir -p "$RUNNER_TEMP/sing-box"
           tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/sing-box"
           binary="$(find "$RUNNER_TEMP/sing-box" -type f -name sing-box -perm -u+x -print -quit)"
