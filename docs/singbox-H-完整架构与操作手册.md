@@ -286,6 +286,15 @@ sudo bash ./singbox-H.sh --preview-json ./services-v2.json /usr/local/bin/singbo
 
 # 正式应用：需要 root，受 apply.lock 保护，失败自动回滚
 sudo bash ./singbox-H.sh --config-json ./services-v2.json
+
+# 非破坏性迁移：输出新文件，不修改 v1 源文件或当前运行配置
+sudo bash ./singbox-H.sh --migrate-v1-json ./legacy-v1.json ./services-v2-migrated.json legacy
+
+# SOCKS5 生命周期：凭证从全局 defaults 文件读取，端口从配置范围自动分配
+sudo bash ./singbox-H.sh --socks-provision-v2 socks-main proxy.example.com
+sudo bash ./singbox-H.sh --socks-export-v2 socks-main proxy.example.com
+sudo bash ./singbox-H.sh --socks-inventory-v2
+sudo bash ./singbox-H.sh --socks-release-v2 socks-main
 ```
 
 ### 14.4 资源分配与配置合成（B3a/B3b 已完成）
@@ -323,8 +332,36 @@ sudo bash ./singbox-H.sh --config-json ./services-v2.json
 - 通用 WireGuard Lite shell validation run `52092162583`：completed / success。
 - CI 使用真实下载的 sing-box 二进制验证候选配置；apply/rollback 的主机操作使用隔离测试 root 和 fake systemctl/ip，不等同真实 Debian 13 服务器验收。
 
-### 14.7 剩余边界
+### 14.7 B6：v1 显式迁移与 SOCKS5 多服务生命周期（已实现并通过 CI）
 
-- B6：显式 v1→v2 migration 命令/流程，以及 SOCKS5 多 service 用户、端口、凭证导出和 inventory 生命周期整合。
-- Debian 13 真实主机验收尚未完成；不得把容器兼容测试当作生产主机验收。
-- 在 B6 与真实主机验收完成前，PR 不合并；最终只合并到 dev。
+**v1 → v2 显式迁移**
+- `--migrate-v1-json INPUT OUTPUT SERVICE_ID` 只生成新的 v2 文件，不应用、不替换当前运行配置，也不覆盖输入或已存在的输出文件。
+- v1 的连续 `port_count` 会拆分为多个 service；生成 ID 为 `SERVICE_ID-PORT`，单端口则使用原 ID。
+- 不迁移 WireGuard inbound；每个地址族超过一个源地址、或 auto egress 没有明确源地址时拒绝迁移，避免丢失/猜测网络配置。
+- 迁移结果会重新执行 services v2 schema、model validator 和 renderer 验证。人工检查输出后，再用 `--config-json OUTPUT` 正式应用。
+- 若当前 state 中已有 `services-v2.json`，v1 `--config-json` 会拒绝隐式降级，避免活动 v2 manifest 与 v1 配置不一致。
+
+**SOCKS5 生命周期**
+- 全局凭证文件默认：`/etc/singbox-H/socks-defaults.sh`；权限应为 root-only（0600）。
+- 支持字段：`SOCKS_USERNAME`、`SOCKS_PASSWORD`、`SOCKS_PORT_START`、`SOCKS_PORT_END`、`SOCKS_LISTEN_ADDRESS`、`SOCKS_PORT_STATE_FILE`。
+- 所有 SOCKS5 service 使用相同的全局 username/password；不为每个 service 生成独立凭证。
+- `--socks-provision-v2 ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]`：自动分配端口，新增或幂等更新指定 SOCKS service，应用整个 v2 manifest，并导出客户端文件。
+- `--socks-export-v2 ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]`：重新导出 sing-box、Mihomo YAML 和 SOCKS5 URI 客户端文件。
+- `--socks-inventory-v2 [DEFAULTS_FILE]`：只读列出 service ID、监听地址/端口、egress 和端口登记状态，不输出凭证。
+- `--socks-release-v2 ID [DEFAULTS_FILE] [EXPORT_DIR]`：从 manifest 移除指定 SOCKS service，事务应用剩余服务，释放端口登记并清理该 service 的导出目录。
+- 释放最后一个 proxy service 时，系统停止并禁用 sing-box/egress units，清理本程序拥有的 routes/rules，移除活动 config/runtime/units，并保留空的 v2 manifest，便于后续重新 provision。
+- provisioning/export/release 通过同一个 apply.lock 交接，端口分配、v2 apply 和客户端导出期间不会并发修改服务清单。
+
+### 14.8 最新自动化验收与剩余边界
+
+最新验收 HEAD `74e90eef6f0526ff326ff82f43ae9635d540b73b`：
+- singbox-H validation run `52094047599`：completed / success。
+- Debian 12、Debian 13、Ubuntu 22.04、Ubuntu 24.04 compatibility jobs：全部 success。
+- 专项测试覆盖 v1 多端口迁移、auto egress 无源地址拒绝、SOCKS5 多 service provision/export/inventory/release、最后一个 SOCKS5 service 释放后的空 manifest 与资源清理。
+- 同一专项测试覆盖 services v2 正式 apply 成功和模拟主服务重启失败时 config、ownership ledger、runtime、units、IPv4/IPv6 routes/rules 全量回滚。
+- CI 下载真实 sing-box 二进制验证 config；主机变更测试在隔离 test root 和 fake systemctl/ip 中运行，不等同真实 Debian 13 服务器验收。
+
+仍未完成：
+- Debian 13 真实主机验收：检查真实内核 policy rules/routes、持久化、重启恢复、失败回滚和卸载资源归属。
+- 每 service 独立物理网卡/gateway 选择及独立 egress health probe 不在当前 B5 交付范围；目前每个地址族使用主机默认 gateway/device，各 service 独立源地址和 MARK/table/priority。
+- 完成真实主机验收后，PR 才合并到 `dev`；不合并 `main`。
