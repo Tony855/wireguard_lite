@@ -1,5 +1,5 @@
 name: singbox-H validation
-# Services v2 CI covers batch allocation, independent egress, transactional apply, rollback and real sing-box validation (including isolated host-state tests).
+# Services v2 CI covers batch allocation, independent egress, service-owned ledger records, transactional apply, rollback and real sing-box validation.
 
 on:
   pull_request:
