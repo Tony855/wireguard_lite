@@ -238,6 +238,9 @@ exec "$REAL_PYTHON3" "$@"
         config_path = self.root / "etc" / "singbox-H" / "config.json"
         owned_path = self.root / "var" / "lib" / "singbox-H" / "egress-owned.tsv"
         self.assertTrue(config_path.is_file())
+        manifest_path = self.root / "var" / "lib" / "singbox-H" / "services-v2.json"
+        self.assertTrue(manifest_path.is_file())
+        self.assertEqual(json.loads(manifest_path.read_text())["model_version"], 2)
         config = json.loads(config_path.read_text())
         self.assertEqual([item["tag"] for item in config["inbounds"]], ["in-alpha", "in-beta"])
         owned = owned_path.read_text().splitlines()
@@ -274,6 +277,7 @@ exec "$REAL_PYTHON3" "$@"
                                 text=True, capture_output=True, env=env, timeout=60)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "etc" / "singbox-H" / "config.json").exists())
+        self.assertFalse((self.root / "var" / "lib" / "singbox-H" / "services-v2.json").exists())
         self.assertFalse((self.root / "var" / "lib" / "singbox-H" / "egress-owned.tsv").exists())
         self.assertFalse((self.root / "libexec" / "singbox-H-egress").exists())
         self.assertFalse((self.root / "systemd" / "singbox-H.service").exists())
@@ -282,6 +286,46 @@ exec "$REAL_PYTHON3" "$@"
         self.assertIn("-6 route del", ip_calls)
         self.assertIn("-4 rule del", ip_calls)
         self.assertIn("-6 rule del", ip_calls)
+    def test_v1_migration_splits_multi_port_model_without_touching_source(self):
+        source = self.root / "legacy-v1.json"
+        output = self.root / "migrated-v2.json"
+        legacy = {
+            "model_version": 1,
+            "inbound": {"protocol": "socks", "listen_address": "127.0.0.1", "start_port": 22080,
+                        "port_count": 2, "options": {"username": "global-user", "password": "global-pass"}},
+            "outbound": {"protocol": "direct", "options": {}},
+            "egress": {"mode": "ipv4", "ipv4_addresses": ["1.1.1.1"], "ipv6_addresses": []},
+        }
+        source.write_text(json.dumps(legacy))
+        original = source.read_text()
+        result = subprocess.run(["bash", str(SCRIPT), "--migrate-v1-json", str(source), str(output), "legacy"],
+                                text=True, capture_output=True, env=self.env, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(source.read_text(), original)
+        migrated = json.loads(output.read_text())
+        self.assertEqual(migrated["model_version"], 2)
+        self.assertEqual([item["id"] for item in migrated["services"]], ["legacy-22080", "legacy-22081"])
+        self.assertEqual([item["inbound"]["listen_port"] for item in migrated["services"]], [22080, 22081])
+        self.assertEqual(migrated["services"][0]["inbound"]["options"]["username"], "global-user")
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+
+    def test_v1_migration_refuses_auto_egress_without_explicit_source_address(self):
+        source = self.root / "legacy-auto.json"
+        output = self.root / "must-not-exist.json"
+        legacy = {
+            "model_version": 1,
+            "inbound": {"protocol": "socks", "listen_address": "127.0.0.1", "start_port": 22080,
+                        "port_count": 1, "options": {}},
+            "outbound": {"protocol": "direct", "options": {}},
+            "egress": {"mode": "auto", "ipv4_addresses": [], "ipv6_addresses": []},
+        }
+        source.write_text(json.dumps(legacy))
+        result = subprocess.run(["bash", str(SCRIPT), "--migrate-v1-json", str(source), str(output), "legacy"],
+                                text=True, capture_output=True, env=self.env, timeout=45)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("explicit source address", result.stderr)
+        self.assertFalse(output.exists())
+        self.assertTrue(source.exists())
     def test_unsupported_protocol_is_rejected(self):
         self.write_model([service("alpha", "snell", 21080)])
         result = self.run_script("--preview-json")
