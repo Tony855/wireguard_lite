@@ -336,28 +336,29 @@ EOF
 }
 prepare_egress(){
  local want4=false want6=false i mark table prio addr4 addr6 dev4="" gw4="" dev6="" gw6="" resource_count families
+ local prebuilt="${EGRESS_PREBUILT_OWNED:-false}"
  local -a a4=() a6=()
- case "$EGRESS_MODE" in ipv4) want4=true;; ipv6) want6=true;; dual) want4=true; want6=true;; auto) want4=true; want6=true;; esac
- if detect_default 4; then dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; else want4=false; fi
- if detect_default 6; then dev6="$DEFAULT_DEV"; gw6="$DEFAULT_GW"; else want6=false; fi
- [[ "$EGRESS_MODE" != ipv4 && "$EGRESS_MODE" != ipv6 && "$EGRESS_MODE" != dual ]] || {
-   [[ "$EGRESS_MODE" != ipv4 || -n "$dev4" ]] || die "IPv4 default route is unavailable."
-   [[ "$EGRESS_MODE" != ipv6 || -n "$dev6" ]] || die "IPv6 default route is unavailable."
-   [[ "$EGRESS_MODE" != dual || ( -n "$dev4" && -n "$dev6" ) ]] || die "Dual-stack mode requires both default routes."
- }
- if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || { if [[ "$EGRESS_MODE" == auto ]]; then want4=false; else die "No usable IPv4 egress addresses."; fi; }; fi
- if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || { if [[ "$EGRESS_MODE" == auto ]]; then want6=false; else die "No usable IPv6 egress addresses."; fi; }; fi
- [[ "$want4" == true || "$want6" == true ]] || die "Auto mode found no usable egress address."
- families=""
- [[ "$want4" != true ]] || families=4
- if [[ "$want6" == true ]]; then families="${families:+$families,}6"; fi
- resource_count="$PORT_COUNT"
- if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
-   resource_count=$((PORT_COUNT+1))
- fi
- allocate_proxy_resources "$resource_count" "$families"
- if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
-   WIREGUARD_ROUTING_MARK="${RESOURCE_MARKS[$PORT_COUNT]}"
+ if [[ "$prebuilt" == true ]]; then
+   want4=true; want6=true
+ else
+   case "$EGRESS_MODE" in ipv4) want4=true;; ipv6) want6=true;; dual) want4=true; want6=true;; auto) want4=true; want6=true;; esac
+   if detect_default 4; then dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; else want4=false; fi
+   if detect_default 6; then dev6="$DEFAULT_DEV"; gw6="$DEFAULT_GW"; else want6=false; fi
+   [[ "$EGRESS_MODE" != ipv4 && "$EGRESS_MODE" != ipv6 && "$EGRESS_MODE" != dual ]] || {
+     [[ "$EGRESS_MODE" != ipv4 || -n "$dev4" ]] || die "IPv4 default route is unavailable."
+     [[ "$EGRESS_MODE" != ipv6 || -n "$dev6" ]] || die "IPv6 default route is unavailable."
+     [[ "$EGRESS_MODE" != dual || ( -n "$dev4" && -n "$dev6" ) ]] || die "Dual-stack mode requires both default routes."
+   }
+   if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || { if [[ "$EGRESS_MODE" == auto ]]; then want4=false; else die "No usable IPv4 egress addresses."; fi; }; fi
+   if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || { if [[ "$EGRESS_MODE" == auto ]]; then want6=false; else die "No usable IPv6 egress addresses."; fi; }; fi
+   [[ "$want4" == true || "$want6" == true ]] || die "Auto mode found no usable egress address."
+   families=""
+   [[ "$want4" != true ]] || families=4
+   if [[ "$want6" == true ]]; then families="${families:+$families,}6"; fi
+   resource_count="$PORT_COUNT"
+   if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then resource_count=$((PORT_COUNT+1)); fi
+   allocate_proxy_resources "$resource_count" "$families"
+   if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then WIREGUARD_ROUTING_MARK="${RESOURCE_MARKS[$PORT_COUNT]}"; fi
  fi
  mkdir -p "$(dirname "$EGRESS_SCRIPT")" "$STATE_DIR"
  chmod 0755 "$(dirname "$EGRESS_SCRIPT")"
@@ -365,6 +366,9 @@ prepare_egress(){
    printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
    printf 'OWNED_FILE=%q\n' "$STATE_DIR/egress-owned.tsv"
    printf 'OWNED=()\n'
+   if [[ "$prebuilt" == true ]]; then
+     for entry in "${EGRESS_OWNED_ENTRIES[@]}"; do printf 'OWNED+=(%q)\n' "$entry"; done
+   else
    for ((i=0;i<PORT_COUNT;i++)); do
      mark="${RESOURCE_MARKS[$i]}"; table="${RESOURCE_TABLES[$i]}"; prio="${RESOURCE_PRIORITIES[$i]}"
      if [[ "$want4" == true ]]; then
@@ -391,6 +395,7 @@ prepare_egress(){
        # Keep the endpoint mark fail-closed for IPv6 even when no IPv6 source exists.
        printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio||||dynamic"
      fi
+   fi
    fi
    printf 'CONFIG_FILE=%q\n' "$CONFIG_FILE"
    [[ "$EGRESS_PROBE_FAILURE_THRESHOLD" =~ ^[1-9][0-9]{0,2}$ ]] || die "EGRESS_PROBE_FAILURE_THRESHOLD must be an integer from 1 to 999."
