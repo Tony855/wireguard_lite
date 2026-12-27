@@ -29,11 +29,13 @@ jobs:
       - name: Install validation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck jq
+          sudo apt-get install -y shellcheck jq openssl curl
 
       - name: Bash syntax validation
         run: |
           bash -n mihomoH-ipv6.sh
+          bash -n tests/test-mihomo-ipv6-egress-cleanup.sh
+          bash -n tests/test-mihomo-ipv6-config-generation.sh
           bash -n wireguard-lite.sh
           bash -n wireguard-subnet-SNAT.sh
           bash -n wireguard-subnet-SNAT-v8.1.sh
@@ -48,7 +50,28 @@ jobs:
 
       - name: ShellCheck critical diagnostics
         run: |
-          shellcheck --severity=error mihomoH-ipv6.sh wireguard-lite.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
+          shellcheck --severity=error mihomoH-ipv6.sh tests/test-mihomo-ipv6-egress-cleanup.sh tests/test-mihomo-ipv6-config-generation.sh wireguard-lite.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
+
+      - name: Mihomo IPv6 exact egress ownership cleanup tests
+        run: bash tests/test-mihomo-ipv6-egress-cleanup.sh
+
+      - name: Download pinned Mihomo config validator
+        shell: bash
+        run: |
+          release_json="$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 https://api.github.com/repos/MetaCubeX/mihomo/releases/latest)"
+          tag="$(jq -r .tag_name <<<"$release_json")"
+          asset="mihomo-linux-amd64-${tag}.gz"
+          digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl -fL --retry 5 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "https://github.com/MetaCubeX/mihomo/releases/download/$tag/$asset" -o "$RUNNER_TEMP/mihomo.gz"
+          printf '%s  %s\\n' "${digest#sha256:}" "$RUNNER_TEMP/mihomo.gz" | sha256sum -c -
+          gzip -dc "$RUNNER_TEMP/mihomo.gz" > "$RUNNER_TEMP/mihomo"
+          chmod 0755 "$RUNNER_TEMP/mihomo"
+
+      - name: Generate and validate Mihomo protocol configs
+        env:
+          MIHOMO_TEST_BIN: ${{ runner.temp }}/mihomo
+        run: sudo env MIHOMO_TEST_BIN="$MIHOMO_TEST_BIN" bash tests/test-mihomo-ipv6-config-generation.sh
 
       - name: Network validation regression tests
         run: bash tests/test-network-validation.sh
