@@ -21,18 +21,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOCATOR_PATH = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
 EXPORTER_PATH = ROOT / "scripts" / "singbox-H-socks-client-export.py"
-JOURNAL_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-journal.py"
-SNAPSHOT_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-snapshot.py"
-SNAPSHOT_SPEC = importlib.util.spec_from_file_location("socks_transaction_snapshot", SNAPSHOT_PATH)
-if SNAPSHOT_SPEC is None or SNAPSHOT_SPEC.loader is None:
-    raise SystemExit("cannot load SOCKS5 transaction snapshot helper")
-SNAPSHOT = importlib.util.module_from_spec(SNAPSHOT_SPEC)
-SNAPSHOT_SPEC.loader.exec_module(SNAPSHOT)
-JOURNAL_SPEC = importlib.util.spec_from_file_location("socks_transaction_journal", JOURNAL_PATH)
-if JOURNAL_SPEC is None or JOURNAL_SPEC.loader is None:
-    raise SystemExit("cannot load SOCKS5 transaction journal")
-JOURNAL = importlib.util.module_from_spec(JOURNAL_SPEC)
-JOURNAL_SPEC.loader.exec_module(JOURNAL)
 SPEC = importlib.util.spec_from_file_location("socks_allocator", ALLOCATOR_PATH)
 if SPEC is None or SPEC.loader is None:
     raise SystemExit("cannot load SOCKS5 port allocator")
