@@ -73,7 +73,6 @@ class ProtocolRendererTests(unittest.TestCase):
 
     def test_renders_multiple_users_for_every_supported_proxy_inbound(self):
         cases = {
-                      {"username": "bob", "password": "b-secret"}],
             "socks": [{"username": "alice", "password": "a-secret"},
                       {"username": "bob", "password": "b-secret"}],
             "http": [{"username": "alice", "password": "a-secret"},
