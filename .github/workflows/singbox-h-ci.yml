@@ -29,6 +29,7 @@ on:
       - 'tests/test-singbox-H-os-support.sh'
       - 'tests/test-singbox-H-json-preview.py'
       - 'tests/test-singbox-H-json-apply-e2e.py'
+      - 'tests/test-singbox-H-services-v2.py'
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-apply-lock.sh'
       - 'tests/test-singbox-H-upgrade.sh'
@@ -133,6 +134,8 @@ jobs:
           binary="$(find "$RUNNER_TEMP/sing-box" -type f -name sing-box -perm -u+x -print -quit)"
           [[ -n "$binary" ]]
           install -m 0755 "$binary" "$RUNNER_TEMP/sing-box-bin"
+      - name: Services v2 multi-service synthesis and negative tests
+        run: python3 tests/test-singbox-H-services-v2.py
       - name: JSON validate and real sing-box preview safety tests
         env:
           SINGBOX_TEST_BIN: ${{ runner.temp }}/sing-box-bin
