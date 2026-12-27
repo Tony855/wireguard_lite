@@ -287,9 +287,9 @@ class TransactionSnapshotTests(unittest.TestCase):
         valid = manifest_path.read_text(encoding="utf-8")
         newline = chr(10)
         duplicate_cases = (
-            valid.replace('"version": 1,', '"version": 1,' + newline + '  "version": 1,', 1),
+            valid.replace('"version": 1', '"version": 1, "version": 1', 1),
             valid.replace('"source": ', '"source": "/tmp/first",' + newline + '      "source": ', 1),
-            valid.replace('"relative": ".",', '"relative": ".", "relative": ".",', 1),
+            valid.replace('"relative": ', '"relative": ".", "relative": ', 1),
         )
         for malformed in duplicate_cases:
             manifest_path.write_text(malformed, encoding="utf-8")
