@@ -35,8 +35,11 @@ class ServicesV2PreviewTests(unittest.TestCase):
         self.systemctl_log = self.root / "systemctl.log"
         self.bin_dir = self.root / "bin"
         self.bin_dir.mkdir()
-        self.fake_singbox = self.bin_dir / "sing-box"
-        self.fake_singbox.write_text(
+        configured_binary = os.environ.get("SINGBOX_TEST_BIN")
+        self.using_real_binary = bool(configured_binary)
+        self.fake_singbox = Path(configured_binary) if configured_binary else self.bin_dir / "sing-box"
+        if not configured_binary:
+            self.fake_singbox.write_text(
             "#!/usr/bin/env bash\n"
             "set -eu\n"
             "test \"$1\" = check\n"
@@ -45,7 +48,7 @@ class ServicesV2PreviewTests(unittest.TestCase):
             "python3 -m json.tool \"$3\" >/dev/null\n"
             "echo checked >>\"$SINGBOX_CHECK_LOG\"\n"
         )
-        self.fake_singbox.chmod(0o700)
+            self.fake_singbox.chmod(0o700)
         systemctl = self.bin_dir / "systemctl"
         systemctl.write_text("#!/bin/sh\necho called >>\"$SYSTEMCTL_LOG\"\nexit 88\n")
         systemctl.chmod(0o700)
@@ -89,7 +92,8 @@ class ServicesV2PreviewTests(unittest.TestCase):
             if rule.get("action") == "route":
                 self.assertIn(rule["outbound"], outbound_tags)
         self.assertEqual(config["route"]["final"], "block")
-        self.assertTrue((self.root / "singbox-check.log").exists())
+        if not self.using_real_binary:
+            self.assertTrue((self.root / "singbox-check.log").exists())
         self.assertFalse(self.systemctl_log.exists())
 
     def test_validate_json_accepts_multiple_services_without_host_changes(self):
@@ -107,7 +111,8 @@ class ServicesV2PreviewTests(unittest.TestCase):
         result = self.run_script("--preview-json")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("duplicate listener port", result.stderr)
-        self.assertFalse((self.root / "singbox-check.log").exists())
+        if not self.using_real_binary:
+            self.assertFalse((self.root / "singbox-check.log").exists())
         self.assertFalse(self.systemctl_log.exists())
 
     def test_per_service_egress_is_explicitly_rejected_until_b5(self):
