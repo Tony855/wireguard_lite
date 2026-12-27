@@ -135,7 +135,7 @@ jobs:
         run: |
           git clone --depth 1 --branch "$SINGBOX_VERSION" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box-source"
           cd "$RUNNER_TEMP/sing-box-source"
-          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/sing-box-bin" ./cmd/sing-box
+          CGO_ENABLED=0 go build -tags "with_wireguard with_quic" -trimpath -o "$RUNNER_TEMP/sing-box-bin" ./cmd/sing-box
           "$RUNNER_TEMP/sing-box-bin" version
       - name: Services v2 multi-service synthesis and real sing-box check tests
         env:
