@@ -1538,6 +1538,7 @@ main(){
    log INFO "JSON model and Python protocol rendering validation passed."
    return 0
  fi
+ # v2 is intentionally blocked from the legacy v1 preview/apply pipeline.
  if [[ "${1:-}" == --preview-json ]]; then
    [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
    need python3; need jq
