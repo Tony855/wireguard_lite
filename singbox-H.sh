@@ -60,8 +60,8 @@ Proxy inbound protocols: SOCKS5, HTTP, VMess, Shadowsocks, VLESS,
 Trojan, AnyTLS, Hysteria2, TUIC. WireGuard is optional compatibility.
 
 Legacy v1 model: one inbound protocol with a port range.
-Services v2 can currently be structurally validated only; preview/apply
-for simultaneous multi-protocol services is not yet implemented.
+Services v2 supports structural validation and read-only multi-service preview.
+Formal apply remains disabled until resource ownership and transactions are complete.
 USAGE
 }
 die(){ log ERROR "$*"; exit 1; }
@@ -1402,12 +1402,33 @@ uninstall(){
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 # Services v2 synthesis is preview-only until B5 transactional per-service routing is complete.
+# Allocate all service routing tuples with one allocator invocation; this is read-only.
+allocate_services_v2_resources(){
+ local input="$1" count mode has4 has6 families marks_json tables_json priorities_json i
+ count=$(jq -er '.services | length' "$input") || die "Unable to count services v2 entries."
+ mode=$(jq -er '.services[0].egress.mode' "$input") || die "Unable to read services v2 egress mode."
+ has4=$(jq -er '[.services[0].egress.ipv4_addresses[]?] | length > 0' "$input")
+ has6=$(jq -er '[.services[0].egress.ipv6_addresses[]?] | length > 0' "$input")
+ case "$mode" in
+   ipv4) families=4;; ipv6) families=6;; dual) families=4,6;;
+   auto) families=""; [[ "$has4" != true ]] || families=4; [[ "$has6" != true ]] || families="${families:+$families,}6"; [[ -n "$families" ]] || die "Auto egress requires at least one configured address family.";;
+   *) die "Unsupported services v2 egress mode: $mode";;
+ esac
+ allocate_proxy_resources "$count" "$families"
+ marks_json=$(printf '%s\n' "${RESOURCE_MARKS[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+ tables_json=$(printf '%s\n' "${RESOURCE_TABLES[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+ priorities_json=$(printf '%s\n' "${RESOURCE_PRIORITIES[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+ [[ $(jq 'length' <<<"$marks_json") -eq "$count" && $(jq 'length' <<<"$tables_json") -eq "$count" && $(jq 'length' <<<"$priorities_json") -eq "$count" ]] || die "Allocator returned an incomplete services v2 resource set."
+ for ((i=0;i<count;i++)); do log INFO "services-v2[$i] resource mark=${RESOURCE_MARKS[$i]} table=${RESOURCE_TABLES[$i]} priority=${RESOURCE_PRIORITIES[$i]}" >&2; done
+ SERVICES_V2_MARKS_JSON="$marks_json"; SERVICES_V2_TABLES_JSON="$tables_json"; SERVICES_V2_PRIORITIES_JSON="$priorities_json"
+}
 build_services_v2_config(){
- local input="$1" output="$2"
- python3 - "$SCRIPT_DIR" "$input" "$output" "$MARK_BASE" <<'PY'
+ local input="$1" output="$2" marks_json="$3" tables_json="$4" priorities_json="$5"
+ python3 - "$SCRIPT_DIR" "$input" "$output" "$marks_json" "$tables_json" "$priorities_json" <<'PY'
 import importlib.util, json, sys
 from pathlib import Path
-root, source, destination, mark_base = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4])
+root, source, destination = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+marks, tables, priorities = (json.loads(value) for value in sys.argv[4:7])
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
@@ -1419,6 +1440,10 @@ def load(name, path):
 model_module = load("singbox_h_v2_model", root / "scripts/singbox-H-config-model.py")
 renderer = load("singbox_h_v2_renderer", root / "scripts/singbox-H-config-renderer.py")
 data = json.loads(source.read_text(encoding="utf-8"))
+if not (len(marks) == len(tables) == len(priorities) == len(data["services"])):
+    raise ValueError("allocator resource count does not match services count")
+if len(set(marks)) != len(marks) or len(set(tables)) != len(tables) or len(set(priorities)) != len(priorities):
+    raise ValueError("allocator returned duplicate routing resources")
 inbounds, outbounds, rules, endpoints = [], [], [], []
 first_egress = None
 for index, service in enumerate(data["services"]):
@@ -1442,7 +1467,7 @@ for index, service in enumerate(data["services"]):
     normalized = model_module.validate_model(v1)
     fragments = renderer.render_protocol_objects(normalized)
     sid = service["id"]
-    mark = mark_base + index
+    mark = marks[index]
     for item in fragments["inbounds"]:
         item["tag"] = f"in-{sid}"
         inbounds.append(item)
@@ -1625,8 +1650,11 @@ main(){
      trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
      need python3; need jq
      validate_services_v2_json "$2" >&2 || return 2
+     STATE_DIR="$PREVIEW_DIR/state"; mkdir -p "$STATE_DIR"
+     RT_TABLES_FILE="${SINGBOX_H_RT_TABLES_FILE:-/etc/iproute2/rt_tables}"
+     allocate_services_v2_resources "$2"
      CONFIG_FILE="$PREVIEW_DIR/config.json"
-     build_services_v2_config "$2" "$CONFIG_FILE" || die "Services v2 config synthesis failed; no host state was changed."
+     build_services_v2_config "$2" "$CONFIG_FILE" "$SERVICES_V2_MARKS_JSON" "$SERVICES_V2_TABLES_JSON" "$SERVICES_V2_PRIORITIES_JSON" || die "Services v2 config synthesis failed; no host state was changed."
      "$BIN" check -c "$CONFIG_FILE" || die "sing-box rejected the synthesized services v2 config; no host state was changed."
      cat "$CONFIG_FILE"
      return 0
