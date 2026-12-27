@@ -200,7 +200,7 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
             '"version": 1', '"version": 1, "version": 1', 1
         )
         manifest_path.write_text(duplicate, encoding="utf-8")
-        with self.assertRaises(AUDIT.SNAPSHOT.SnapshotError):
+        with self.assertRaises(AUDIT.RecoveryAuditError):
             AUDIT.assess_transaction(self.journal, self.txid)
 
 
