@@ -53,7 +53,7 @@ jobs:
           shellcheck --severity=error mihomoH-ipv6.sh tests/test-mihomo-ipv6-egress-cleanup.sh tests/test-mihomo-ipv6-config-generation.sh wireguard-lite.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
 
       - name: Mihomo IPv6 exact egress ownership cleanup tests
-        run: bash tests/test-mihomo-ipv6-egress-cleanup.sh
+        run: bash -x tests/test-mihomo-ipv6-egress-cleanup.sh
 
       - name: Download pinned Mihomo config validator
         shell: bash
