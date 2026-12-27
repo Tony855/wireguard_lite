@@ -64,7 +64,7 @@ validate_proxy_credential() {
     if printf '%s' "$value" | LC_ALL=C grep -q '[[:cntrl:]]'; then
         log_error "$label 不能包含控制字符"
         return 1
-    }
+    fi
 }
 
 yaml_quote() {
