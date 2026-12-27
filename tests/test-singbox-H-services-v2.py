@@ -53,6 +53,7 @@ class ServicesV2PreviewTests(unittest.TestCase):
         systemctl = self.bin_dir / "systemctl"
         systemctl.write_text("""#!/usr/bin/env bash
 set -eu
+mkdir -p "$SYSTEMCTL_STATE"
 printf '%s\\n' "$*" >> "$SYSTEMCTL_LOG"
 unit="${@: -1}"
 case "$1" in
@@ -233,8 +234,8 @@ exec "$REAL_PYTHON3" "$@"
         self.assertEqual([item["tag"] for item in config["inbounds"]], ["in-alpha", "in-beta"])
         owned = owned_path.read_text().splitlines()
         self.assertEqual(len(owned), 2)
-        self.assertIn("|1.1.1.1", owned[0])
-        self.assertIn("|2606:4700:4700::1111", owned[1])
+        self.assertIn("|1.1.1.1|service:alpha", owned[0])
+        self.assertIn("|2606:4700:4700::1111|service:beta", owned[1])
         self.assertTrue((self.root / "libexec" / "singbox-H-egress").is_file())
         self.assertTrue((self.root / "systemd" / "singbox-H.service").is_file())
         self.assertTrue((self.root / "systemd" / "singbox-H-egress.service").is_file())
