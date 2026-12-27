@@ -6,7 +6,7 @@ The primary server implementation in this repository is singbox-H, built on [sin
 
 ## Core proxy capabilities
 
-- **Proxy inbounds:** mixed, SOCKS, HTTP, VMess, VLESS, Shadowsocks, Trojan, Hysteria2, TUIC, and AnyTLS.
+- **Proxy inbounds:** SOCKS5, HTTP, VMess, VLESS, Shadowsocks, Trojan, Hysteria2, TUIC, and AnyTLS.
 - **Multi-user authentication:** one listener can authenticate multiple users with protocol-specific username/password or UUID credentials; legacy single-user JSON remains compatible.
 - **Proxy outbounds:** direct, SOCKS, HTTP, Shadowsocks, VMess, VLESS, Trojan, Hysteria2, TUIC, and AnyTLS.
 - **Optional tunnel integration:** WireGuard can be used for supported tunnel scenarios; it is an optional protocol capability, not the product's primary purpose.
