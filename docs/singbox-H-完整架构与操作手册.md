@@ -178,3 +178,49 @@ sudo journalctl -u singbox-H.service -u singbox-H-egress.service --since '-30 mi
 - [ ] 检查 sing-box config check。
 - [ ] 应用后检查 systemd、监听端口、出口路由和客户端连接。
 - [ ] 记录变更版本、PR SHA 和验证结果。
+
+
+## 13. 现有辅助程序接口契约（供维护与开发）
+
+本节说明当前脚本实际调用的接口，不表示这些 helper 已支持多 service。
+
+### 13.1 配置模型校验器
+
+```bash
+python3 scripts/singbox-H-config-model.py config.json
+# config 参数为 - 时从标准输入读取
+```
+
+当前 model_version 为 1。顶层字段为 model_version、inbound、outbound、egress 和可选 public_ipv4。成功时 stdout 输出规范化 JSON，退出码 0；模型/JSON/文件错误写 stderr，退出码 2。它严格拒绝未知字段，只接受一个 inbound、一个 outbound。
+
+### 13.2 协议 renderer
+
+```bash
+python3 scripts/singbox-H-config-renderer.py config.json --wireguard-routing-mark 5898241
+```
+
+成功输出 JSON：inbounds[]、outbound_template、wireguard_endpoint；退出码 0。失败写 stderr，退出码 2。它只生成协议对象片段，不写配置文件、不修改网络、不执行 systemd。一个 model 调用只能渲染一种 inbound 协议和一个 outbound 模板；outbound 模板 tag 是固定的 outbound-template，多服务组装时必须由主脚本改成唯一 tag。
+
+### 13.3 路由资源分配器
+
+```bash
+python3 scripts/singbox-H-resource-allocator.py \
+  --count 2 --families 4,6 \
+  --owned-file /etc/singbox-H/state/egress-owned.tsv \
+  --rt-tables-file /etc/iproute2/rt_tables
+```
+
+成功输出 JSON resources 数组，每项含 mark、table、priority；失败写 stderr，退出码 2。该程序读取 owned TSV、rt_tables 和当前内核 IPv4/IPv6 policy rules/route tables，进行冲突检测。它不写这些文件，不添加路由，也不预留资源；外层 apply lock 必须覆盖分配到资源登记/应用的完整过程。
+
+### 13.4 主脚本编排约定
+
+- 所有 helper 的 stdout 只能输出机器可读 JSON；诊断信息写 stderr。
+- --validate-json 运行 model validator 和 renderer 的 dry-run。
+- --preview-json 使用临时目录组装候选配置并调用 sing-box check，不应用正式系统状态。
+- --config-json 先校验，再进入 apply lock、备份、候选配置、sing-box check、原子替换、出口/systemd 应用和失败回滚。
+- allocator 一次分配全部 listener 所需资源；不要为每个 service 单独调用后再拼接结果。
+- 目前 model 和 renderer 仅支持单 inbound/outbound。多 service 必须由主脚本生成每条 service 对应的临时 v1 model，调用现有 helper 后统一合并对象；不得把 v1 helper 直接当成 services[] renderer。
+
+### 13.5 services[] 简化约定
+
+目标模型采用“一条 service 对应一个监听端口”，每条记录独立保存服务 ID、协议、listen address/port、协议 options、outbound profile 和 egress 绑定。旧 v1 的 port_count=N 在显式迁移时展开为 N 条同协议 service，保持旧端口行为。service ID、端口、inbound/outbound tag 必须唯一；所有对象合并后通过 sing-box check 才能应用。
