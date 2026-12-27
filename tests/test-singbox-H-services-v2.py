@@ -54,23 +54,21 @@ class ServicesV2PreviewTests(unittest.TestCase):
         systemctl.write_text("#!/bin/sh\necho called >>\"$SYSTEMCTL_LOG\"\nexit 88\n")
         systemctl.chmod(0o700)
         ip = self.bin_dir / "ip"
-        ip.write_text(
-            "#!/usr/bin/env bash\\n"
-            "set -eu\\n"
-            "if [[ \\"$1 $2 $3\\" == \\"-4 rule show\\" ]]; then printf '%s\\n' \\"$IP_RULES4\\"; exit 0; fi\\n"
-            "if [[ \\"$1 $2 $3\\" == \\"-6 rule show\\" ]]; then printf '%s\\n' \\"$IP_RULES6\\"; exit 0; fi\\n"
-            "if [[ \\"$2 $3\\" == \\"route show\\" ]]; then exit 0; fi\\n"
-            "exit 2\\n"
-        )
+        ip.write_text("""#!/usr/bin/env bash
+set -eu
+if [[ "$1 $2 $3" == "-4 rule show" ]]; then printf '%s\\n' "${IP_RULES4:-}"; exit 0; fi
+if [[ "$1 $2 $3" == "-6 rule show" ]]; then printf '%s\\n' "${IP_RULES6:-}"; exit 0; fi
+if [[ "$2 $3" == "route show" ]]; then exit 0; fi
+exit 2
+""")
         ip.chmod(0o700)
         real_python = Path(os.sys.executable)
         python_wrapper = self.bin_dir / "python3"
-        python_wrapper.write_text(
-            "#!/usr/bin/env bash\\n"
-            "set -eu\\n"
-            "if [[ \\"$1\\" == */scripts/singbox-H-resource-allocator.py ]]; then echo \\"$*\\" >> \\"$ALLOCATOR_CALL_LOG\\"; fi\\n"
-            "exec \\"$REAL_PYTHON3\\" \\"$@\\"\\n"
-        )
+        python_wrapper.write_text("""#!/usr/bin/env bash
+set -eu
+if [[ "$1" == */scripts/singbox-H-resource-allocator.py ]]; then echo "$*" >> "$ALLOCATOR_CALL_LOG"; fi
+exec "$REAL_PYTHON3" "$@"
+""")
         python_wrapper.chmod(0o700)
         self.env = os.environ.copy()
         self.env.update({
