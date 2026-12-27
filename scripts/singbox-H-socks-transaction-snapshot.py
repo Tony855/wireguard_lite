@@ -91,22 +91,33 @@ def create_snapshot(snapshot_dir: Path, artifacts: dict[str, Path]) -> dict:
                                          "backup": label, "mode": stat.S_IMODE(info.st_mode)}]})
             elif source.is_dir():
                 files = []
+                directories = []
+                target.mkdir(mode=0o700)
                 for item in sorted(source.rglob("*")):
                     if item.is_symlink():
                         raise SnapshotError(f"refusing symlink inside snapshot directory: {item}")
+                    relative = item.relative_to(source)
                     if item.is_dir():
+                        backup_directory = target / relative
+                        backup_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        directories.append({
+                            "relative": relative.as_posix(),
+                            "mode": stat.S_IMODE(item.stat().st_mode),
+                        })
                         continue
                     info = item.stat()
                     if not stat.S_ISREG(info.st_mode):
                         raise SnapshotError(f"unsupported file type in snapshot directory: {item}")
-                    relative = item.relative_to(source)
                     backup = target / relative
                     backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     shutil.copyfile(item, backup)
                     os.chmod(backup, 0o600)
                     files.append({"relative": relative.as_posix(), "sha256": _digest(backup),
                                   "backup": str(Path(label) / relative), "mode": stat.S_IMODE(info.st_mode)})
-                entry.update({"kind": "directory", "mode": stat.S_IMODE(source.stat().st_mode), "files": files})
+                entry.update({
+                    "kind": "directory", "mode": stat.S_IMODE(source.stat().st_mode),
+                    "files": files, "directories": directories,
+                })
             else:
                 raise SnapshotError(f"unsupported snapshot source type: {source}")
             manifest["artifacts"][label] = entry
@@ -206,8 +217,15 @@ def inspect_snapshot(manifest_path: Path) -> dict:
         expected_entry_keys = {"source", "exists", "kind", "files"}
         if exists:
             expected_entry_keys.add("mode")
+        if exists and kind == "directory" and "directories" in entry:
+            expected_entry_keys.add("directories")
         if set(entry) != expected_entry_keys:
             raise SnapshotError(f"snapshot artifact has unknown or missing fields: {label}")
+        directories = entry.get("directories", [])
+        if kind != "directory" and "directories" in entry:
+            raise SnapshotError(f"directory metadata is invalid for artifact kind: {label}")
+        if not isinstance(directories, list):
+            raise SnapshotError(f"invalid snapshot directory metadata: {label}")
         if exists and (kind not in {"file", "directory"} or entry_mode is None):
             raise SnapshotError(f"existing snapshot artifact has invalid kind or mode: {label}")
         if not exists and (kind != "missing" or files or entry_mode is not None):
@@ -230,6 +248,7 @@ def inspect_snapshot(manifest_path: Path) -> dict:
             else:
                 current = "changed_or_missing"
         elif kind == "directory":
+            from pathlib import PurePosixPath
             expected = {}
             for item in files:
                 if not isinstance(item, dict):
@@ -238,7 +257,6 @@ def inspect_snapshot(manifest_path: Path) -> dict:
                 digest = item.get("sha256")
                 if not isinstance(relative, str) or not relative or relative == ".":
                     raise SnapshotError(f"invalid directory relative path: {label}")
-                from pathlib import PurePosixPath
                 relative_path = PurePosixPath(relative)
                 if (
                     relative_path.is_absolute()
@@ -251,16 +269,44 @@ def inspect_snapshot(manifest_path: Path) -> dict:
                 if relative in expected:
                     raise SnapshotError(f"duplicate directory snapshot entry: {label}")
                 expected[relative] = digest
+
+            expected_directories = {}
+            for item in directories:
+                if not isinstance(item, dict) or set(item) != {"relative", "mode"}:
+                    raise SnapshotError(f"invalid directory mode metadata: {label}")
+                relative = item.get("relative")
+                mode = item.get("mode")
+                if (not isinstance(relative, str) or not relative
+                        or isinstance(mode, bool) or not isinstance(mode, int)
+                        or not 0 <= mode <= 0o7777):
+                    raise SnapshotError(f"invalid directory mode metadata: {label}")
+                relative_path = PurePosixPath(relative)
+                if (relative_path.is_absolute() or relative_path.as_posix() != relative
+                        or any(part in {"", ".", ".."} for part in relative_path.parts)):
+                    raise SnapshotError(f"directory mode path escapes source: {label}")
+                if relative in expected_directories:
+                    raise SnapshotError(f"duplicate directory mode entry: {label}")
+                expected_directories[relative] = mode
+
             actual = {}
+            actual_directories = {}
             if source.is_dir():
                 for item in sorted(source.rglob("*")):
                     if item.is_symlink():
                         actual["<symlink>"] = "invalid"
+                    elif item.is_dir():
+                        actual_directories[item.relative_to(source).as_posix()] = stat.S_IMODE(item.stat().st_mode)
                     elif item.is_file():
                         actual[item.relative_to(source).as_posix()] = _digest(item)
-                    elif not item.is_dir():
+                    else:
                         actual["<unsupported>"] = "invalid"
-            current = "unchanged" if actual == expected else "changed_or_missing"
+            files_match = actual == expected
+            directories_match = (
+                not directories
+                or (actual_directories == expected_directories
+                    and stat.S_IMODE(source.stat().st_mode) == entry_mode)
+            ) if source.is_dir() else False
+            current = "unchanged" if files_match and directories_match else "changed_or_missing"
         else:
             raise SnapshotError(f"unknown snapshot artifact kind: {label}")
 
@@ -295,6 +341,29 @@ def inspect_snapshot(manifest_path: Path) -> dict:
             backup = _backup_path(root, backup_raw)
             if _digest(backup) != digest:
                 backup_ok = False
+
+        if kind == "directory":
+            backup_root = root / label
+            if backup_root.is_symlink() or not backup_root.is_dir():
+                raise SnapshotError(f"directory snapshot backup root is missing or unsafe: {label}")
+            if backup_root.stat().st_mode & 0o077:
+                raise SnapshotError(f"directory snapshot backup root is not private: {label}")
+            if "directories" in entry:
+                expected_dirs = set(directories)
+                actual_dirs = set()
+                for item in backup_root.rglob("*"):
+                    if item.is_symlink():
+                        raise SnapshotError(f"symlink in directory snapshot backup: {label}")
+                    if item.is_dir():
+                        actual_dirs.add(item.relative_to(backup_root).as_posix())
+                if actual_dirs != set(expected_dirs):
+                    raise SnapshotError(f"directory snapshot backup tree does not match metadata: {label}")
+                for relative in expected_dirs:
+                    directory = backup_root / PurePosixPath(relative)
+                    if not directory.is_dir() or directory.is_symlink():
+                        raise SnapshotError(f"directory snapshot backup is missing: {label}/{relative}")
+                    if directory.stat().st_mode & 0o077:
+                        raise SnapshotError(f"directory snapshot backup is not private: {label}/{relative}")
         results[label] = {
             "current_state": current,
             "snapshot_integrity": "ok" if backup_ok else "corrupt",
