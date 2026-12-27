@@ -309,12 +309,22 @@ services v2 的目标配置不是简单地把多次 renderer 输出直接拼接�
 - 新路径必须有专门正/负用例，覆盖多协议组合、tag 冲突、route 引用闭合、出口资源分配和失败时不修改主机状态。
 - 现有 v1 功能 CI 全绿只证明旧路径回归通过，不代表 services v2 多服务功能通过验收。
 
-### 14.6 B3 多服务合成与只读 preview（已实现，CI 待确认）
+### 14.6 B3 多服务合成与只读 preview（已实现并通过 CI）
 - `--preview-json services-v2.json /path/to/sing-box`：对每条 service 生成临时 v1 model，调用现有 model validator/renderer，合并 inbounds、outbounds 和 route rules。
 - inbound tag 为 `in-<service-id>`，outbound tag 为 `out-<service-id>`；每条 service 的 route rule 只引用自己的 inbound/outbound，最终 route 使用 `final=block`。
 - 当前只接受所有 service 的 egress 对象完全一致；不同 egress 会明确报错，提示需等 B5，不允许静默合并。
 - preview 会调用传入的 sing-box 二进制执行 `check -c`，成功后将候选 JSON 输出到 stdout；临时文件在退出时清理。
 - 该路径不调用 `root()`、不进入 `create_config()`/`prepare_egress()`，不写正式配置、不调用 systemctl、不更改 ip rule/route。
-- 当前 routing_mark 仅是 preview 候选配置中的占位值，尚未通过 allocator 获得；route table、rule priority、正式网络资源登记和回滚均未实现。
+- preview 会按 service 总数一次性调用现有 `singbox-H-resource-allocator.py`，统一检查 IPv4/IPv6 policy rule、fwmark、route table 与 rt_tables 占用，并将返回的 mark 写入对应 outbound.routing_mark；table/priority 作为每个 service 的配套资源映射输出到 stderr 日志。
+- preview 使用临时 STATE_DIR，不写入持久 owned ledger、不预留内核资源；真实 apply 的资源持久化、服务所有权登记和失败回滚仍属于 B5。
 - `--config-json` 对 model_version=2 仍拒绝；不得绕过该保护直接部署。
-- 专项测试 `tests/test-singbox-H-services-v2.py` 覆盖双服务组合、tag 唯一、route 引用闭合、重复端口、非法协议、异构出口拒绝和无主机副作用。CI 在下载固定 sing-box 二进制后运行该测试，使用真实 sing-box check。
+- 专项测试 `tests/test-singbox-H-services-v2.py` 覆盖双服务组合、tag 唯一、route 引用闭合、重复端口、非法协议、异构出口拒绝、allocator 单次批量调用、冲突跳过、allocator 失败关闭和无主机副作用。CI 在下载固定 sing-box 二进制后运行该测试，使用真实 sing-box check。
+
+### 14.7 B3b allocator 一次性资源映射（已实现并通过 CI）
+- v2 preview 在全部 service 结构验证完成后，按 service 数量只调用一次现有 allocator；根据统一 egress mode 选择 IPv4、IPv6 或双栈 families。
+- allocator 输出的 mark/table/priority 数量必须与 service 数量完全一致，且每一列都必须唯一；数量不符或重复时 fail closed。
+- 每个 outbound 使用 allocator 返回的 mark；table/priority 与 service 顺序一一对应，并在 stderr 输出便于审计的资源映射。
+- allocator 仅查询系统规则、路由表和 rt_tables，不执行 ip rule/ip route 写操作；v2 preview 将 STATE_DIR 指向临时目录，且不写持久资源 ledger。
+- 专项测试验证 allocator 一次调用、冲突 mark 跳过、allocator 故障时不继续 sing-box check、不调用 systemctl。
+- 通过 workflow run `52090578729`：主验证 job 与 Debian 12/13、Ubuntu 22.04/24.04 全部成功；真实 sing-box check 成功。
+- B5 仍须在 apply.lock 内对持久资源 ledger 进行事务式登记/替换/回滚，不能将 preview 分配结果当作已预留资源。
