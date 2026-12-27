@@ -1401,11 +1401,134 @@ uninstall(){
  release_apply_lock
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
+validate_services_v2_json(){
+ local input="$1" tmpdir model_file normalized_model
+ tmpdir=$(mktemp -d) || return 2
+ chmod 0700 "$tmpdir"
+ if ! python3 - "$input" "$tmpdir" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+source, target = Path(sys.argv[1]), Path(sys.argv[2])
+inbound_protocols = {
+    "socks", "http", "vmess", "shadowsocks", "vless",
+    "trojan", "anytls", "hysteria2", "tuic",
+}
+outbound_protocols = {
+    "direct", "socks", "http", "vmess", "shadowsocks", "vless",
+    "trojan", "anytls", "hysteria2", "tuic",
+}
+
+def fail(message):
+    print("invalid singbox-H services v2: " + message, file=sys.stderr)
+    raise SystemExit(2)
+
+def exact_object(value, required, name):
+    if not isinstance(value, dict):
+        fail(name + " must be an object")
+    keys = set(value)
+    unknown, missing = keys - required, required - keys
+    if unknown:
+        fail(name + " contains unsupported fields: " + ", ".join(sorted(unknown)))
+    if missing:
+        fail(name + " is missing required fields: " + ", ".join(sorted(missing)))
+    return value
+
+try:
+    root = json.loads(source.read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError) as exc:
+    fail(str(exc))
+
+if not isinstance(root, dict):
+    fail("root must be an object")
+allowed_root = {"model_version", "services", "public_ipv4"}
+if set(root) - allowed_root:
+    fail("unsupported root fields: " + ", ".join(sorted(set(root) - allowed_root)))
+if root.get("model_version") != 2 or isinstance(root.get("model_version"), bool):
+    fail("model_version must equal 2")
+services = root.get("services")
+if not isinstance(services, list) or not 1 <= len(services) <= 100:
+    fail("services must contain 1..100 service objects")
+
+ids, ports = set(), set()
+for index, raw in enumerate(services):
+    label = "services[" + str(index) + "]"
+    service = exact_object(raw, {"id", "inbound", "outbound", "egress"}, label)
+    sid = service["id"]
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", sid):
+        fail(label + ".id must be 1..64 safe ASCII characters")
+    if sid in ids:
+        fail("duplicate service id: " + sid)
+    ids.add(sid)
+
+    inbound = exact_object(service["inbound"],
+        {"protocol", "listen_address", "listen_port", "options"}, label + ".inbound")
+    protocol = inbound["protocol"]
+    if protocol not in inbound_protocols:
+        fail(label + ".inbound.protocol is not one of the nine supported proxy protocols")
+    listen = inbound["listen_address"]
+    if not isinstance(listen, str) or not listen:
+        fail(label + ".inbound.listen_address must be a non-empty string")
+    port = inbound["listen_port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        fail(label + ".inbound.listen_port must be an integer from 1 to 65535")
+    if port in ports:
+        fail("duplicate listener port: " + str(port))
+    ports.add(port)
+    if not isinstance(inbound["options"], dict):
+        fail(label + ".inbound.options must be an object")
+
+    outbound = exact_object(service["outbound"], {"protocol", "options"}, label + ".outbound")
+    if outbound["protocol"] not in outbound_protocols:
+        fail(label + ".outbound.protocol is unsupported")
+    if not isinstance(outbound["options"], dict):
+        fail(label + ".outbound.options must be an object")
+
+    egress = exact_object(service["egress"],
+        {"mode", "ipv4_addresses", "ipv6_addresses"}, label + ".egress")
+    v1 = {
+        "model_version": 1,
+        "inbound": {
+            "protocol": protocol,
+            "listen_address": listen,
+            "start_port": port,
+            "port_count": 1,
+            "options": inbound["options"],
+        },
+        "outbound": outbound,
+        "egress": egress,
+    }
+    if "public_ipv4" in root:
+        v1["public_ipv4"] = root["public_ipv4"]
+    (target / (str(index).zfill(4) + ".json")).write_text(
+        json.dumps(v1, ensure_ascii=False), encoding="utf-8"
+    )
+PY
+ then
+   rm -rf -- "$tmpdir"
+   return 2
+ fi
+ for model_file in "$tmpdir"/*.json; do
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$model_file") || {
+     rm -rf -- "$tmpdir"; return 2;
+   }
+   python3 "$SCRIPT_DIR/scripts/singbox-H-config-renderer.py" "$model_file" >/dev/null || {
+     rm -rf -- "$tmpdir"; return 2;
+   }
+ done
+ rm -rf -- "$tmpdir"
+ log INFO "Services v2 structure, unique IDs/ports, nine-protocol allowlist, model options and renderer validation passed."
+}
+
 main(){
  if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
  if [[ "${1:-}" == --validate-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --validate-json FILE"
    need python3; need jq
+   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
+     validate_services_v2_json "$2"
+     return $?
+   fi
    local normalized_model
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    local wg_mark
