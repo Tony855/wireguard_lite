@@ -562,10 +562,10 @@ generate_mihomo_config() {
         install -o nobody -g "$(detect_group)" -m 0640 "$tls_key" "$staged_tls_dir/server.key" || return 1
         staged_tls_cert="$staged_tls_dir/server.crt"
         staged_tls_key="$staged_tls_dir/server.key"
-        # The candidate config references the final paths, but live TLS files
-        # are not replaced until the staged config has passed Mihomo validation.
-        tls_cert="$CONFIG_DIR/server.crt"
-        tls_key="$CONFIG_DIR/server.key"
+        # Validate against staged certificate files first. The final live paths
+        # are substituted only after Mihomo accepts this staged configuration.
+        tls_cert="$staged_tls_dir/server.crt"
+        tls_key="$staged_tls_dir/server.key"
     fi
     local pass_yaml user_yaml uuid_yaml cert_yaml key_yaml path_yaml
     pass_yaml=$(yaml_quote "$proxy_pass") || return 1
@@ -987,6 +987,14 @@ config_mihomo() {
         log_error "暂存配置校验失败；系统现有配置和出口路由未变更"
         rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：暂存配置回滚失败，需要人工检查"
         return 1
+    fi
+    if [[ -n "$staged_tls_cert" ]]; then
+        if ! sed -i "s|$staged_tls_cert|$CONFIG_DIR/server.crt|g" "$staged_config" ||
+           ! sed -i "s|$staged_tls_key|$CONFIG_DIR/server.key|g" "$staged_config"; then
+            log_error "无法将已验证配置中的 TLS 暂存路径切换为正式路径"
+            rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：TLS 路径切换回滚失败，需要人工检查"
+            return 1
+        fi
     fi
     if ! prepare_egress "$START_PORT" "$PORT_COUNT"; then
         log_error "出口路由应用失败；尝试恢复原有出口资源"
