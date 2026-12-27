@@ -1,6 +1,13 @@
 name: Mihomo IPv6 script validation
 
 on:
+  push:
+    branches:
+      - dev
+      - ci/mihomo-ipv6-script-validation
+    paths:
+      - "mihomoH-ipv6.sh"
+      - ".github/workflows/mihomo-ipv6-validation.yml"
   pull_request:
     branches:
       - dev
