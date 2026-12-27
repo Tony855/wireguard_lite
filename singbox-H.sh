@@ -1865,7 +1865,6 @@ try:
     elif action == "release":
         service = next((item for item in manifest["services"] if item.get("id") == service_id), None)
         if not service or service.get("inbound", {}).get("protocol") != "socks": raise ValueError("SOCKS5 service ID was not found")
-        if len(manifest["services"]) <= 1: raise ValueError("cannot release the last proxy service through SOCKS5 CRUD; use the full singbox-H uninstall workflow")
         export_path = export_root / service_id
         if export_path.is_symlink(): raise ValueError("refusing to remove a symlinked client export directory")
         manifest["services"] = [item for item in manifest["services"] if item.get("id") != service_id]
@@ -2006,6 +2005,7 @@ main(){
      trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
      need python3; need jq
      validate_services_v2_json "$2" >&2 || return 2
+     [[ "$(jq -r '.services | length' "$2")" -gt 0 ]] || die "Services v2 preview requires at least one proxy service."
      STATE_DIR="$PREVIEW_DIR/state"; mkdir -p "$STATE_DIR"
      RT_TABLES_FILE="${SINGBOX_H_RT_TABLES_FILE:-/etc/iproute2/rt_tables}"
      allocate_services_v2_resources "$2"
