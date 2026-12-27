@@ -1693,6 +1693,163 @@ apply_services_v2(){
  commit_transaction
  log INFO "services v2 applied atomically: $PORT_COUNT services; config=$CONFIG_FILE"
 }
+manage_socks5_v2(){
+ local action="$1"; shift
+ python3 - "$SCRIPT_DIR" "$action" "$@" <<'PY'
+import importlib.util, ipaddress, json, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+root, action, args = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("unable to load " + name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+provision = load("singbox_h_socks_provision", root / "scripts/singbox-H-socks-provision.py")
+exporter = load("singbox_h_socks_exporter", root / "scripts/singbox-H-socks-client-export.py")
+test_mode = os.environ.get("SINGBOX_H_TEST_MODE") == "1"
+state_dir = Path(os.environ.get("SINGBOX_H_STATE_DIR", "/var/lib/singbox-H"))
+config_file = Path(os.environ.get("SINGBOX_H_CONFIG_FILE", "/etc/singbox-H/config.json"))
+defaults_default = Path(os.environ.get("SINGBOX_H_SOCKS_DEFAULTS", "/etc/singbox-H/socks-defaults.sh"))
+export_default = Path(os.environ.get("SINGBOX_H_SOCKS_EXPORT_DIR", str(state_dir / "client-exports")))
+if action == "provision":
+    if len(args) < 2 or len(args) > 4: raise SystemExit("Usage: --socks-provision-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]")
+    service_id, server = args[0], exporter.valid_host(args[1])
+    defaults_path = Path(args[2]) if len(args) > 2 and args[2] else defaults_default
+    export_root = Path(args[3]) if len(args) > 3 and args[3] else export_default
+elif action == "release":
+    if len(args) < 1 or len(args) > 3: raise SystemExit("Usage: --socks-release-v2 SERVICE_ID [DEFAULTS_FILE] [EXPORT_DIR]")
+    service_id = args[0]; defaults_path = Path(args[1]) if len(args) > 1 and args[1] else defaults_default
+    export_root = Path(args[2]) if len(args) > 2 and args[2] else export_default
+elif action == "export":
+    if len(args) < 2 or len(args) > 4: raise SystemExit("Usage: --socks-export-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]")
+    service_id, server = args[0], exporter.valid_host(args[1])
+    defaults_path = Path(args[2]) if len(args) > 2 and args[2] else defaults_default
+    export_root = Path(args[3]) if len(args) > 3 and args[3] else export_default
+elif action == "inventory":
+    if len(args) > 1: raise SystemExit("Usage: --socks-inventory-v2 [DEFAULTS_FILE]")
+    defaults_path = Path(args[0]) if args and args[0] else defaults_default
+    export_root = export_default
+else: raise SystemExit("unknown SOCKS5 v2 action")
+if action != "inventory" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", service_id):
+    raise SystemExit("service ID must be 1-128 safe ASCII characters")
+defaults = provision.load_defaults(defaults_path, test_mode)
+defaults["state_file"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+state_dir.mkdir(mode=0o700, parents=True, exist_ok=True); os.chmod(state_dir, 0o700)
+manifest_path = state_dir / "services-v2.json"
+def read_manifest():
+    if manifest_path.is_file():
+        value = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or value.get("model_version") != 2 or not isinstance(value.get("services"), list):
+            raise ValueError("services-v2 manifest is corrupt or unsupported")
+        return value
+    if config_file.is_file():
+        current = json.loads(config_file.read_text(encoding="utf-8"))
+        if current.get("inbounds"):
+            raise ValueError("active config has no services-v2 manifest; explicitly migrate the v1 model before managing SOCKS5 services")
+    return {"model_version": 2, "services": []}
+def default_egress():
+    result = {}
+    for version in (4, 6):
+        route = subprocess.run(["ip", f"-{version}", "route", "show", "default"], text=True, capture_output=True)
+        dev = ""
+        for line in route.stdout.splitlines():
+            fields = line.split()
+            if fields and fields[0] == "default" and "dev" in fields:
+                dev = fields[fields.index("dev") + 1]; break
+        if not dev: continue
+        listing = subprocess.run(["ip", "-o", f"-{version}", "addr", "show", "dev", dev], text=True, capture_output=True)
+        keyword = "inet" if version == 4 else "inet6"
+        for line in listing.stdout.splitlines():
+            fields = line.split()
+            if keyword not in fields: continue
+            try: address = ipaddress.ip_interface(fields[fields.index(keyword) + 1]).ip
+            except (ValueError, IndexError): continue
+            if address.is_global:
+                result["ipv4_addresses" if version == 4 else "ipv6_addresses"] = [str(address)]
+                break
+    v4 = result.get("ipv4_addresses", []); v6 = result.get("ipv6_addresses", [])
+    if v4 and v6: mode = "dual"
+    elif v4: mode = "ipv4"
+    elif v6: mode = "ipv6"
+    else: raise ValueError("no global source address found on a physical default route; configure an egress address before provisioning SOCKS5")
+    return {"mode": mode, "ipv4_addresses": v4, "ipv6_addresses": v6}
+def apply_manifest(value, lock_fd):
+    fd, name = tempfile.mkstemp(prefix=".socks-v2-", suffix=".json", dir=state_dir)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2); stream.write("\\n"); stream.flush(); os.fsync(stream.fileno())
+        os.chmod(temporary, 0o600)
+        env = os.environ.copy()
+        env.update({"SINGBOX_H_CONFIG_FILE": str(config_file), "SINGBOX_H_CONFIG_DIR": str(config_file.parent),
+                    "SINGBOX_H_STATE_DIR": str(state_dir), "SINGBOX_H_APPLY_LOCK_FD": str(lock_fd)})
+        return subprocess.run(["bash", str(root / "singbox-H.sh"), "--config-json", str(temporary)],
+                              env=env, pass_fds=(lock_fd,)).returncode
+    finally: temporary.unlink(missing_ok=True)
+lock_fd = provision.open_apply_lock(state_dir)
+allocation_created = False; keep_allocation = False
+try:
+    manifest = read_manifest()
+    allocations = provision.ALLOCATOR._load(defaults["state_file"])["allocations"]
+    if action == "inventory":
+        rows = []
+        for service in manifest["services"]:
+            if service.get("inbound", {}).get("protocol") != "socks": continue
+            port = service["inbound"].get("listen_port")
+            rows.append({"id": service["id"], "protocol": "SOCKS5", "listen_address": service["inbound"].get("listen_address"),
+                         "port": port, "egress": service.get("egress", {}), "port_registered": allocations.get(service["id"]) == port})
+        print(json.dumps({"services": rows}, ensure_ascii=False, indent=2))
+    elif action == "provision":
+        existing = next((item for item in manifest["services"] if item.get("id") == service_id), None)
+        if existing and existing.get("inbound", {}).get("protocol") != "socks":
+            raise ValueError("service ID is already used by a non-SOCKS protocol")
+        allocation_created = service_id not in allocations
+        port = provision.ALLOCATOR.allocate(defaults["state_file"], service_id, defaults["start"], defaults["end"], defaults["listen"], lock_fd=lock_fd)
+        if existing and existing["inbound"].get("listen_port") != port:
+            raise ValueError("SOCKS5 port registry and services-v2 manifest disagree; refusing to change a live listener implicitly")
+        if existing:
+            service = existing
+            service["inbound"]["listen_address"] = defaults["listen"]
+            service["inbound"]["listen_port"] = port
+            service["inbound"]["options"] = {"users": [{"username": defaults["username"], "password": defaults["password"]}]}
+        else:
+            service = {"id": service_id, "inbound": {"protocol": "socks", "listen_address": defaults["listen"],
+                       "listen_port": port, "options": {"users": [{"username": defaults["username"], "password": defaults["password"]}]}},
+                       "outbound": {"protocol": "direct", "options": {}}, "egress": default_egress()}
+            manifest["services"].append(service)
+        rc = apply_manifest(manifest, lock_fd)
+        if rc: raise RuntimeError(f"singbox-H v2 apply failed with exit code {rc}")
+        keep_allocation = True
+        files = exporter.export(config_file, server, port, defaults["username"], defaults["password"], export_root / service_id)
+        print(f"SOCKS5 service provisioned: id={service_id} port={port}")
+        for path in files: print(path)
+    elif action == "export":
+        service = next((item for item in manifest["services"] if item.get("id") == service_id), None)
+        if not service or service.get("inbound", {}).get("protocol") != "socks": raise ValueError("SOCKS5 service ID was not found")
+        port = service["inbound"].get("listen_port")
+        files = exporter.export(config_file, server, port, defaults["username"], defaults["password"], export_root / service_id)
+        for path in files: print(path)
+    elif action == "release":
+        service = next((item for item in manifest["services"] if item.get("id") == service_id), None)
+        if not service or service.get("inbound", {}).get("protocol") != "socks": raise ValueError("SOCKS5 service ID was not found")
+        if len(manifest["services"]) <= 1: raise ValueError("cannot release the last proxy service through SOCKS5 CRUD; use the full singbox-H uninstall workflow")
+        export_path = export_root / service_id
+        if export_path.is_symlink(): raise ValueError("refusing to remove a symlinked client export directory")
+        manifest["services"] = [item for item in manifest["services"] if item.get("id") != service_id]
+        rc = apply_manifest(manifest, lock_fd)
+        if rc: raise RuntimeError(f"singbox-H v2 apply failed with exit code {rc}; port allocation was retained")
+        provision.ALLOCATOR.release(defaults["state_file"], service_id, lock_fd=lock_fd)
+        if export_path.is_dir(): shutil.rmtree(export_path)
+        print(f"SOCKS5 service released: id={service_id}")
+finally:
+    if allocation_created and not keep_allocation:
+        provision.ALLOCATOR.release(defaults["state_file"], service_id, lock_fd=lock_fd)
+    os.close(lock_fd)
+PY
+}
 migrate_v1_json(){
  local input="$1" output="$2" service_id="$3"
  [[ "$input" != "$output" ]] || die "Migration input and output paths must be different."
