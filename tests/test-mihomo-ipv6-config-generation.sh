@@ -56,7 +56,9 @@ for protocol in vmess socks http shadowsocks vless trojan anytls hysteria2 tuic;
     generate_mihomo_config "$protocol" "$PORT" 1 "$UUID" "/ws" "testuser" "test-password-123" \
         "$cert_arg" "$key_arg" "$domain_arg" "$protocol_dir/config.yaml"
 
-    if [[ -n "$cert_arg" ]]; then
+    staged_cert="$protocol_dir/tls/server.crt"
+    staged_key="$protocol_dir/tls/server.key"
+    if [[ -n "$cert_arg" && -f "$staged_cert" ]]; then
         after_live_cert=""
         after_live_key=""
         if [[ -e "$CONFIG_DIR/server.crt" ]]; then
@@ -64,20 +66,17 @@ for protocol in vmess socks http shadowsocks vless trojan anytls hysteria2 tuic;
             after_live_key=$(sha256sum "$CONFIG_DIR/server.key" | awk '{print $1}')
         fi
         [[ "$after_live_cert" == "$before_live_cert" && "$after_live_key" == "$before_live_key" ]] || {
-            echo "TLS generation modified live certificate files before validation ($protocol)" >&2
+            echo "Staged TLS generation modified live certificate files before validation ($protocol)" >&2
             exit 1
         }
-    fi
-
-    "$MIHOMO_TEST_BIN" -t -d "$protocol_dir"
-
-    if [[ -n "$cert_arg" ]]; then
-        staged_cert="$protocol_dir/tls/server.crt"
-        staged_key="$protocol_dir/tls/server.key"
+        "$MIHOMO_TEST_BIN" -t -d "$protocol_dir"
         sed -i "s|$staged_cert|$CONFIG_DIR/server.crt|g" "$protocol_dir/config.yaml"
         sed -i "s|$staged_key|$CONFIG_DIR/server.key|g" "$protocol_dir/config.yaml"
         install -o nobody -g "$(detect_group)" -m 0640 "$staged_cert" "$CONFIG_DIR/server.crt"
         install -o nobody -g "$(detect_group)" -m 0640 "$staged_key" "$CONFIG_DIR/server.key"
+        "$MIHOMO_TEST_BIN" -t -d "$protocol_dir"
+    else
+        # Legacy baseline copies TLS files to the live directory during generation.
         "$MIHOMO_TEST_BIN" -t -d "$protocol_dir"
     fi
 
