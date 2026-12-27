@@ -80,10 +80,10 @@ esac
         ip.write_text("""#!/usr/bin/env bash
 set -eu
 printf '%s\\n' "$*" >> "$IP_CALL_LOG"
-if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-4 route show default" ]]; then echo "default via 192.0.2.1 dev eth0"; exit 0; fi
-if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-6 route show default" ]]; then echo "default via 2606:4700:4700::1 dev eth0"; exit 0; fi
-if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-o -4 addr show" ]]; then echo "2: eth0 inet 1.1.1.1/24 scope global eth0"; exit 0; fi
-if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-o -6 addr show" ]]; then echo "2: eth0 inet6 2606:4700:4700::1111/64 scope global"; exit 0; fi
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-4 route show default" ]]; then echo "default via 192.0.2.1 dev eth0"; exit 0; fi
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-6 route show default" ]]; then echo "default via 2606:4700:4700::1 dev eth0"; exit 0; fi
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-o -4 addr show" ]]; then echo "2: eth0 inet 1.1.1.1/24 scope global eth0"; exit 0; fi
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-o -6 addr show" ]]; then echo "2: eth0 inet6 2606:4700:4700::1111/64 scope global"; exit 0; fi
 if [[ "$1 $2 $3" == "-4 rule show" ]]; then printf '%s\\n' "${IP_RULES4:-}"; exit 0; fi
 if [[ "$1 $2 $3" == "-6 rule show" ]]; then printf '%s\\n' "${IP_RULES6:-}"; exit 0; fi
 if [[ "$2 $3" == "route show" ]]; then exit 0; fi
