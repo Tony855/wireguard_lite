@@ -1241,7 +1241,10 @@ uninstall_mihomo() {
     read -r -p "确认完全卸载? 输入 yes 继续: " confirm
     [[ "$confirm" == "yes" ]] || return 1
 
-    cleanup_egress
+    cleanup_egress || {
+        log_error "出口资源未能安全清理；中止卸载并保留相关文件/资源清单"
+        return 1
+    }
     systemctl stop mihomo.service 2>/dev/null || true
     systemctl disable mihomo.service 2>/dev/null || true
     rm -f "$SERVICE_FILE"
