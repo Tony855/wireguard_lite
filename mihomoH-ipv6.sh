@@ -985,6 +985,27 @@ restore_mihomo_transaction() {
 # ==========================================
 # 6. 主配置逻辑
 # ==========================================
+# Serialize every configuration apply and uninstall transaction across script processes.
+with_mihomo_transaction_lock() {
+    local lock_dir="$EGRESS_STATE_DIR/transactions" lock_file
+    command -v flock >/dev/null 2>&1 || {
+        log_error "缺少 flock，无法安全执行 Mihomo 配置事务"
+        return 1
+    }
+    install -d -m 0700 "$lock_dir" || return 1
+    lock_file="$lock_dir/transaction.lock"
+    (
+        umask 077
+        exec 9>"$lock_file" || exit 1
+        chmod 0600 "$lock_file" || exit 1
+        flock -n 9 || {
+            log_error "另一个 Mihomo 配置/卸载事务正在运行"
+            exit 1
+        }
+        "$@"
+    )
+}
+
 # Restore previous runtime state. Preserve the durable snapshot if rollback fails.
 rollback_mihomo_transaction() {
     local snapshot_dir="$1" stage_dir="$2" failure_message="$3"
@@ -998,7 +1019,7 @@ rollback_mihomo_transaction() {
     return 1
 }
 
-config_mihomo() {
+config_mihomo_transaction() {
     local config_type="$1" PORT_COUNT=1 START_PORT="" UUID="" WS_PATH="$DEFAULT_WS_PATH"
     local PROXY_USER="" PROXY_PASS="" TLS_CERT="" TLS_KEY="" TLS_DOMAIN="" input_pass=""
     case "$config_type" in vmess|socks|http|shadowsocks|vless|trojan|anytls|hysteria2|tuic) ;; *) log_error "不支持的代理协议"; return 1 ;; esac
@@ -1132,6 +1153,10 @@ config_mihomo() {
     echo "代理服务已启动；出口策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)"
 }
 
+config_mihomo() {
+    with_mihomo_transaction_lock config_mihomo_transaction "$@"
+}
+
 # ==========================================
 # 7. 连接统计与系统管理
 
@@ -1249,7 +1274,7 @@ reinstall_mihomo() {
     fi
 }
 
-uninstall_mihomo() {
+uninstall_mihomo_transaction() {
     echo "=== 一键完全卸载 Mihomo ==="
     local confirm=""
     read -r -p "确认完全卸载? 输入 yes 继续: " confirm
@@ -1267,6 +1292,10 @@ uninstall_mihomo() {
     rm -rf "$CONFIG_DIR" "$LOG_DIR"
     rm -rf "$CONFIG_BASE_DIR"
     echo "卸载完成。"
+}
+
+uninstall_mihomo() {
+    with_mihomo_transaction_lock uninstall_mihomo_transaction "$@"
 }
 
 # ==========================================
