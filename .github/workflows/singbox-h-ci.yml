@@ -54,6 +54,7 @@ on:
       - 'tests/test-singbox-H-config-cli.py'
       - 'tests/test-singbox-H-json-preview.py'
       - 'tests/test-singbox-H-json-apply-e2e.py'
+      - 'tests/test-singbox-H-services-v2.py'
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-apply-lock.sh'
       - 'tests/test-singbox-H-systemd-hardening.sh'
