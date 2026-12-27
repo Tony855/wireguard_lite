@@ -192,5 +192,17 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
             AUDIT.assess_transaction(self.journal, self.txid)
 
 
+    def test_duplicate_manifest_keys_are_rejected_before_audit_second_pass(self):
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        manifest_path = self.snapshots / "manifest.json"
+        valid = manifest_path.read_text(encoding="utf-8")
+        duplicate = valid.replace(
+            '"version": 1', '"version": 1, "version": 1', 1
+        )
+        manifest_path.write_text(duplicate, encoding="utf-8")
+        with self.assertRaises(AUDIT.RecoveryAuditError):
+            AUDIT.assess_transaction(self.journal, self.txid)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
