@@ -138,7 +138,7 @@ exec "$REAL_PYTHON3" "$@"
         self.env["ALLOCATOR_FAIL"] = "1"
         result = self.run_script("--preview-json")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Unable to allocate collision-free proxy routing resources", result.stderr)
+        self.assertIn("Unable to allocate collision-free proxy routing resources", result.stdout)
         self.assertFalse((self.root / "singbox-check.log").exists())
         self.assertFalse(self.systemctl_log.exists())
     def test_validate_json_accepts_multiple_services_without_host_changes(self):
