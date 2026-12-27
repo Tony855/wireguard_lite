@@ -32,6 +32,16 @@ class JournalError(ValueError):
     pass
 
 
+def _unique_object_pairs(pairs):
+    """Reject duplicate JSON keys in transaction journal records."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise JournalError(f"duplicate transaction journal JSON key: {key}")
+        result[key] = value
+    return result
+
+
 def _write_record(path: Path, record: dict) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(path.parent, 0o700)
@@ -70,7 +80,10 @@ def _read_record(path: Path) -> dict:
             raise JournalError("transaction journal directory must be private (mode 0700)")
         if not stat.S_ISREG(record_info.st_mode) or record_info.st_mode & 0o077:
             raise JournalError("transaction journal record must be a private regular file (mode 0600)")
-        record = json.loads(absolute.read_text(encoding="utf-8"))
+        record = json.loads(
+            absolute.read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_object_pairs,
+        )
     except (OSError, json.JSONDecodeError) as exc:
         raise JournalError(f"cannot read transaction journal: {exc}") from exc
     if not isinstance(record, dict) or record.get("version") != 1:
