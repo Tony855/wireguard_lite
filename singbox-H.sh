@@ -1541,7 +1541,6 @@ if not isinstance(services, list) or not 1 <= len(services) <= 100:
     fail("services must contain 1..100 service objects")
 
 ids, ports = set(), set()
-first_egress = None
 for index, raw in enumerate(services):
     label = "services[" + str(index) + "]"
     service = exact_object(raw, {"id", "inbound", "outbound", "egress"}, label)
@@ -1577,10 +1576,6 @@ for index, raw in enumerate(services):
 
     egress = exact_object(service["egress"],
         {"mode", "ipv4_addresses", "ipv6_addresses"}, label + ".egress")
-    if first_egress is None:
-        first_egress = egress
-    elif egress != first_egress:
-        fail("per-service egress is not supported until B5; all services must use identical egress settings")
     v1 = {
         "model_version": 1,
         "inbound": {
