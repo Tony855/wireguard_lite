@@ -257,15 +257,15 @@ collect_egress_candidates() {
 egress_state_has() {
     local field="$1" value="$2"
     [[ -r "$EGRESS_STATE_FILE" ]] || return 1
-    awk -v field="$field" -v value="$value" '
-        NF == 3 && $field == value { found=1 }
+    awk -F'|' -v field="$field" -v value="$value" '
+        NF == 6 && $field == value { found=1 }
         END { exit(found ? 0 : 1) }
     ' "$EGRESS_STATE_FILE"
 }
 
 check_egress_resource_conflicts() {
     local count="$1" i mark mark_hex prio table rules routes
-    if [[ -r "$EGRESS_STATE_FILE" ]] && awk -v base="$EGRESS_MARK_BASE" -v count="$count" '$1 < base || $1 >= base + count {stale=1} END {exit(stale ? 0 : 1)}' "$EGRESS_STATE_FILE"; then
+    if [[ -r "$EGRESS_STATE_FILE" ]] && awk -F'|' -v base="$EGRESS_MARK_BASE" -v count="$count" 'NF != 6 || $1 < base || $1 >= base + count {stale=1} END {exit(stale ? 0 : 1)}' "$EGRESS_STATE_FILE"; then
         log_error "现有出口资源数量大于本次配置；请先执行安全卸载清理旧出口规则，再重新配置，避免遗留路由"
         return 1
     fi
@@ -299,7 +299,7 @@ write_egress_state() {
     for ((i=0; i<count; i++)); do
         mark=$((EGRESS_MARK_BASE + i))
         prio=$((EGRESS_PRIORITY_BASE + i))
-        printf '%s %s %s\n' "$mark" "$prio" "$mark" >> "$tmp"
+        printf '%s|%s|%s|%s|%s|%s\n' "$mark" "$prio" "$mark" "$EGRESS_DEV" "${EGRESS_ADDRS[i]}" "$EGRESS_GW" >> "$tmp"
     done
     mv -f -- "$tmp" "$EGRESS_STATE_FILE"
     chmod 0600 "$EGRESS_STATE_FILE"
@@ -321,7 +321,7 @@ write_egress_script() {
             prio=$((EGRESS_PRIORITY_BASE + i))
             addr=${EGRESS_ADDRS[i]}
             echo "ip -6 rule del fwmark $mark table $mark priority $prio 2>/dev/null || true"
-            echo "ip -6 route flush table $mark 2>/dev/null || true"
+            # Replace only the default route; never flush the entire routing table.
             echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
         done
