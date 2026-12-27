@@ -393,6 +393,19 @@ SOCKS_PORT_STATE_FILE={port_state}
         allocations = json.loads((self.root / "var" / "lib" / "singbox-H" / "socks-ports.json").read_text())["allocations"]
         self.assertEqual(allocations, {"socks-a": 24000})
         self.assertFalse((self.root / "var" / "lib" / "singbox-H" / "client-exports" / "socks-b").exists())
+        last = self.run_socks(["--socks-release-v2", "socks-a"])
+        self.assertEqual(last.returncode, 0, last.stdout + last.stderr)
+        empty_manifest = json.loads(manifest_path.read_text())
+        self.assertEqual(empty_manifest["services"], [])
+        self.assertFalse((self.root / "etc" / "singbox-H" / "config.json").exists())
+        self.assertFalse((self.root / "var" / "lib" / "singbox-H" / "egress-owned.tsv").exists())
+        self.assertFalse((self.root / "systemd" / "singbox-H.service").exists())
+        self.assertFalse((self.root / "systemd" / "singbox-H-egress.service").exists())
+        allocations = json.loads((self.root / "var" / "lib" / "singbox-H" / "socks-ports.json").read_text())["allocations"]
+        self.assertEqual(allocations, {})
+        empty_inventory = self.run_socks(["--socks-inventory-v2"])
+        self.assertEqual(empty_inventory.returncode, 0, empty_inventory.stdout + empty_inventory.stderr)
+        self.assertEqual(json.loads(empty_inventory.stdout)["services"], [])
     def test_unsupported_protocol_is_rejected(self):
         self.write_model([service("alpha", "snell", 21080)])
         result = self.run_script("--preview-json")
