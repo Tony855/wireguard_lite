@@ -1413,7 +1413,7 @@ uninstall(){
  release_apply_lock
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
-# Services v2 synthesis is preview-only until B5 transactional per-service routing is complete.
+# Services v2 preview remains side-effect-free; formal multi-service apply uses the B5 transactional path below.
 # Allocate all service routing tuples with one allocator invocation; this is read-only.
 allocate_services_v2_resources(){
  local input="$1" count has4 has6 families marks_json tables_json priorities_json
@@ -1536,7 +1536,7 @@ destination.write_text(json.dumps(config, ensure_ascii=False, sort_keys=True, in
 PY
 }
 
-# Services v2 remains validation-only until the full multi-listener apply path is complete.
+# Services v2 validation is shared by preview and the transactional multi-listener apply path.
 validate_services_v2_json(){
  local input="$1" tmpdir model_file
  local -a model_files=()
