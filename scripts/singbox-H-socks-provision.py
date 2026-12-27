@@ -93,7 +93,7 @@ def ensure_empty_or_missing_config(path: Path) -> None:
         raise ValueError("existing sing-box configuration is not empty; refusing destructive replacement (multi-service merge is not implemented yet)")
 
 
-def open_transaction_lock(state_dir: Path) -> int:
+def open_apply_lock(state_dir: Path) -> int:
     """Acquire the same apply lock used by singbox-H and retain it through export."""
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(state_dir, 0o700)
@@ -104,7 +104,7 @@ def open_transaction_lock(state_dir: Path) -> int:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as exc:
         os.close(fd)
-        raise ValueError("another singbox-H configuration transaction is already running") from exc
+        raise ValueError("another singbox-H configuration apply is already running") from exc
     return fd
 
 
@@ -145,7 +145,7 @@ def run(args: argparse.Namespace) -> int:
     # publication. The core owns config/egress/systemd backup and rollback;
     # the allocator owns only its small port registry; the exporter publishes
     # a complete private directory generation atomically.
-    lock_fd = open_transaction_lock(args.state_dir)
+    lock_fd = open_apply_lock(args.state_dir)
     model_path = None
     allocation_created = False
     keep_allocation = False
