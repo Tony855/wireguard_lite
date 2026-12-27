@@ -49,6 +49,7 @@ Usage:
   sudo bash singbox-H.sh --version       Print manager version
   sudo bash singbox-H.sh --help          Show this help
   sudo bash singbox-H.sh --validate-json FILE
+  bash singbox-H.sh --migrate-v1-json V1_FILE OUTPUT_V2_FILE SERVICE_ID
   sudo bash singbox-H.sh --preview-json FILE [SING_BOX_BINARY]
   sudo bash singbox-H.sh --config-json FILE
 
@@ -1768,6 +1769,7 @@ main(){
  if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
  if [[ "${1:-}" == --migrate-v1-json ]]; then
    [[ $# -eq 4 && -f "$2" ]] || die "Usage: $0 --migrate-v1-json V1_FILE OUTPUT_V2_FILE SERVICE_ID"
+   need python3; need jq
    migrate_v1_json "$2" "$3" "$4"
    return $?
  fi
