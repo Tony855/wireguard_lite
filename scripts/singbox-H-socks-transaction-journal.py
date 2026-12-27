@@ -74,6 +74,24 @@ def _write_record(path: Path, record: dict) -> None:
             os.unlink(temporary)
 
 
+def _validate_systemd_state(systemd_state: dict) -> None:
+    if (not isinstance(systemd_state, dict)
+            or systemd_state.get("version") != 1
+            or isinstance(systemd_state.get("captured_at"), bool)
+            or not isinstance(systemd_state.get("captured_at"), int)
+            or not isinstance(systemd_state.get("units"), dict)
+            or set(systemd_state["units"]) != SYSTEMD_STATE_LABELS):
+        raise JournalError("transaction systemd state failed schema validation")
+    for label, item in systemd_state["units"].items():
+        if (not isinstance(item, dict)
+                or not isinstance(item.get("unit"), str)
+                or not item["unit"] or len(item["unit"]) > 256
+                or any(ord(char) < 0x20 or ord(char) == 0x7f for char in item["unit"])
+                or item.get("active_state") not in SYSTEMD_ACTIVE_STATES
+                or item.get("unit_file_state") not in SYSTEMD_UNIT_FILE_STATES):
+            raise JournalError(f"transaction systemd state failed schema validation: {label}")
+
+
 def _read_record(path: Path) -> dict:
     # Journal records are security-sensitive recovery authority. Never follow
     # a symlink or trust a permissively readable record/directory.
@@ -122,21 +140,7 @@ def _read_record(path: Path) -> dict:
         raise JournalError("transaction journal current phase does not match its event history")
     systemd_state = record.get("systemd_state")
     if systemd_state is not None:
-        if (not isinstance(systemd_state, dict)
-                or systemd_state.get("version") != 1
-                or isinstance(systemd_state.get("captured_at"), bool)
-                or not isinstance(systemd_state.get("captured_at"), int)
-                or not isinstance(systemd_state.get("units"), dict)
-                or set(systemd_state["units"]) != SYSTEMD_STATE_LABELS):
-            raise JournalError("transaction systemd state failed schema validation")
-        for label, item in systemd_state["units"].items():
-            if (not isinstance(item, dict)
-                    or not isinstance(item.get("unit"), str)
-                    or not item["unit"] or len(item["unit"]) > 256
-                    or any(ord(char) < 0x20 or ord(char) == 0x7f for char in item["unit"])
-                    or item.get("active_state") not in SYSTEMD_ACTIVE_STATES
-                    or item.get("unit_file_state") not in SYSTEMD_UNIT_FILE_STATES):
-                raise JournalError(f"transaction systemd state failed schema validation: {label}")
+        _validate_systemd_state(systemd_state)
     allocator_delta = record.get("allocator_delta")
     if allocator_delta is not None:
         before_port = allocator_delta.get("before_port") if isinstance(allocator_delta, dict) else "invalid"
@@ -274,6 +278,7 @@ def record_systemd_state(journal_dir: Path, txid: str, units: dict) -> dict:
         "captured_at": int(time.time()),
         "units": units,
     }
+    _validate_systemd_state(state)
     record["systemd_state"] = state
     record["updated_at"] = int(time.time())
     # Re-read through the strict schema validator before persisting.
