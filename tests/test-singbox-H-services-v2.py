@@ -160,15 +160,20 @@ exec "$REAL_PYTHON3" "$@"
             self.assertFalse((self.root / "singbox-check.log").exists())
         self.assertFalse(self.systemctl_log.exists())
 
-    def test_per_service_egress_is_explicitly_rejected_until_b5(self):
-        different = {"mode": "ipv4", "ipv4_addresses": ["9.9.9.9"], "ipv6_addresses": []}
-        self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081, egress=different)])
+    def test_independent_per_service_egress_is_previewed_with_family_union(self):
+        ipv6_egress = {"mode": "ipv6", "ipv4_addresses": [], "ipv6_addresses": ["2606:4700:4700::1111"]}
+        self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081, egress=ipv6_egress)])
         result = self.run_script("--preview-json")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("per-service egress is not supported until B5", result.stderr)
-        self.assertFalse((self.root / "singbox-check.log").exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        self.assertEqual([item["routing_mark"] for item in config["outbounds"][:-1]], [5898240, 5898241])
+        self.assertEqual(config["outbounds"][0]["inet4_bind_address"], "1.1.1.1")
+        self.assertEqual(config["outbounds"][1]["inet6_bind_address"], "2606:4700:4700::1111")
+        calls = (self.root / "allocator-calls.log").read_text().splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--count 2", calls[0])
+        self.assertIn("--families 4,6", calls[0])
         self.assertFalse(self.systemctl_log.exists())
-
     def test_unsupported_protocol_is_rejected(self):
         self.write_model([service("alpha", "snell", 21080)])
         result = self.run_script("--preview-json")
