@@ -6,7 +6,7 @@ This feature extends the version-1 JSON configuration model without changing its
 
 | Protocol | Multi-user identity | Per-user credential |
 |---|---|---|
-| Mixed / SOCKS / HTTP | username | password |
+| SOCKS / HTTP | username | password |
 | VMess / VLESS | name | UUID |
 | Shadowsocks | name | password |
 | Trojan / AnyTLS / Hysteria2 | name | password |
