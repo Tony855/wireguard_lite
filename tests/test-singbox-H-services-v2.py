@@ -49,14 +49,37 @@ class ServicesV2PreviewTests(unittest.TestCase):
             "echo checked >>\"$SINGBOX_CHECK_LOG\"\n"
         )
             self.fake_singbox.chmod(0o700)
+        (self.root / "rt_tables").write_text("")
         systemctl = self.bin_dir / "systemctl"
         systemctl.write_text("#!/bin/sh\necho called >>\"$SYSTEMCTL_LOG\"\nexit 88\n")
         systemctl.chmod(0o700)
+        ip = self.bin_dir / "ip"
+        ip.write_text(
+            "#!/usr/bin/env bash\\n"
+            "set -eu\\n"
+            "if [[ \\"$1 $2 $3\\" == \\"-4 rule show\\" ]]; then printf '%s\\n' \\"$IP_RULES4\\"; exit 0; fi\\n"
+            "if [[ \\"$1 $2 $3\\" == \\"-6 rule show\\" ]]; then printf '%s\\n' \\"$IP_RULES6\\"; exit 0; fi\\n"
+            "if [[ \\"$2 $3\\" == \\"route show\\" ]]; then exit 0; fi\\n"
+            "exit 2\\n"
+        )
+        ip.chmod(0o700)
+        real_python = Path(os.sys.executable)
+        python_wrapper = self.bin_dir / "python3"
+        python_wrapper.write_text(
+            "#!/usr/bin/env bash\\n"
+            "set -eu\\n"
+            "if [[ \\"$1\\" == */scripts/singbox-H-resource-allocator.py ]]; then echo \\"$*\\" >> \\"$ALLOCATOR_CALL_LOG\\"; fi\\n"
+            "exec \\"$REAL_PYTHON3\\" \\"$@\\"\\n"
+        )
+        python_wrapper.chmod(0o700)
         self.env = os.environ.copy()
         self.env.update({
             "PATH": str(self.bin_dir) + os.pathsep + self.env.get("PATH", ""),
             "SINGBOX_CHECK_LOG": str(self.root / "singbox-check.log"),
             "SYSTEMCTL_LOG": str(self.systemctl_log),
+            "REAL_PYTHON3": str(real_python),
+            "ALLOCATOR_CALL_LOG": str(self.root / "allocator-calls.log"),
+            "SINGBOX_H_RT_TABLES_FILE": str(self.root / "rt_tables"),
         })
 
     def tearDown(self):
@@ -82,6 +105,12 @@ class ServicesV2PreviewTests(unittest.TestCase):
         self.assertEqual([item["tag"] for item in config["inbounds"]], ["in-alpha", "in-beta"])
         self.assertEqual([item["tag"] for item in config["outbounds"][:-1]], ["out-alpha", "out-beta"])
         self.assertEqual([item["routing_mark"] for item in config["outbounds"][:-1]], [5898240, 5898241])
+        allocator_calls = (self.root / "allocator-calls.log").read_text().splitlines()
+        self.assertEqual(len(allocator_calls), 1, "all services must be allocated in one allocator invocation")
+        self.assertIn("--count 2", allocator_calls[0])
+        self.assertIn("--families 4", allocator_calls[0])
+        self.assertIn("resource mark=5898240 table=59000 priority=19000", result.stderr)
+        self.assertIn("resource mark=5898241 table=59001 priority=19001", result.stderr)
         routes = config["route"]["rules"]
         self.assertEqual([item["outbound"] for item in routes if item.get("action") == "route"],
                          ["out-alpha", "out-beta"])
@@ -96,6 +125,16 @@ class ServicesV2PreviewTests(unittest.TestCase):
             self.assertTrue((self.root / "singbox-check.log").exists())
         self.assertFalse(self.systemctl_log.exists())
 
+    def test_allocator_skips_conflicting_existing_mark_and_allocates_once(self):
+        self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081)])
+        self.env["IP_RULES4"] = "100: from all fwmark 0x5a0000 lookup main"
+        result = self.run_script("--preview-json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        self.assertEqual([item["routing_mark"] for item in config["outbounds"][:-1]], [5898241, 5898242])
+        calls = (self.root / "allocator-calls.log").read_text().splitlines()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--count 2", calls[0])
     def test_validate_json_accepts_multiple_services_without_host_changes(self):
         self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081)])
         result = subprocess.run(
