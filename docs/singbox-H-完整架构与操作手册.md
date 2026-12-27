@@ -37,7 +37,7 @@ Linux network stack -> IPv4/IPv6 egress
 
 ### 当前真实能力
 
-旧 v1 JSON 模型只有一个 `inbound` 对象。新增 services v2 已可在 preview 阶段合成多个独立 inbound/outbound/route，并执行 sing-box check；正式 apply、allocator 资源预留和 per-service egress 仍未完成。
+旧 v1 JSON 模型只有一个 `inbound` 对象。services v2 已支持多 service 配置合成、一次性 MARK/table/priority 分配、独立源地址出口、统一 apply.lock 事务、正式 apply 与失败回滚，并提供 v1 显式迁移及 SOCKS5 多服务生命周期。上述功能已通过当前 PR HEAD 的自动化 CI；真实 Debian 13 主机上的内核路由、systemd 持久性和真实故障恢复验收仍待完成。
 
 ## 3. 目标逻辑架构
 
@@ -226,6 +226,13 @@ python3 scripts/singbox-H-resource-allocator.py \
 
 目标模型采用“一条 service 对应一个监听端口”，每条记录独立保存服务 ID、协议、listen address/port、协议 options、outbound profile 和 egress 绑定。旧 v1 的 port_count=N 在显式迁移时展开为 N 条同协议 service，保持旧端口行为。service ID、端口、inbound/outbound tag 必须唯一；所有对象合并后通过 sing-box check 才能应用。
 
+
+## 当前交付状态（2026-12-27）
+
+- 核心实现阶段 A、B1、B2、B3a、B3b、B4、B5、B6 已完成；总体交付估算为 **78%**。
+- PR #187 当前 HEAD 的 6 项检查全部成功：Bash validation、singbox-H validation、Debian 12/13、Ubuntu 22.04/24.04。
+- 自动化 apply/rollback 使用隔离测试根目录和 fake systemctl/ip；真实 Debian 13 主机验收尚未完成，不能以 CI 结果替代。
+- PR 目标分支仅为 `dev`；通过真实主机验收和最终审计后才合并，绝不合并到 `main`。
 
 ## 14. services v2：多服务配置、独立源地址出口与事务 Apply
 
