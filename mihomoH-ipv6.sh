@@ -555,11 +555,15 @@ generate_mihomo_config() {
         cert_pub=$(openssl x509 -in "$tls_cert" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
         key_pub=$(openssl pkey -in "$tls_key" -passin pass: -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') || return 1
         [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
-        install -d -o nobody -g "$(detect_group)" -m 0750 "$CONFIG_DIR"
-        [[ "$tls_cert" == "$CONFIG_DIR/server.crt" ]] || install -o nobody -g "$(detect_group)" -m 0640 "$tls_cert" "$CONFIG_DIR/server.crt"
-        [[ "$tls_key" == "$CONFIG_DIR/server.key" ]] || install -o nobody -g "$(detect_group)" -m 0640 "$tls_key" "$CONFIG_DIR/server.key"
-        tls_cert="$CONFIG_DIR/server.crt"
-        tls_key="$CONFIG_DIR/server.key"
+        local staged_tls_dir
+        staged_tls_dir="$(dirname "$config_output")/tls"
+        install -d -o nobody -g "$(detect_group)" -m 0750 "$staged_tls_dir" || return 1
+        install -o nobody -g "$(detect_group)" -m 0640 "$tls_cert" "$staged_tls_dir/server.crt" || return 1
+        install -o nobody -g "$(detect_group)" -m 0640 "$tls_key" "$staged_tls_dir/server.key" || return 1
+        staged_tls_cert="$staged_tls_dir/server.crt"
+        staged_tls_key="$staged_tls_dir/server.key"
+        tls_cert="$staged_tls_dir/server.crt"
+        tls_key="$staged_tls_dir/server.key"
     fi
     local pass_yaml user_yaml uuid_yaml cert_yaml key_yaml path_yaml
     pass_yaml=$(yaml_quote "$proxy_pass") || return 1
@@ -894,6 +898,19 @@ restore_mihomo_transaction() {
 # ==========================================
 # 6. 主配置逻辑
 # ==========================================
+# Restore previous runtime state. Preserve the durable snapshot if rollback fails.
+rollback_mihomo_transaction() {
+    local snapshot_dir="$1" stage_dir="$2" failure_message="$3"
+    if restore_mihomo_transaction "$snapshot_dir"; then
+        rm -rf -- "$stage_dir" "$snapshot_dir"
+        return 0
+    fi
+    log_error "$failure_message"
+    rm -rf -- "$stage_dir"
+    log_error "事务回滚未完成；持久化快照已保留：$snapshot_dir"
+    return 1
+}
+
 config_mihomo() {
     local config_type="$1" PORT_COUNT=1 START_PORT="" UUID="" WS_PATH="$DEFAULT_WS_PATH"
     local PROXY_USER="" PROXY_PASS="" TLS_CERT="" TLS_KEY="" TLS_DOMAIN="" input_pass=""
@@ -945,10 +962,12 @@ config_mihomo() {
         [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]] || { log_error "TLS 证书与私钥不匹配"; return 1; }
     fi
     local stage_dir snapshot_dir staged_config staged_install had_snapshot=false
+    local staged_tls_cert="" staged_tls_key=""
     install -d -m 0750 "$CONFIG_DIR" || return 1
     stage_dir=$(mktemp -d "$CONFIG_DIR/.mihomo-stage.XXXXXX") || return 1
     staged_config="$stage_dir/config.yaml"
-    snapshot_dir=$(mktemp -d /run/mihomo-transaction.XXXXXX) || { rm -rf -- "$stage_dir"; return 1; }
+    install -d -m 0700 "$EGRESS_STATE_DIR/transactions" || { rm -rf -- "$stage_dir"; return 1; }
+    snapshot_dir=$(mktemp -d "$EGRESS_STATE_DIR/transactions/mihomo-transaction.XXXXXX") || { rm -rf -- "$stage_dir"; return 1; }
     if ! snapshot_mihomo_transaction "$snapshot_dir"; then
         log_error "无法备份现有配置、证书或出口资源，取消本次变更"
         rm -rf -- "$stage_dir" "$snapshot_dir"
@@ -957,34 +976,52 @@ config_mihomo() {
     had_snapshot=true
     if ! generate_mihomo_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" "$TLS_CERT" "$TLS_KEY" "$TLS_DOMAIN" "$staged_config"; then
         log_error "代理配置生成失败；正在恢复可能已暂存的 TLS 材料"
-        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：TLS 材料回滚失败，需要人工检查"
-        rm -rf -- "$stage_dir" "$snapshot_dir"
+        rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：TLS 材料回滚失败，需要人工检查"
         return 1
     fi
     echo "正在校验暂存的 Mihomo 配置..."
     if ! "$BIN_PATH" -t -d "$stage_dir"; then
         log_error "暂存配置校验失败；系统现有配置和出口路由未变更"
-        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：暂存配置回滚失败，需要人工检查"
-        rm -rf -- "$stage_dir" "$snapshot_dir"
+        rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：暂存配置回滚失败，需要人工检查"
         return 1
     fi
     if ! prepare_egress "$START_PORT" "$PORT_COUNT"; then
         log_error "出口路由应用失败；尝试恢复原有出口资源"
-        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：出口资源回滚失败，请检查 mihomo-egress.service 与 IPv6 rule/route"
-        rm -rf -- "$stage_dir" "$snapshot_dir"
+        rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：出口资源回滚失败，请检查 mihomo-egress.service 与 IPv6 rule/route"
         return 1
     fi
-    staged_install="$CONFIG_DIR/.config.yaml.new.$"
+    if [[ -n "$staged_tls_cert" ]]; then
+        local cert_tmp key_tmp
+        cert_tmp=$(mktemp "$CONFIG_DIR/.server.crt.new.XXXXXX") || {
+            rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：TLS 证书暂存回滚失败，需要人工检查"
+            return 1
+        }
+        key_tmp=$(mktemp "$CONFIG_DIR/.server.key.new.XXXXXX") || {
+            rm -f -- "$cert_tmp"
+            rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：TLS 私钥暂存回滚失败，需要人工检查"
+            return 1
+        }
+        if ! install -o nobody -g "$(detect_group)" -m 0640 "$staged_tls_cert" "$cert_tmp" ||
+           ! install -o nobody -g "$(detect_group)" -m 0640 "$staged_tls_key" "$key_tmp" ||
+           ! mv -f -- "$cert_tmp" "$CONFIG_DIR/server.crt" ||
+           ! mv -f -- "$key_tmp" "$CONFIG_DIR/server.key"; then
+            rm -f -- "$cert_tmp" "$key_tmp"
+            rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：TLS 材料切换回滚失败，需要人工检查"
+            return 1
+        fi
+    fi
+    staged_install=$(mktemp "$CONFIG_DIR/.config.yaml.new.XXXXXX") || {
+        rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：配置文件暂存回滚失败，需要人工检查"
+        return 1
+    }
     if ! install -o nobody -g "$(detect_group)" -m 0640 "$staged_config" "$staged_install" || ! mv -f -- "$staged_install" "$CONFIG_FILE"; then
         log_error "正式配置原子替换失败；正在恢复原配置和出口资源"
-        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：配置/出口回滚失败，需要人工检查服务和策略路由"
-        rm -rf -- "$stage_dir" "$snapshot_dir"
+        rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：配置/出口回滚失败，需要人工检查服务和策略路由"
         return 1
     fi
     write_service_unit || {
         log_error "服务单元更新失败；正在回滚配置与出口资源"
-        restore_mihomo_transaction "$snapshot_dir" || log_error "严重：事务回滚失败，需要人工检查"
-        rm -rf -- "$stage_dir" "$snapshot_dir"
+        rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "严重：事务回滚失败，需要人工检查"
         return 1
     }
     if ! systemctl restart mihomo.service || ! systemctl is-active --quiet mihomo.service; then
