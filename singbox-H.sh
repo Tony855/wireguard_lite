@@ -1659,6 +1659,34 @@ PY
  log INFO "Services v2 structure, unique IDs/ports, nine-protocol allowlist, model options and renderer validation passed."
 }
 
+apply_services_v2(){
+ local input="$1" candidate
+ root
+ need python3; need jq; need ip; need systemctl; need flock
+ validate_services_v2_json "$input" >&2 || die "Services v2 validation failed; no host state was changed."
+ install_service
+ begin_transaction
+ backup_config
+ allocate_services_v2_resources "$input"
+ prepare_services_v2_egress "$input"
+ candidate="${CONFIG_FILE}.new"
+ build_services_v2_config "$input" "$candidate" "$SERVICES_V2_MARKS_JSON" "$SERVICES_V2_TABLES_JSON" "$SERVICES_V2_PRIORITIES_JSON" || die "Unable to synthesize services v2 config; rolling back."
+ chmod 0600 "$candidate"
+ "$BIN" check -c "$candidate" || die "sing-box rejected services v2 config; rolling back."
+ mv -f -- "$candidate" "$CONFIG_FILE"
+ systemctl stop singbox-H.service 2>/dev/null || true
+ mv -f -- "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
+ systemctl enable singbox-H-egress.service
+ systemctl restart singbox-H-egress.service
+ : >"$TRANSACTION_DIR/egress-started"
+ systemctl enable --now singbox-H-egress.timer
+ write_service
+ systemctl enable singbox-H.service
+ systemctl restart singbox-H.service
+ systemctl is-active --quiet singbox-H.service || die "sing-box service did not become active; rolling back all services and egress resources."
+ commit_transaction
+ log INFO "services v2 applied atomically: $PORT_COUNT services; config=$CONFIG_FILE"
+}
 main(){
  if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
  if [[ "${1:-}" == --validate-json ]]; then
@@ -1719,7 +1747,8 @@ main(){
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --config-json FILE"
    need jq
    if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
-     die "Services v2 is validate-only in this stage; refusing to change host state."
+     apply_services_v2 "$2"
+      return $?
    fi
    root
    need python3
