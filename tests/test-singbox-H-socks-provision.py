@@ -71,26 +71,7 @@ PY
         self.assertEqual((output / "subscription.txt").stat().st_mode & 0o777, 0o600)
         state = json.loads((self.state / "ports.json").read_text(encoding="utf-8"))
         self.assertEqual(state["allocations"]["test-service"], 31000)
-        journals = list((self.state / "transactions").glob("*.json"))
-        self.assertEqual(len(journals), 1)
-        transaction = json.loads(journals[0].read_text(encoding="utf-8"))
-        self.assertEqual(transaction["phase"], "committed")
-        self.assertEqual(transaction["snapshots"]["artifact_count"], 3)
-        snapshot_manifest = Path(transaction["snapshots"]["manifest_path"])
-        self.assertTrue(snapshot_manifest.is_file())
-        self.assertEqual(os.stat(snapshot_manifest.parent).st_mode & 0o777, 0o700)
-        self.assertEqual([event["phase"] for event in transaction["events"]],
-                         ["prepared", "allocated", "core_applied", "exports_published", "committed"])
-        self.assertEqual([item["phase"] for item in transaction["checkpoints"]],
-                         ["allocated", "core_applied", "exports_published"])
-        self.assertEqual(set(transaction["checkpoints"][-1]["artifacts"]),
-                         {"config", "allocator", "client_export"})
-        self.assertTrue(all(len(item["sha256"]) == 64
-                            for item in transaction["checkpoints"][-1]["artifacts"].values()))
-        self.assertEqual(transaction["allocator_delta"]["service_id"], "test-service")
-        self.assertIsNone(transaction["allocator_delta"]["before_port"])
-        self.assertEqual(transaction["allocator_delta"]["after_port"], 31000)
-        self.assertEqual(transaction["allocator_delta"]["state_file"], str(self.state / "ports.json"))
+        self.assertFalse((self.state / "transactions").exists())
 
     def test_core_apply_failure_releases_port_allocation(self):
         result = self.command(FAKE_CORE_FAIL=1)
@@ -99,11 +80,21 @@ PY
         if state_file.exists():
             state = json.loads(state_file.read_text(encoding="utf-8"))
             self.assertNotIn("test-service", state["allocations"])
-        journals = list((self.state / "transactions").glob("*.json"))
-        self.assertEqual(len(journals), 1)
-        failed_record = json.loads(journals[0].read_text(encoding="utf-8"))
-        self.assertEqual(failed_record["phase"], "rolled_back")
-        self.assertEqual([item["phase"] for item in failed_record["checkpoints"]], ["allocated"])
+        self.assertFalse((self.state / "transactions").exists())
+
+    def test_export_failure_keeps_active_listener_and_allocation_without_recovery_journal(self):
+        self.exports.mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.exports / "test-service").symlink_to(outside, target_is_directory=True)
+        result = self.command()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("service is active", result.stderr)
+        self.assertTrue(self.config.is_file())
+        state = json.loads((self.state / "ports.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["allocations"]["test-service"], 31000)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((self.state / "transactions").exists())
 
     def test_existing_nonempty_config_is_never_overwritten(self):
         self.config.parent.mkdir(parents=True)
