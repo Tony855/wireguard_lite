@@ -137,6 +137,29 @@ def write_model(path: Path, defaults: dict, port: int) -> None:
     os.chmod(path, 0o600)
 
 
+def capture_systemd_state(units: dict[str, Path]) -> dict:
+    """Capture pre-apply unit state without changing systemd or service state."""
+    captured = {}
+    for label, unit_path in units.items():
+        unit = unit_path.name
+        values = {}
+        for operation, key, allowed in (
+            ("is-active", "active_state", JOURNAL.SYSTEMD_ACTIVE_STATES),
+            ("is-enabled", "unit_file_state", JOURNAL.SYSTEMD_UNIT_FILE_STATES),
+        ):
+            try:
+                result = subprocess.run(
+                    ["systemctl", operation, unit],
+                    text=True, capture_output=True, check=False, timeout=5,
+                )
+                value = result.stdout.strip().splitlines()[0] if result.stdout.strip() else "unknown"
+            except (OSError, subprocess.TimeoutExpired):
+                value = "unknown"
+            values[key] = value if value in allowed else "unknown"
+        captured[label] = {"unit": unit, **values}
+    return captured
+
+
 def run(args: argparse.Namespace) -> int:
     test_mode = os.environ.get("SINGBOX_H_TEST_MODE") == "1"
     if not test_mode and os.geteuid() != 0:
@@ -168,13 +191,9 @@ def run(args: argparse.Namespace) -> int:
         transaction_id = JOURNAL.create(journal_dir, args.service_id)
         transaction_phase = "prepared"
         snapshot_dir = journal_dir / f"{transaction_id}.snapshots"
-        transaction_artifacts = {
-            "config": args.config_file,
-            "allocator": defaults["state_file"],
-            "client_export": args.export_dir / args.service_id,
+        core_artifacts = {
             # The core controller also mutates these files while applying
-            # policy-routing egress. They must be part of the outer SOCKS5
-            # transaction snapshot so a later export failure can be recovered.
+            # policy-routing egress. Keep paths aligned with its inherited env.
             "egress_script": Path(
                 os.environ.get("SINGBOX_H_EGRESS_SCRIPT") or "/usr/local/libexec/singbox-H-egress"
             ),
@@ -195,6 +214,20 @@ def run(args: argparse.Namespace) -> int:
                 os.environ.get("SINGBOX_H_PROBE_STATE_FILE")
                 or (args.state_dir / "egress-probe-state.tsv")
             ),
+        }
+        service_units = {
+            "main_service": core_artifacts["service_unit"],
+            "egress_service": core_artifacts["egress_service"],
+            "egress_timer": core_artifacts["egress_timer"],
+        }
+        JOURNAL.record_systemd_state(
+            journal_dir, transaction_id, capture_systemd_state(service_units),
+        )
+        transaction_artifacts = {
+            "config": args.config_file,
+            "allocator": defaults["state_file"],
+            "client_export": args.export_dir / args.service_id,
+            **core_artifacts,
         }
         snapshot_metadata = SNAPSHOT.create_snapshot(snapshot_dir, transaction_artifacts)
         JOURNAL.attach_snapshots(journal_dir, transaction_id, snapshot_metadata)
