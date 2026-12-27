@@ -59,9 +59,9 @@ SINGBOX_VERSION, EGRESS_MODE, EGRESS_IPV4, EGRESS_IPV6.
 Proxy inbound protocols: SOCKS5, HTTP, VMess, Shadowsocks, VLESS,
 Trojan, AnyTLS, Hysteria2, TUIC. WireGuard is optional compatibility.
 
-Current model limitation: one inbound protocol with a port range.
-A port range creates multiple listeners of the same protocol; it is not
-yet a simultaneous multi-protocol services inventory.
+Legacy v1 model: one inbound protocol with a port range.
+Services v2 can currently be structurally validated only; preview/apply
+for simultaneous multi-protocol services is not yet implemented.
 USAGE
 }
 die(){ log ERROR "$*"; exit 1; }
@@ -1402,7 +1402,7 @@ uninstall(){
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 validate_services_v2_json(){
- local input="$1" tmpdir model_file normalized_model
+ local input="$1" tmpdir model_file
  tmpdir=$(mktemp -d) || return 2
  chmod 0700 "$tmpdir"
  if ! python3 - "$input" "$tmpdir" <<'PY'
@@ -1464,7 +1464,7 @@ for index, raw in enumerate(services):
     inbound = exact_object(service["inbound"],
         {"protocol", "listen_address", "listen_port", "options"}, label + ".inbound")
     protocol = inbound["protocol"]
-    if protocol not in inbound_protocols:
+    if not isinstance(protocol, str) or protocol not in inbound_protocols:
         fail(label + ".inbound.protocol is not one of the nine supported proxy protocols")
     listen = inbound["listen_address"]
     if not isinstance(listen, str) or not listen:
@@ -1479,7 +1479,7 @@ for index, raw in enumerate(services):
         fail(label + ".inbound.options must be an object")
 
     outbound = exact_object(service["outbound"], {"protocol", "options"}, label + ".outbound")
-    if outbound["protocol"] not in outbound_protocols:
+    if not isinstance(outbound["protocol"], str) or outbound["protocol"] not in outbound_protocols:
         fail(label + ".outbound.protocol is unsupported")
     if not isinstance(outbound["options"], dict):
         fail(label + ".outbound.options must be an object")
@@ -1509,7 +1509,7 @@ PY
    return 2
  fi
  for model_file in "$tmpdir"/*.json; do
-   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$model_file") || {
+   python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$model_file" >/dev/null || {
      rm -rf -- "$tmpdir"; return 2;
    }
    python3 "$SCRIPT_DIR/scripts/singbox-H-config-renderer.py" "$model_file" >/dev/null || {
@@ -1540,6 +1540,9 @@ main(){
  if [[ "${1:-}" == --preview-json ]]; then
    [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
    need python3; need jq
+   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
+     die "Services v2 is validate-only in this stage; preview/apply is not yet implemented."
+   fi
    local normalized_model preview_dir CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    BIN="${3:-$BIN}"
@@ -1564,9 +1567,12 @@ main(){
  fi
  if [[ "${1:-}" == --config-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --config-json FILE"
+   need jq
+   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
+     die "Services v2 is validate-only in this stage; refusing to change host state."
+   fi
    root
    need python3
-   need jq
    local normalized_model CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || die "JSON configuration validation failed; no system changes were made."
    LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
