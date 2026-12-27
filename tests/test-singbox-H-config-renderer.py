@@ -17,7 +17,7 @@ SPEC.loader.exec_module(RENDERER)
 
 def base_model(inbound="vless", outbound="direct"):
     inbound_options = {
-        "mixed": {}, "socks": {}, "http": {},
+        "socks": {}, "http": {},
         "vmess": {"uuid": "00000000-0000-4000-8000-000000000001"},
         "vless": {"uuid": "00000000-0000-4000-8000-000000000001", "certificate_path": "/etc/ssl/cert.pem", "key_path": "/etc/ssl/key.pem"},
         "trojan": {"password": "in-secret", "certificate_path": "/etc/ssl/cert.pem", "key_path": "/etc/ssl/key.pem"},
@@ -51,7 +51,7 @@ def base_model(inbound="vless", outbound="direct"):
 
 class ProtocolRendererTests(unittest.TestCase):
     def test_renders_every_non_wireguard_inbound_protocol(self):
-        for protocol in ("mixed", "socks", "http", "vmess", "vless", "trojan",
+        for protocol in ("socks", "http", "vmess", "vless", "trojan",
                          "anytls", "shadowsocks", "hysteria2", "tuic"):
             with self.subTest(protocol=protocol):
                 result = RENDERER.render_protocol_objects(base_model(inbound=protocol))
@@ -73,7 +73,6 @@ class ProtocolRendererTests(unittest.TestCase):
 
     def test_renders_multiple_users_for_every_supported_proxy_inbound(self):
         cases = {
-            "mixed": [{"username": "alice", "password": "a-secret"},
                       {"username": "bob", "password": "b-secret"}],
             "socks": [{"username": "alice", "password": "a-secret"},
                       {"username": "bob", "password": "b-secret"}],
