@@ -224,3 +224,51 @@ python3 scripts/singbox-H-resource-allocator.py \
 ### 13.5 services[] 简化约定
 
 目标模型采用“一条 service 对应一个监听端口”，每条记录独立保存服务 ID、协议、listen address/port、协议 options、outbound profile 和 egress 绑定。旧 v1 的 port_count=N 在显式迁移时展开为 N 条同协议 service，保持旧端口行为。service ID、端口、inbound/outbound tag 必须唯一；所有对象合并后通过 sing-box check 才能应用。
+
+
+## 14. services v2（第一阶段：仅验证）
+
+当前主脚本已增加 services v2 结构预检。它只支持 `--validate-json`，不会执行 preview 或 apply；把 v2 文件传给 `--preview-json` 或 `--config-json` 会明确拒绝，且不会修改主机状态。请勿将“验证通过”理解为已经可以部署多协议监听。
+
+### 14.1 当前 v2 输入结构
+
+```json
+{
+  "model_version": 2,
+  "services": [
+    {
+      "id": "socks-main",
+      "inbound": {
+        "protocol": "socks",
+        "listen_address": "0.0.0.0",
+        "listen_port": 1080,
+        "options": {"username": "CHANGE_ME", "password": "CHANGE_ME"}
+      },
+      "outbound": {"protocol": "direct", "options": {}},
+      "egress": {"mode": "ipv4", "ipv4_addresses": ["198.51.100.10"], "ipv6_addresses": []}
+    }
+  ]
+}
+```
+
+示例地址 198.51.100.10 是文档占位地址，不可直接用于真实部署。协议内部名称 `socks` 对应 SOCKS5。
+
+### 14.2 当前预检规则
+
+- 顶层只允许 model_version、services、public_ipv4；model_version 必须为 2。
+- services 数量为 1..100；每条记录只允许 id、inbound、outbound、egress。
+- id 必须是 1..64 位安全 ASCII 标识且全局唯一。
+- inbound 每条包含 protocol、listen_address、listen_port、options；只允许九种目标代理协议，端口必须是 1..65535 且全局不重复。
+- outbound 和 egress 的字段必须严格符合现有 v1 helper schema；不接受 WireGuard 作为 v2 普通代理 service 的入站或出站类型。
+- 主脚本将每条 service 暂时转换成独立 v1 model，逐条调用现有 model validator 和 protocol renderer；临时文件放在权限为 0700 的目录，完成后清理。
+- 这一步验证 JSON 结构、协议选项和 renderer 可生成性；尚未合并多个 service 的 inbounds/outbounds/routes，也未分配或应用真实网络资源。
+
+验证命令：
+
+```bash
+sudo bash ./singbox-H.sh --validate-json ./services-v2.json
+```
+
+### 14.3 后续实现顺序
+
+下一阶段在同一 PR 内实现 service 资源汇总和完整 sing-box 配置合成，再实现 v2 preview；完成预览验证后，最后接入受 apply.lock 保护的正式 apply。只有完整配置通过 sing-box check 后才允许进入网络/systemd 事务。
