@@ -227,11 +227,11 @@ python3 scripts/singbox-H-resource-allocator.py \
 目标模型采用“一条 service 对应一个监听端口”，每条记录独立保存服务 ID、协议、listen address/port、协议 options、outbound profile 和 egress 绑定。旧 v1 的 port_count=N 在显式迁移时展开为 N 条同协议 service，保持旧端口行为。service ID、端口、inbound/outbound tag 必须唯一；所有对象合并后通过 sing-box check 才能应用。
 
 
-## 14. services v2（结构验证与只读 preview 阶段）
+## 14. services v2：多服务配置、独立源地址出口与事务 Apply
 
-当前主脚本支持 services v2 的 `--validate-json` 和只读 `--preview-json`。preview 会合成多个服务的候选配置并调用 sing-box check；不会执行正式 apply，也不会修改主机网络、配置目录或 systemd。`--config-json` 仍明确拒绝 v2。请勿将 preview 通过理解为已具备生产部署能力。
+services v2 是多协议服务清单模型。每条 service 独立拥有 inbound、outbound、egress source address 和 policy-routing resource。sing-box 是唯一代理内核；本功能不调用 Mihomo。
 
-### 14.1 当前 v2 输入结构
+### 14.1 输入模型
 
 ```json
 {
@@ -246,85 +246,85 @@ python3 scripts/singbox-H-resource-allocator.py \
         "options": {"username": "CHANGE_ME", "password": "CHANGE_ME"}
       },
       "outbound": {"protocol": "direct", "options": {}},
-      "egress": {"mode": "auto", "ipv4_addresses": [], "ipv6_addresses": []}
+      "egress": {"mode": "ipv4", "ipv4_addresses": ["1.1.1.1"], "ipv6_addresses": []}
+    },
+    {
+      "id": "http-v6",
+      "inbound": {
+        "protocol": "http",
+        "listen_address": "::",
+        "listen_port": 1081,
+        "options": {}
+      },
+      "outbound": {"protocol": "direct", "options": {}},
+      "egress": {"mode": "ipv6", "ipv4_addresses": [], "ipv6_addresses": ["2606:4700:4700::1111"]}
     }
   ]
 }
 ```
 
-示例使用 auto 出口模式；协议内部名称 `socks` 对应 SOCKS5。
+示例地址仅作格式演示；正式 apply 时，源地址必须真实配置在服务器对应默认出口网卡上。
 
-### 14.2 当前预检规则
+### 14.2 校验规则
 
-- 顶层只允许 model_version、services、public_ipv4；model_version 必须为 2。
-- services 数量为 1..100；每条记录只允许 id、inbound、outbound、egress。
-- id 必须是 1..64 位安全 ASCII 标识且全局唯一。
-- inbound 每条包含 protocol、listen_address、listen_port、options；只允许九种目标代理协议，端口必须是 1..65535 且全局不重复。
-- outbound 和 egress 的字段必须严格符合现有 v1 helper schema；不接受 WireGuard 作为 v2 普通代理 service 的入站或出站类型。
-- 主脚本将每条 service 暂时转换成独立 v1 model，逐条调用现有 model validator 和 protocol renderer；临时文件放在权限为 0700 的目录，完成后清理。
-- validate 阶段验证 JSON 结构、协议选项和 renderer 可生成性；preview 阶段会合并多个 service 的 inbounds/outbounds/routes，并调用 sing-box check。
-- 当前 preview 的 MARK 是仅供候选配置检查的确定性占位值，不代表 allocator 已完成冲突检查/资源预留；preview 不应用这些值到 Linux 内核。
+- `model_version` 必须为 2；services 数量 1..100。
+- 每条 service 只允许 `id`、`inbound`、`outbound`、`egress`；ID 必须全局唯一。
+- 入站支持 SOCKS5、HTTP、VMess、Shadowsocks、VLESS、Trojan、AnyTLS、Hysteria2、TUIC；不接受 WireGuard、Snell、Mieru 等作为 v2 普通代理入口。
+- 监听端口必须唯一；协议 options 逐条经过现有 model validator 和 renderer。
+- egress mode 支持 ipv4、ipv6、dual、auto；每条 service 每个地址族最多一个源地址。
+- ipv4 模式不能同时声明 IPv6 源地址；ipv6 模式不能同时声明 IPv4 源地址；dual 必须具备两个地址族；auto 至少声明一个地址族。
+- apply 时逐条确认源地址已配置在该地址族的物理默认出口网卡上。当前每个地址族的物理默认 gateway/device 由主机默认路由决定，service 可选择不同源地址，但尚不支持为每条 service 单独指定不同物理网卡或 gateway。
 
-验证命令：
+### 14.3 命令
 
 ```bash
+# 仅校验结构、协议选项与 renderer
 sudo bash ./singbox-H.sh --validate-json ./services-v2.json
+
+# 只读预览：一次分配候选资源、合成配置、运行 sing-box check
+sudo bash ./singbox-H.sh --preview-json ./services-v2.json /usr/local/bin/singbox-H
+
+# 正式应用：需要 root，受 apply.lock 保护，失败自动回滚
+sudo bash ./singbox-H.sh --config-json ./services-v2.json
 ```
 
-### 14.3 后续实现顺序
+### 14.4 资源分配与配置合成（B3a/B3b 已完成）
 
-多服务配置合成与只读 preview 已在 B3 批次实现。下一阶段完善资源汇总并调用 allocator，随后实现 per-service egress 和受 apply.lock 保护的正式 apply。只有资源冲突检查、完整配置 check、网络/systemd 事务和失败回滚全部完成后，才允许开放 v2 `--config-json`。
+- 对整个 services[] 先完成结构和协议验证，再按 service 总数只调用一次 `singbox-H-resource-allocator.py`。
+- allocator 对 IPv4/IPv6 policy rules、fwmark、route table 和 `rt_tables` 做冲突检测；返回的 mark/table/priority 必须与 service 数量一致且唯一。
+- 每条 service 使用唯一 `in-<id>` inbound tag、`out-<id>` outbound tag 和 routing_mark；route 只连接本 service 的 inbound/outbound。
+- 每个 outbound 按 service 声明的 IPv4/IPv6 源地址绑定；最终 route 使用 `final=block`。
+- preview 只读查询内核路由资源，不写 ip rule/ip route，不写持久 ownership ledger，不修改 systemd。
 
+### 14.5 正式 Apply 与失败回滚（B5 已实现）
 
-### 14.4 多服务合成与资源映射设计（实施中，尚未开放部署）
+- `--config-json` v2 先校验整个服务清单，再调用 `install_service` 并取得唯一 `apply.lock`。
+- 在锁内备份现有 config、egress runtime、systemd unit、egress-owned ledger 和服务启用/运行状态。
+- 一次分配全部 service 的 mark/table/priority；生成每 service 的 egress ownership 记录，写入共享的 egress runtime。
+- 每条 ownership 记录保存 family、mark、table、priority、gateway、device、source address 和 `service:<id>` 归属标记。
+- 候选 sing-box 配置先通过 `sing-box check -c`；之后原子替换 config，启动 egress oneshot、启用恢复 timer，再启动 sing-box 主服务。
+- egress runtime 先安装 blackhole fail-closed 路由和 policy rule，再配置对应 source-address default route；任何后续步骤失败都会清理本批候选 routes/rules，并恢复旧 config、ownership ledger、runtime、units 和服务状态。
+- 多 service 在同一个 apply.lock 事务内整体提交或整体回滚，不允许部分 service 留在新配置。
+- 当前 per-service egress 支持独立源地址与 IPv4/IPv6 family；物理默认 gateway/device 仍按主机每个地址族的默认路由共享。service 独立网卡/gateway 选择和 per-service egress health probe 尚未实现。
 
-services v2 的目标配置不是简单地把多次 renderer 输出直接拼接。最终合成器必须按稳定的 service 顺序，为每条服务生成独立资源索引：
+### 14.6 自动化验收
 
-| 资源 | 唯一性/映射要求 |
-|---|---|
-| service ID | 输入全局唯一；用于诊断和稳定映射 |
-| inbound tag | 每条 listener 唯一；route rule 只能引用该 service 的 inbound |
-| outbound tag | 每条独立出口配置唯一；禁止继续使用 renderer 的固定 outbound-template |
-| MARK | 在一次汇总分配中取得，不能逐 service 单独调用 allocator |
-| route table | 与 service/出口资源一一映射，冲突检测由现有 allocator 执行 |
-| rule priority | 在一次汇总分配中取得，必须唯一 |
-| egress source address | 只允许绑定该 service 显式声明且通过地址/接口校验的源地址，不得静默轮询或跨 service 复用 |
+`tests/test-singbox-H-services-v2.py` 覆盖：
+- 多服务、多协议配置合成、唯一 tag 和 route 引用闭合。
+- 一次 allocator 调用、mark 冲突跳过、资源分配失败关闭。
+- 独立 IPv4/IPv6 service egress 及真实 sing-box config check。
+- apply 成功后配置、egress runtime、systemd units 和 service ownership ledger 一起持久化。
+- 模拟主服务重启失败，验证 config、ownership ledger、runtime、units 和 IPv4/IPv6 routes/rules 全部回滚。
+- 重复端口、非法协议、错误 egress 和无主机副作用。
 
-配置合成阶段的固定步骤：
+最新 CI HEAD `08412573712ca00ff7d17ebec5b30d6026ea2762`：
+- singbox-H validation run `52092162527`：completed / success。
+- Debian 12、Debian 13、Ubuntu 22.04、Ubuntu 24.04：全部 success。
+- 通用 WireGuard Lite shell validation run `52092162583`：completed / success。
+- CI 使用真实下载的 sing-box 二进制验证候选配置；apply/rollback 的主机操作使用隔离测试 root 和 fake systemctl/ip，不等同真实 Debian 13 服务器验收。
 
-1. 先完成整个 services[] 的结构和协议 options 校验。
-2. 为每条 service 生成隔离的临时 v1 model，并调用现有 renderer。
-3. 汇总 listener 数量和 IPv4/IPv6 资源需求，一次调用 allocator。
-4. 将 renderer 的 inbound/outbound 模板改写成稳定唯一 tag，按 service_id 建立映射。
-5. 为每个 inbound 建立只指向其对应 outbound 的 route rule；验证所有 tag 唯一、所有引用存在。
-6. 添加默认 block outbound 和 route.final=block，未命中显式规则的流量不得意外直连。
-7. 完整候选配置通过 sing-box check 后，才允许 preview 成功；preview 不写正式配置、systemd 或内核网络资源。
+### 14.7 剩余边界
 
-当前主脚本的 create_config() 与 prepare_egress() 仍使用全局单服务变量及单份 egress 管理脚本。因此，上述映射表是目标契约，不表示已实现。尤其是每 service 独立 egress 尚未接入 apply transaction；在该功能完成前，不能把 v2 配置用于生产部署，也不能将全局 EGRESS_MODE/EGRESS_IPV4/EGRESS_IPV6 误认为已实现 per-service 出口。
-
-### 14.5 当前验证和发布边界
-
-- 当前 services v2 支持 --validate-json 结构预检和 --preview-json 只读合成预览；preview 已调用 sing-box check，但不代表真实网络资源已分配。
-- v2 --config-json 仍保持关闭；B3b allocator 资源映射、B5 per-service egress 和事务 apply 完成前，不允许用 v2 生产配置变更网络。
-- 新路径必须有专门正/负用例，覆盖多协议组合、tag 冲突、route 引用闭合、出口资源分配和失败时不修改主机状态。
-- 现有 v1 功能 CI 全绿只证明旧路径回归通过，不代表 services v2 多服务功能通过验收。
-
-### 14.6 B3 多服务合成与只读 preview（已实现并通过 CI）
-- `--preview-json services-v2.json /path/to/sing-box`：对每条 service 生成临时 v1 model，调用现有 model validator/renderer，合并 inbounds、outbounds 和 route rules。
-- inbound tag 为 `in-<service-id>`，outbound tag 为 `out-<service-id>`；每条 service 的 route rule 只引用自己的 inbound/outbound，最终 route 使用 `final=block`。
-- 当前只接受所有 service 的 egress 对象完全一致；不同 egress 会明确报错，提示需等 B5，不允许静默合并。
-- preview 会调用传入的 sing-box 二进制执行 `check -c`，成功后将候选 JSON 输出到 stdout；临时文件在退出时清理。
-- 该路径不调用 `root()`、不进入 `create_config()`/`prepare_egress()`，不写正式配置、不调用 systemctl、不更改 ip rule/route。
-- preview 会按 service 总数一次性调用现有 `singbox-H-resource-allocator.py`，统一检查 IPv4/IPv6 policy rule、fwmark、route table 与 rt_tables 占用，并将返回的 mark 写入对应 outbound.routing_mark；table/priority 作为每个 service 的配套资源映射输出到 stderr 日志。
-- preview 使用临时 STATE_DIR，不写入持久 owned ledger、不预留内核资源；真实 apply 的资源持久化、服务所有权登记和失败回滚仍属于 B5。
-- `--config-json` 对 model_version=2 仍拒绝；不得绕过该保护直接部署。
-- 专项测试 `tests/test-singbox-H-services-v2.py` 覆盖双服务组合、tag 唯一、route 引用闭合、重复端口、非法协议、异构出口拒绝、allocator 单次批量调用、冲突跳过、allocator 失败关闭和无主机副作用。CI 在下载固定 sing-box 二进制后运行该测试，使用真实 sing-box check。
-
-### 14.7 B3b allocator 一次性资源映射（已实现并通过 CI）
-- v2 preview 在全部 service 结构验证完成后，按 service 数量只调用一次现有 allocator；根据统一 egress mode 选择 IPv4、IPv6 或双栈 families。
-- allocator 输出的 mark/table/priority 数量必须与 service 数量完全一致，且每一列都必须唯一；数量不符或重复时 fail closed。
-- 每个 outbound 使用 allocator 返回的 mark；table/priority 与 service 顺序一一对应，并在 stderr 输出便于审计的资源映射。
-- allocator 仅查询系统规则、路由表和 rt_tables，不执行 ip rule/ip route 写操作；v2 preview 将 STATE_DIR 指向临时目录，且不写持久资源 ledger。
-- 专项测试验证 allocator 一次调用、冲突 mark 跳过、allocator 故障时不继续 sing-box check、不调用 systemctl。
-- 通过 workflow run `52090578729`：主验证 job 与 Debian 12/13、Ubuntu 22.04/24.04 全部成功；真实 sing-box check 成功。
-- B5 仍须在 apply.lock 内对持久资源 ledger 进行事务式登记/替换/回滚，不能将 preview 分配结果当作已预留资源。
+- B6：显式 v1→v2 migration 命令/流程，以及 SOCKS5 多 service 用户、端口、凭证导出和 inventory 生命周期整合。
+- Debian 13 真实主机验收尚未完成；不得把容器兼容测试当作生产主机验收。
+- 在 B6 与真实主机验收完成前，PR 不合并；最终只合并到 dev。
