@@ -272,3 +272,38 @@ sudo bash ./singbox-H.sh --validate-json ./services-v2.json
 ### 14.3 后续实现顺序
 
 下一阶段在同一 PR 内实现 service 资源汇总和完整 sing-box 配置合成，再实现 v2 preview；完成预览验证后，最后接入受 apply.lock 保护的正式 apply。只有完整配置通过 sing-box check 后才允许进入网络/systemd 事务。
+
+
+### 14.4 多服务合成与资源映射设计（实施中，尚未开放部署）
+
+services v2 的目标配置不是简单地把多次 renderer 输出直接拼接。最终合成器必须按稳定的 service 顺序，为每条服务生成独立资源索引：
+
+| 资源 | 唯一性/映射要求 |
+|---|---|
+| service ID | 输入全局唯一；用于诊断和稳定映射 |
+| inbound tag | 每条 listener 唯一；route rule 只能引用该 service 的 inbound |
+| outbound tag | 每条独立出口配置唯一；禁止继续使用 renderer 的固定 outbound-template |
+| MARK | 在一次汇总分配中取得，不能逐 service 单独调用 allocator |
+| route table | 与 service/出口资源一一映射，冲突检测由现有 allocator 执行 |
+| rule priority | 在一次汇总分配中取得，必须唯一 |
+| egress source address | 只允许绑定该 service 显式声明且通过地址/接口校验的源地址，不得静默轮询或跨 service 复用 |
+
+配置合成阶段的固定步骤：
+
+1. 先完成整个 services[] 的结构和协议 options 校验。
+2. 为每条 service 生成隔离的临时 v1 model，并调用现有 renderer。
+3. 汇总 listener 数量和 IPv4/IPv6 资源需求，一次调用 allocator。
+4. 将 renderer 的 inbound/outbound 模板改写成稳定唯一 tag，按 service_id 建立映射。
+5. 为每个 inbound 建立只指向其对应 outbound 的 route rule；验证所有 tag 唯一、所有引用存在。
+6. 添加默认 block outbound 和 route.final=block，未命中显式规则的流量不得意外直连。
+7. 完整候选配置通过 sing-box check 后，才允许 preview 成功；preview 不写正式配置、systemd 或内核网络资源。
+
+当前主脚本的 create_config() 与 prepare_egress() 仍使用全局单服务变量及单份 egress 管理脚本。因此，上述映射表是目标契约，不表示已实现。尤其是每 service 独立 egress 尚未接入 apply transaction；在该功能完成前，不能把 v2 配置用于生产部署，也不能将全局 EGRESS_MODE/EGRESS_IPV4/EGRESS_IPV6 误认为已实现 per-service 出口。
+
+### 14.5 当前验证和发布边界
+
+- 当前 services v2 仅能通过 --validate-json 做结构和协议 renderer 预检。
+- B3 配置合成完成前，不开放 v2 preview；B4 preview 完成前，不开放 v2 apply。
+- B5 per-service egress 和事务 apply 完成前，不允许用 v2 生产配置变更网络。
+- 新路径必须有专门正/负用例，覆盖多协议组合、tag 冲突、route 引用闭合、出口资源分配和失败时不修改主机状态。
+- 现有 v1 功能 CI 全绿只证明旧路径回归通过，不代表 services v2 多服务功能通过验收。
