@@ -1539,6 +1539,7 @@ PY
 # Services v2 remains validation-only until the full multi-listener apply path is complete.
 validate_services_v2_json(){
  local input="$1" tmpdir model_file
+ local -a model_files=()
  tmpdir=$(mktemp -d) || return 2
  chmod 0700 "$tmpdir"
  if ! python3 - "$input" "$tmpdir" <<'PY'
@@ -1591,7 +1592,7 @@ for index, raw in enumerate(services):
     label = "services[" + str(index) + "]"
     service = exact_object(raw, {"id", "inbound", "outbound", "egress"}, label)
     sid = service["id"]
-    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", sid):
         fail(label + ".id must be 1..64 safe ASCII characters")
     if sid in ids:
         fail("duplicate service id: " + sid)
@@ -1655,7 +1656,10 @@ PY
    rm -rf -- "$tmpdir"
    return 2
  fi
- for model_file in "$tmpdir"/*.json; do
+ shopt -s nullglob
+ model_files=("$tmpdir"/*.json)
+ shopt -u nullglob
+ for model_file in "${model_files[@]}"; do
    python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$model_file" >/dev/null || {
      rm -rf -- "$tmpdir"; return 2;
    }
