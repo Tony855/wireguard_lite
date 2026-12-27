@@ -41,7 +41,21 @@ json.dump({"inbounds":[{
 PY
 ''', encoding="utf-8")
         self.core.chmod(0o755)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        systemctl = self.bin / "systemctl"
+        systemctl.write_text(
+            '#!/usr/bin/env bash\\n'
+            'case "$1" in\\n'
+            '  is-active) case "$2" in *egress.timer) echo inactive;; *) echo active;; esac ;;\\n'
+            '  is-enabled) echo enabled ;;\\n'
+            '  *) exit 1 ;;\\n'
+            'esac\\n',
+            encoding="utf-8",
+        )
+        systemctl.chmod(0o755)
         self.env = os.environ.copy()
+        self.env["PATH"] = str(self.bin) + os.pathsep + self.env.get("PATH", "")
         self.env["SINGBOX_H_TEST_MODE"] = "1"
         self.env["FAKE_CORE_FAIL"] = "0"
 
@@ -75,6 +89,12 @@ PY
         self.assertEqual(len(journals), 1)
         transaction = json.loads(journals[0].read_text(encoding="utf-8"))
         self.assertEqual(transaction["phase"], "committed")
+        systemd_state = transaction["systemd_state"]
+        self.assertEqual(set(systemd_state["units"]),
+                         {"main_service", "egress_service", "egress_timer"})
+        self.assertEqual(systemd_state["units"]["main_service"]["active_state"], "active")
+        self.assertEqual(systemd_state["units"]["main_service"]["unit_file_state"], "enabled")
+        self.assertEqual(systemd_state["units"]["egress_timer"]["active_state"], "inactive")
         self.assertEqual(transaction["snapshots"]["artifact_count"], 9)
         snapshot_manifest = Path(transaction["snapshots"]["manifest_path"])
         self.assertTrue(snapshot_manifest.is_file())
@@ -123,6 +143,14 @@ PY
         self.assertEqual(
             manifest["artifacts"]["egress_owned"]["source"],
             str(self.state / "egress-owned.tsv"),
+        )
+        self.assertEqual(
+            transaction["systemd_state"]["units"]["egress_service"]["unit"],
+            "egress.service",
+        )
+        self.assertEqual(
+            transaction["systemd_state"]["units"]["egress_timer"]["unit"],
+            "egress.timer",
         )
 
     def test_core_apply_failure_releases_port_allocation(self):
