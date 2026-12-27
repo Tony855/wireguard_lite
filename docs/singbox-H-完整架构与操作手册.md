@@ -1,0 +1,180 @@
+# singbox-H 完整架构与操作手册
+
+> 本手册是 singbox-H 代理服务的统一说明，严格区分当前已实现能力与目标架构。核心程序脚本为仓库根目录的 `singbox-H.sh`。本轮仅修改该脚本；其他脚本保留为现有运行时依赖，不在本轮修改。
+
+## 1. 产品定位和功能边界
+
+singbox-H 是 Linux 多协议代理服务端。代理是核心，WireGuard 仅是可选兼容能力。
+
+保留九种代理协议：SOCKS5、HTTP、VMess、Shadowsocks、VLESS、Trojan、AnyTLS、Hysteria2、TUIC。
+
+不纳入范围：Snell、Mieru、ShadowQUIC、Sudoku、TrustTunnel、TUN、TProxy、Redirect、Web 管理面板、SaaS 控制平面和容器化部署。
+
+## 2. 当前逻辑架构
+
+```text
+管理员 / SSH
+    |
+    v
+singbox-H.sh（唯一允许修改的核心脚本）
+    |
+    +-- CLI：help / install / status / upgrade / uninstall
+    +-- 配置：交互向导 / JSON validate / preview / apply
+    +-- 主机：依赖检查、sing-box 安装和升级
+    +-- 事务：apply.lock -> 备份 -> 候选配置 -> sing-box check
+    |          -> 原子替换 -> 网络/systemd 应用 -> 成功提交或失败回滚
+    +-- 网络：出口地址发现、资源分配、策略路由、出口探测
+    |
+    +-- 现有 Python 辅助程序（本轮只调用，不修改）
+    |      JSON 模型校验 / 协议片段渲染 / 路由资源分配
+    |
+    v
+sing-box：inbounds -> outbounds -> route rules
+    |
+    v
+Linux network stack -> IPv4/IPv6 egress
+```
+
+### 当前真实能力
+
+当前 JSON 模型只有一个 `inbound` 对象。交互配置选择一种协议；`port_count` 是该协议的连续端口数量。它不是多协议服务清单。当前九种协议已具备单入口渲染基础，但九种协议同时独立监听、每服务独立认证/TLS/出口绑定尚未完成。
+
+## 3. 目标逻辑架构
+
+目标配置采用 `services[]` 清单，每个 service 独立具有：
+- 稳定 service_id、协议类型、监听地址和唯一端口；
+- 协议认证、TLS、transport 参数；
+- outbound / egress 绑定；
+- 服务状态和客户端导出信息。
+
+多个协议可同时监听，端口、认证和出口策略相互隔离。共享出站按引用复用。SOCKS5 是标准服务类型，沿用管理员配置的全局用户名/密码和自动端口分配。WireGuard 仍在可选兼容边界，不参与普通代理服务的默认路径。
+
+## 4. 配置应用流程
+
+```text
+输入 / JSON
+   -> 参数和协议校验
+   -> 获取共享 apply.lock
+   -> 备份当前配置及受管状态
+   -> 发现出口地址和默认路由
+   -> 分配 MARK / 路由表 / rule priority
+   -> 生成候选配置和出口脚本
+   -> sing-box check
+       |失败：保留旧配置并退出
+       v通过
+   -> 原子替换配置
+   -> 应用受管网络资源和 systemd
+   -> 检查服务 active
+       |成功：提交事务
+       |失败：恢复备份及受管状态
+```
+
+安全原则：先生成候选文件再校验；锁保护并发配置；只清理本程序拥有的路由资源；保留变更前备份和失败回滚；不刷新管理员全局防火墙；IPv4/IPv6 出口独立探测并 fail-closed；卸载不管理 Mihomo。
+
+## 5. 操作命令
+
+```bash
+sudo bash ./singbox-H.sh --help
+sudo bash ./singbox-H.sh --version
+sudo bash ./singbox-H.sh install
+sudo bash ./singbox-H.sh
+sudo bash ./singbox-H.sh status
+sudo bash ./singbox-H.sh upgrade
+sudo bash ./singbox-H.sh uninstall
+```
+
+JSON 模式：
+
+```bash
+sudo bash ./singbox-H.sh --validate-json ./config.json
+sudo bash ./singbox-H.sh --preview-json ./config.json /usr/local/bin/sing-box
+sudo bash ./singbox-H.sh --config-json ./config.json
+```
+
+- `--validate-json`：只校验 JSON 模型和协议渲染，不应用系统状态。
+- `--preview-json`：在临时目录生成候选配置并运行 sing-box check，不修改主机服务。
+- `--config-json`：正式应用配置，会修改网络资源和 systemd。
+- 无参数：交互式配置。
+- `install`：安装依赖及 sing-box 二进制。
+- `status`：查看代理和出口服务状态。
+- `upgrade`：先校验候选二进制及当前配置，再替换；失败尝试恢复旧二进制。
+- `uninstall`：必须输入大写 `YES`，清理 singbox-H 管理的资源。
+
+## 6. 环境变量
+
+| 变量 | 用途 |
+|---|---|
+| SINGBOX_H_BIN | sing-box 二进制路径 |
+| SINGBOX_H_CONFIG_DIR | 配置目录 |
+| SINGBOX_H_CONFIG_FILE | 主配置文件 |
+| SINGBOX_H_SERVICE_FILE | systemd 服务文件 |
+| SINGBOX_H_STATE_DIR | 锁与状态目录 |
+| SINGBOX_H_LOG_DIR | 日志目录 |
+| SINGBOX_VERSION | 指定 sing-box 版本 |
+| EGRESS_MODE | auto / ipv4 / ipv6 / dual |
+| EGRESS_IPV4 | 指定 IPv4 出口地址，逗号分隔 |
+| EGRESS_IPV6 | 指定 IPv6 出口地址，逗号分隔 |
+
+认证密码、UUID、私钥和证书私钥不得提交到 Git。生产配置和状态目录必须限制访问权限。
+
+## 7. 端口和协议规则
+
+当前配置只选择一种入站协议。起始端口为 START_PORT，连续数量 PORT_COUNT 为 1–100；这些端口属于同一协议。每个端口生成独立入站 tag 和出口 MARK/路由资源。端口必须处于 1–65535，且不能与已有监听冲突。Trojan、VLESS、Hysteria2、TUIC、AnyTLS 等 TLS 服务端配置必须显式提供证书和私钥路径。
+
+## 8. 备份、升级、回滚、卸载
+
+- 配置备份可能包含敏感认证信息，必须 root-only 并制定保留策略。
+- 升级候选二进制必须通过当前配置检查后才可替换；服务恢复失败时尝试恢复旧二进制。
+- 配置应用失败时，核心事务尝试恢复配置文件、受管网络资源和 systemd 状态。不要手工删除 apply.lock。
+- 卸载前备份配置并确认不再依赖服务；卸载仅清理 singbox-H 管理的文件、服务和出口资源，不删除 Mihomo 资产。
+
+## 9. 故障排查
+
+服务启动失败：
+
+```bash
+sudo systemctl status singbox-H.service --no-pager
+sudo journalctl -u singbox-H.service -n 200 --no-pager
+sudo /usr/local/bin/sing-box check -c /etc/singbox-H/config.json
+sudo ss -lntup
+```
+
+代理可连接但不能访问外网：检查上游地址和认证、DNS、默认路由、出口源地址、ip rule、路由表、出口探测、云安全组和运营商回程路由。
+
+IPv4 正常但 IPv6 异常：分别检查 IPv6 全球地址、默认路由、网关、源地址和探测目标，不得通过关闭 fail-closed 掩盖故障。
+
+配置更新失败：保留备份和现场，检查 sing-box check 与服务日志：
+
+```bash
+sudo journalctl -u singbox-H.service -u singbox-H-egress.service --since '-30 min' --no-pager
+```
+
+## 10. 验证和发布标准
+
+最终 PR HEAD 必须通过 Bash 语法、适用的 ShellCheck、JSON model/renderer 测试、sing-box 配置 schema、故障注入/回滚和 Debian 13 CI。CI 通过不等于生产验收。生产验收还需真实 Debian 13 主机、真实公网 IPv4/IPv6、策略路由、systemd 生命周期和客户端连接验证。
+
+## 11. 本轮开发约束和后续批次
+
+- 唯一允许修改的程序脚本：`singbox-H.sh`。
+- 不修改任何其他 Shell/Python 脚本、测试脚本或 GitHub Actions 工作流。
+- Markdown 架构、流程、手册和台账允许更新。
+- 所有变更集中在一个 PR，base 仅为 `dev`；验证通过后合并到 dev，绝不合并到 main。
+- 后续批次在同一 PR head 分支追加，不另开 PR。
+
+同一 PR 内后续任务：
+1. 审计主脚本对现有 helper 的调用契约（输入输出、退出码、副作用、错误处理），只读其他脚本。
+2. 在主脚本实现 services[] 读取、协议/端口/服务 ID/出口引用校验。
+3. 按 service 生成独立 inbound、outbound tag、route rule 和资源索引。
+4. 对旧单 inbound 模型提供显式兼容/迁移，迁移前备份、preview、check，禁止静默覆盖。
+5. 将 SOCKS5 全局凭据、自动端口和导出流程纳入统一 service 生命周期，只调用现有 helper，不修改 helper 源码。
+6. 每批更新本手册与台账，并对最终 PR HEAD 运行现有 CI；未覆盖的新路径不得记为验证通过。
+
+## 12. 生产操作检查表
+
+- [ ] 确认维护窗口、SSH 管理通道和回滚路径。
+- [ ] 备份当前配置和凭据。
+- [ ] 确认端口、监听地址、公网出口和安全组。
+- [ ] 运行 validate 和 preview。
+- [ ] 检查 sing-box config check。
+- [ ] 应用后检查 systemd、监听端口、出口路由和客户端连接。
+- [ ] 记录变更版本、PR SHA 和验证结果。
