@@ -17,6 +17,16 @@ SERVICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 CHECKPOINT_PHASES = ("allocated", "core_applied", "exports_published")
 RECOVERY_STATUSES = ("pending", "started", "applied", "verified")
 RECOVERY_ACTIONS = {"rollback": "rolled_back", "commit": "committed"}
+SYSTEMD_STATE_LABELS = {"main_service", "egress_service", "egress_timer"}
+SYSTEMD_ACTIVE_STATES = {
+    "active", "inactive", "failed", "activating", "deactivating",
+    "reloading", "maintenance", "refreshing", "unknown", "not-found",
+}
+SYSTEMD_UNIT_FILE_STATES = {
+    "enabled", "enabled-runtime", "linked", "linked-runtime", "alias",
+    "masked", "masked-runtime", "static", "indirect", "disabled",
+    "generated", "transient", "bad", "not-found", "unknown",
+}
 PHASES = {
     "prepared": {"allocated", "rolled_back"},
     "allocated": {"core_applied", "rolled_back", "recovery_required"},
@@ -110,6 +120,23 @@ def _read_record(path: Path) -> dict:
         previous_phase = event_phase
     if previous_phase != phase:
         raise JournalError("transaction journal current phase does not match its event history")
+    systemd_state = record.get("systemd_state")
+    if systemd_state is not None:
+        if (not isinstance(systemd_state, dict)
+                or systemd_state.get("version") != 1
+                or isinstance(systemd_state.get("captured_at"), bool)
+                or not isinstance(systemd_state.get("captured_at"), int)
+                or not isinstance(systemd_state.get("units"), dict)
+                or set(systemd_state["units"]) != SYSTEMD_STATE_LABELS):
+            raise JournalError("transaction systemd state failed schema validation")
+        for label, item in systemd_state["units"].items():
+            if (not isinstance(item, dict)
+                    or not isinstance(item.get("unit"), str)
+                    or not item["unit"] or len(item["unit"]) > 256
+                    or any(ord(char) < 0x20 or ord(char) == 0x7f for char in item["unit"])
+                    or item.get("active_state") not in SYSTEMD_ACTIVE_STATES
+                    or item.get("unit_file_state") not in SYSTEMD_UNIT_FILE_STATES):
+                raise JournalError(f"transaction systemd state failed schema validation: {label}")
     allocator_delta = record.get("allocator_delta")
     if allocator_delta is not None:
         before_port = allocator_delta.get("before_port") if isinstance(allocator_delta, dict) else "invalid"
@@ -232,6 +259,27 @@ def create(journal_dir: Path, service_id: str) -> str:
     }
     _write_record(journal_dir / f"{txid}.json", record)
     return txid
+
+
+def record_systemd_state(journal_dir: Path, txid: str, units: dict) -> dict:
+    """Persist pre-apply service active/enabled state for crash-safe rollback planning."""
+    if not re.fullmatch(r"[0-9a-f]{32}", txid):
+        raise JournalError("invalid transaction id")
+    path = journal_dir / f"{txid}.json"
+    record = _read_record(path)
+    if record["phase"] != "prepared" or "systemd_state" in record:
+        raise JournalError("systemd state may only be captured once while transaction is prepared")
+    state = {
+        "version": 1,
+        "captured_at": int(time.time()),
+        "units": units,
+    }
+    record["systemd_state"] = state
+    record["updated_at"] = int(time.time())
+    # Re-read through the strict schema validator before persisting.
+    _write_record(path, record)
+    _read_record(path)
+    return record
 
 
 def attach_snapshots(journal_dir: Path, txid: str, snapshots: dict) -> dict:
