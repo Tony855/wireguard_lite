@@ -46,4 +46,23 @@ wait "$holder_pid"
 with_mihomo_transaction_lock true
 [[ "$(stat -c '%a' "$LOCK_FILE")" == "600" ]]
 
-echo "Mihomo transaction lock concurrency tests passed."
+# A failed rollback must preserve the durable snapshot for manual recovery.
+snapshot_dir="$TEST_ROOT/rollback-snapshot"
+stage_dir="$TEST_ROOT/rollback-stage"
+mkdir -m 0700 "$snapshot_dir" "$stage_dir"
+restore_mihomo_transaction() { return 1; }
+if rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "expected rollback failure"; then
+    echo "rollback unexpectedly reported success" >&2
+    exit 1
+fi
+[[ -d "$snapshot_dir" && ! -e "$stage_dir" ]]
+
+# A verified rollback may remove both temporary and durable transaction data.
+snapshot_dir="$TEST_ROOT/rollback-snapshot-success"
+stage_dir="$TEST_ROOT/rollback-stage-success"
+mkdir -m 0700 "$snapshot_dir" "$stage_dir"
+restore_mihomo_transaction() { return 0; }
+rollback_mihomo_transaction "$snapshot_dir" "$stage_dir" "unexpected rollback failure"
+[[ ! -e "$snapshot_dir" && ! -e "$stage_dir" ]]
+
+echo "Mihomo transaction lock and rollback retention tests passed."
