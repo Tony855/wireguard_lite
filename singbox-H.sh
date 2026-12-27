@@ -1583,8 +1583,8 @@ if set(root) - allowed_root:
 if not isinstance(root.get("model_version"), int) or isinstance(root.get("model_version"), bool) or root.get("model_version") != 2:
     fail("model_version must equal 2")
 services = root.get("services")
-if not isinstance(services, list) or not 1 <= len(services) <= 100:
-    fail("services must contain 1..100 service objects")
+if not isinstance(services, list) or not 0 <= len(services) <= 100:
+    fail("services must contain 0..100 service objects")
 
 ids, ports = set(), set()
 for index, raw in enumerate(services):
@@ -1667,11 +1667,37 @@ PY
  log INFO "Services v2 structure, unique IDs/ports, nine-protocol allowlist, model options and renderer validation passed."
 }
 
+apply_services_v2_empty(){
+ root
+ need systemctl; need flock
+ install_service
+ begin_transaction
+ backup_config
+ systemctl stop singbox-H.service 2>/dev/null || true
+ if [[ -x "$EGRESS_SCRIPT" ]]; then
+   "$EGRESS_SCRIPT" cleanup || die "Unable to remove owned egress routes; restoring previous service state."
+ elif [[ -f "$STATE_DIR/egress-owned.tsv" ]]; then
+   die "Owned egress ledger exists but cleanup runtime is missing; refusing to discard routing ownership."
+ fi
+ systemctl stop singbox-H-egress.timer 2>/dev/null || true
+ systemctl stop singbox-H-egress.service 2>/dev/null || true
+ systemctl disable singbox-H-egress.timer 2>/dev/null || true
+ systemctl disable singbox-H-egress.service 2>/dev/null || true
+ systemctl disable singbox-H.service 2>/dev/null || true
+ rm -f -- "$CONFIG_FILE" "$EGRESS_SCRIPT" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$SERVICE"
+ printf '{"model_version":2,"services":[]}\n' >"$STATE_DIR/services-v2.json.new"
+ chmod 0600 "$STATE_DIR/services-v2.json.new"
+ mv -f -- "$STATE_DIR/services-v2.json.new" "$STATE_DIR/services-v2.json"
+ systemctl daemon-reload
+ commit_transaction
+ log INFO "All proxy services removed; singbox-H remains installed with an empty services-v2 manifest."
+}
 apply_services_v2(){
  local input="$1" candidate
  root
  need python3; need jq; need ip; need systemctl; need flock
  validate_services_v2_json "$input" >&2 || die "Services v2 validation failed; no host state was changed."
+ if [[ "$(jq -r '.services | length' "$input")" == 0 ]]; then apply_services_v2_empty; return $?; fi
  install_service
  begin_transaction
  backup_config
