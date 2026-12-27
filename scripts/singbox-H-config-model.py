@@ -16,7 +16,7 @@ from typing import Any
 
 MODEL_VERSION = 1
 INBOUND_PROTOCOLS = {
-    "mixed", "socks", "http", "vmess", "vless", "shadowsocks",
+    "socks", "http", "vmess", "vless", "shadowsocks",
     "trojan", "hysteria2", "tuic", "anytls", "wireguard",
 }
 OUTBOUND_PROTOCOLS = {
@@ -49,7 +49,6 @@ def _port(value: Any, name: str) -> int:
 
 
 INBOUND_OPTION_SCHEMAS = {
-    "mixed": ({"username", "password", "users"}, set()),
     "socks": ({"username", "password", "users"}, set()),
     "http": ({"username", "password", "users"}, set()),
     "vmess": ({"uuid", "users", "websocket_path"}, set()),
@@ -188,7 +187,6 @@ def _validate_inbound_users(protocol: str, users: Any, name: str) -> list[dict]:
     if not isinstance(users, list) or not 1 <= len(users) <= 256:
         raise ModelError(f"{name}.options.users must contain 1 to 256 users")
     fields = {
-        "mixed": ({"username", "password"}, {"username", "password"}),
         "socks": ({"username", "password"}, {"username", "password"}),
         "http": ({"username", "password"}, {"username", "password"}),
         "vmess": ({"name", "uuid"}, {"name", "uuid"}),
