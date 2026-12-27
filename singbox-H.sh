@@ -800,7 +800,7 @@ build_inbound(){
  local obj
  valid_port "$port" || die "Invalid port: $port"
  case "$type" in
-   mixed|socks|http)
+   socks|http)
      read -r -p "是否启用身份验证？[默认是，输入 n 禁用]：" answer
      if [[ ! "$answer" =~ ^[Nn]$ ]]; then
        read -r -p "用户名：" username; password=$(prompt_secret "密码：")
@@ -1458,9 +1458,9 @@ main(){
    if [[ "${1:-}" == install ]]; then log INFO "sing-box 已安装。请重新运行脚本进入配置向导。"; return; fi
  fi
  if [[ "$JSON_MODEL_MODE" != true ]]; then
-   read -r -p "入站协议（mixed/socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard）：" INBOUND_TYPE
+   read -r -p "入站协议（socks/http/vmess/vless/shadowsocks/trojan/hysteria2/tuic/anytls/wireguard）：" INBOUND_TYPE
  fi
- case "$INBOUND_TYPE" in mixed|socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "不支持该入站协议。"; esac
+ case "$INBOUND_TYPE" in socks|http|vmess|vless|shadowsocks|trojan|hysteria2|tuic|anytls|wireguard) ;; *) die "不支持该入站协议。"; esac
  if [[ "$JSON_MODEL_MODE" != true ]]; then
    read -r -p "起始监听端口（1–65535）：" START_PORT
  fi
