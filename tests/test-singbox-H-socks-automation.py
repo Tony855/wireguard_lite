@@ -30,18 +30,18 @@ class SocksAutomationTests(unittest.TestCase):
     def test_provisioner_acquires_shared_apply_lock_and_rejects_concurrent_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"
-            fd = PROVISIONER.open_transaction_lock(state_dir)
+            fd = PROVISIONER.open_apply_lock(state_dir)
             contender = os.open(state_dir / "apply.lock", os.O_RDWR)
             try:
                 with self.assertRaises(ValueError):
-                    PROVISIONER.open_transaction_lock(state_dir)
+                    PROVISIONER.open_apply_lock(state_dir)
                 # The provisioner retains ownership until its caller closes fd.
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 os.close(contender)
                 os.close(fd)
-            retry_fd = PROVISIONER.open_transaction_lock(state_dir)
+            retry_fd = PROVISIONER.open_apply_lock(state_dir)
             os.close(retry_fd)
 
     def test_failed_attempt_does_not_release_preexisting_stable_allocation(self):
@@ -147,7 +147,7 @@ class SocksAutomationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("invalid service id", result.stderr)
 
-    def test_allocator_uses_caller_owned_shared_transaction_lock(self):
+    def test_allocator_uses_caller_owned_shared_apply_lock(self):
         import fcntl
         import importlib.util
         with tempfile.TemporaryDirectory() as tmp:
