@@ -1224,6 +1224,7 @@ begin_transaction(){
  snapshot_managed_file "$EGRESS_TIMER" egress-timer
  snapshot_managed_file "$SERVICE" service
  snapshot_managed_file "$STATE_DIR/egress-owned.tsv" egress-owned
+ snapshot_managed_file "$STATE_DIR/services-v2.json" services-v2
  systemctl is-active --quiet singbox-H.service && echo active >"$TRANSACTION_DIR/main.active" || :
  systemctl is-active --quiet singbox-H-egress.service && echo active >"$TRANSACTION_DIR/egress.active" || :
  systemctl is-active --quiet singbox-H-egress.timer && echo active >"$TRANSACTION_DIR/timer.active" || :
@@ -1269,6 +1270,7 @@ rollback_transaction(){
    "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :
  fi
  restore_managed_file egress-owned "$STATE_DIR/egress-owned.tsv"
+ restore_managed_file services-v2 "$STATE_DIR/services-v2.json"
  restore_managed_file config "${CONFIG_DIR}/config.json"
  rm -f "${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
  restore_managed_file egress-script "$EGRESS_SCRIPT"
@@ -1685,8 +1687,82 @@ apply_services_v2(){
  systemctl enable singbox-H.service
  systemctl restart singbox-H.service
  systemctl is-active --quiet singbox-H.service || die "sing-box service did not become active; rolling back all services and egress resources."
+ install -m 0600 -- "$input" "$STATE_DIR/services-v2.json.new"
+ mv -f -- "$STATE_DIR/services-v2.json.new" "$STATE_DIR/services-v2.json"
  commit_transaction
  log INFO "services v2 applied atomically: $PORT_COUNT services; config=$CONFIG_FILE"
+}
+migrate_v1_json(){
+ local input="$1" output="$2" service_id="$3"
+ [[ "$input" != "$output" ]] || die "Migration input and output paths must be different."
+ [[ ! -e "$output" && ! -L "$output" ]] || die "Migration output already exists; refusing to overwrite it."
+ python3 - "$SCRIPT_DIR" "$input" "$output" "$service_id" <<'PY' || return $?
+import importlib.util, json, os, re, sys, tempfile
+from pathlib import Path
+root, source, destination, base_id = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", base_id):
+    raise SystemExit("migration service ID must be 1-64 safe ASCII characters")
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("unable to load " + name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+model = load("singbox_h_migration_model", root / "scripts/singbox-H-config-model.py")
+renderer = load("singbox_h_migration_renderer", root / "scripts/singbox-H-config-renderer.py")
+legacy = model.validate_model(json.loads(source.read_text(encoding="utf-8")))
+inbound = legacy["inbound"]
+if inbound["protocol"] == "wireguard":
+    raise SystemExit("WireGuard v1 models cannot be migrated into proxy services v2; keep WireGuard as the optional compatibility module")
+if len(legacy["egress"]["ipv4_addresses"]) > 1 or len(legacy["egress"]["ipv6_addresses"]) > 1:
+    raise SystemExit("v1 model has multiple egress addresses in one family; reduce to one source address per family before migration")
+if legacy["egress"]["mode"] == "auto" and not (legacy["egress"]["ipv4_addresses"] or legacy["egress"]["ipv6_addresses"]):
+    raise SystemExit("v1 auto egress has no explicit source address; add an IPv4 or IPv6 source address before migration")
+services = []
+for offset in range(inbound["port_count"]):
+    port = inbound["start_port"] + offset
+    sid = base_id if inbound["port_count"] == 1 else f"{base_id}-{port}"
+    if len(sid) > 64:
+        raise SystemExit("generated service ID exceeds 64 characters; choose a shorter base ID")
+    service = {
+        "id": sid,
+        "inbound": {"protocol": inbound["protocol"], "listen_address": inbound["listen_address"],
+                    "listen_port": port, "options": inbound["options"]},
+        "outbound": legacy["outbound"],
+        "egress": legacy["egress"],
+    }
+    renderer.render_protocol_objects({
+        "model_version": 1,
+        "inbound": {"protocol": service["inbound"]["protocol"],
+                    "listen_address": service["inbound"]["listen_address"],
+                    "start_port": port, "port_count": 1, "options": service["inbound"]["options"]},
+        "outbound": service["outbound"], "egress": service["egress"],
+    })
+    services.append(service)
+result = {"model_version": 2, "services": services}
+if "public_ipv4" in legacy:
+    result["public_ipv4"] = legacy["public_ipv4"]
+destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+fd, temporary = tempfile.mkstemp(prefix=f".{destination.name}.migration-", dir=destination.parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(result, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(temporary, 0o600)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError("migration output appeared during generation; refusing overwrite")
+    os.link(temporary, destination)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+print(f"Migrated {len(services)} proxy service(s) to {destination}; original v1 file was not modified.")
+PY
+ if ! validate_services_v2_json "$output" >&2; then rm -f -- "$output"; die "Migrated model failed services v2 validation; output was removed and original v1 file was preserved."; fi
+ log INFO "v1-to-v2 migration preview created; review $output before applying it."
 }
 main(){
  if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
