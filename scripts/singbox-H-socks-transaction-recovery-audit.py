@@ -124,7 +124,10 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
 
     # Run the strict snapshot inspector before any second-pass JSON parsing.
     # It rejects duplicate keys and validates every manifest-controlled path.
-    inspection = SNAPSHOT.inspect_snapshot(manifest)
+    try:
+        inspection = SNAPSHOT.inspect_snapshot(manifest)
+    except SNAPSHOT.SnapshotError as exc:
+        raise RecoveryAuditError(f"snapshot validation failed: {exc}") from exc
     try:
         manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
