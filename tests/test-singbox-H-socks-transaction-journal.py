@@ -34,6 +34,40 @@ class TransactionJournalTests(unittest.TestCase):
         self.assertEqual(os.stat(self.directory / f"{txid}.json").st_mode & 0o777, 0o600)
         self.assertEqual(os.stat(self.directory).st_mode & 0o777, 0o700)
 
+    def test_records_preapply_systemd_state_once_and_validates_values(self):
+        txid = JOURNAL.create(self.directory, "tenant-systemd-state")
+        units = {
+            "main_service": {
+                "unit": "singbox-H.service",
+                "active_state": "active",
+                "unit_file_state": "enabled",
+            },
+            "egress_service": {
+                "unit": "singbox-H-egress.service",
+                "active_state": "inactive",
+                "unit_file_state": "static",
+            },
+            "egress_timer": {
+                "unit": "singbox-H-egress.timer",
+                "active_state": "inactive",
+                "unit_file_state": "disabled",
+            },
+        }
+        record = JOURNAL.record_systemd_state(self.directory, txid, units)
+        self.assertEqual(record["systemd_state"]["units"], units)
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_systemd_state(self.directory, txid, units)
+
+        invalid_txid = JOURNAL.create(self.directory, "tenant-systemd-invalid")
+        invalid = dict(units)
+        invalid["main_service"] = {
+            "unit": "singbox-H.service",
+            "active_state": "root",
+            "unit_file_state": "enabled",
+        }
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.record_systemd_state(self.directory, invalid_txid, invalid)
+
     def test_failed_export_is_marked_for_recovery_not_rolled_back_as_live_config(self):
         txid = JOURNAL.create(self.directory, "tenant-002")
         JOURNAL.transition(self.directory, txid, "allocated")
