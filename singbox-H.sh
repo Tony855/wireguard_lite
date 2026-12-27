@@ -52,6 +52,10 @@ Usage:
   bash singbox-H.sh --migrate-v1-json V1_FILE OUTPUT_V2_FILE SERVICE_ID
   sudo bash singbox-H.sh --preview-json FILE [SING_BOX_BINARY]
   sudo bash singbox-H.sh --config-json FILE
+  sudo bash singbox-H.sh --socks-provision-v2 ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]
+  sudo bash singbox-H.sh --socks-release-v2 ID [DEFAULTS_FILE] [EXPORT_DIR]
+  sudo bash singbox-H.sh --socks-export-v2 ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]
+  bash singbox-H.sh --socks-inventory-v2 [DEFAULTS_FILE]
 
 Environment: SINGBOX_H_BIN, SINGBOX_H_CONFIG_DIR, SINGBOX_H_CONFIG_FILE,
 SINGBOX_H_SERVICE_FILE, SINGBOX_H_STATE_DIR, SINGBOX_H_LOG_DIR,
@@ -1733,7 +1737,7 @@ elif action == "inventory":
     defaults_path = Path(args[0]) if args and args[0] else defaults_default
     export_root = export_default
 else: raise SystemExit("unknown SOCKS5 v2 action")
-if action != "inventory" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", service_id):
+if action != "inventory" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", service_id):
     raise SystemExit("service ID must be 1-128 safe ASCII characters")
 defaults = provision.load_defaults(defaults_path, test_mode)
 defaults["state_file"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1781,7 +1785,7 @@ def apply_manifest(value, lock_fd):
     temporary = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, ensure_ascii=False, indent=2); stream.write("\\n"); stream.flush(); os.fsync(stream.fileno())
+            json.dump(value, stream, ensure_ascii=False, indent=2); stream.write("\n"); stream.flush(); os.fsync(stream.fileno())
         os.chmod(temporary, 0o600)
         env = os.environ.copy()
         env.update({"SINGBOX_H_CONFIG_FILE": str(config_file), "SINGBOX_H_CONFIG_DIR": str(config_file.parent),
@@ -1924,6 +1928,26 @@ PY
 }
 main(){
  if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
+ if [[ "${1:-}" == --socks-provision-v2 ]]; then
+   [[ $# -ge 3 && $# -le 5 ]] || die "Usage: $0 --socks-provision-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]"
+   manage_socks5_v2 provision "$2" "$3" "${4:-}" "${5:-}"
+   return $?
+ fi
+ if [[ "${1:-}" == --socks-release-v2 ]]; then
+   [[ $# -ge 2 && $# -le 4 ]] || die "Usage: $0 --socks-release-v2 SERVICE_ID [DEFAULTS_FILE] [EXPORT_DIR]"
+   manage_socks5_v2 release "$2" "${3:-}" "${4:-}"
+   return $?
+ fi
+ if [[ "${1:-}" == --socks-export-v2 ]]; then
+   [[ $# -ge 3 && $# -le 5 ]] || die "Usage: $0 --socks-export-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]"
+   manage_socks5_v2 export "$2" "$3" "${4:-}" "${5:-}"
+   return $?
+ fi
+ if [[ "${1:-}" == --socks-inventory-v2 ]]; then
+   [[ $# -le 2 ]] || die "Usage: $0 --socks-inventory-v2 [DEFAULTS_FILE]"
+   manage_socks5_v2 inventory "${2:-}"
+   return $?
+ fi
  if [[ "${1:-}" == --migrate-v1-json ]]; then
    [[ $# -eq 4 && -f "$2" ]] || die "Usage: $0 --migrate-v1-json V1_FILE OUTPUT_V2_FILE SERVICE_ID"
    need python3; need jq
