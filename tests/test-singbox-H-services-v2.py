@@ -51,17 +51,42 @@ class ServicesV2PreviewTests(unittest.TestCase):
             self.fake_singbox.chmod(0o700)
         (self.root / "rt_tables").write_text("")
         systemctl = self.bin_dir / "systemctl"
-        systemctl.write_text("#!/bin/sh\necho called >>\"$SYSTEMCTL_LOG\"\nexit 88\n")
+        systemctl.write_text("""#!/usr/bin/env bash
+set -eu
+printf '%s\\n' "$*" >> "$SYSTEMCTL_LOG"
+unit="${@: -1}"
+case "$1" in
+  is-active) [[ -f "$SYSTEMCTL_STATE/$unit.active" ]] && exit 0 || exit 3 ;;
+  is-enabled) [[ -f "$SYSTEMCTL_STATE/$unit.enabled" ]] && exit 0 || exit 1 ;;
+  stop) rm -f "$SYSTEMCTL_STATE/$2.active"; exit 0 ;;
+  enable)
+    if [[ "$2" == "--now" ]]; then unit="$3"; fi
+    touch "$SYSTEMCTL_STATE/$unit.enabled"
+    if [[ "$2" == "--now" ]]; then touch "$SYSTEMCTL_STATE/$unit.active"; fi
+    exit 0 ;;
+  disable) rm -f "$SYSTEMCTL_STATE/$2.enabled"; exit 0 ;;
+  start) touch "$SYSTEMCTL_STATE/$2.active"; exit 0 ;;
+  restart)
+    if [[ "$2" == "singbox-H-egress.service" ]]; then "$SINGBOX_H_EGRESS_SCRIPT"; touch "$SYSTEMCTL_STATE/$2.active"; exit 0; fi
+    if [[ "$2" == "singbox-H.service" ]]; then [[ "${FAIL_MAIN_RESTART:-0}" != 1 ]] || exit 1; touch "$SYSTEMCTL_STATE/$2.active"; exit 0; fi
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+""")
         systemctl.chmod(0o700)
         ip = self.bin_dir / "ip"
         ip.write_text("""#!/usr/bin/env bash
 set -eu
+printf '%s\\n' "$*" >> "$IP_CALL_LOG"
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-4 route show default" ]]; then echo "default via 192.0.2.1 dev eth0"; exit 0; fi
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-6 route show default" ]]; then echo "default via 2606:4700:4700::1 dev eth0"; exit 0; fi
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-o -4 addr show" ]]; then echo "2: eth0 inet 1.1.1.1/24 scope global eth0"; exit 0; fi
+if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 $4" == "-o -6 addr show" ]]; then echo "2: eth0 inet6 2606:4700:4700::1111/64 scope global"; exit 0; fi
 if [[ "$1 $2 $3" == "-4 rule show" ]]; then printf '%s\\n' "${IP_RULES4:-}"; exit 0; fi
 if [[ "$1 $2 $3" == "-6 rule show" ]]; then printf '%s\\n' "${IP_RULES6:-}"; exit 0; fi
 if [[ "$2 $3" == "route show" ]]; then exit 0; fi
-exit 2
-""")
-        ip.chmod(0o700)
+exit 0
+""")        ip.chmod(0o700)
         real_python = Path(os.sys.executable)
         python_wrapper = self.bin_dir / "python3"
         python_wrapper.write_text("""#!/usr/bin/env bash
@@ -75,6 +100,8 @@ exec "$REAL_PYTHON3" "$@"
             "PATH": str(self.bin_dir) + os.pathsep + self.env.get("PATH", ""),
             "SINGBOX_CHECK_LOG": str(self.root / "singbox-check.log"),
             "SYSTEMCTL_LOG": str(self.systemctl_log),
+            "SYSTEMCTL_STATE": str(self.root / "systemctl-state"),
+            "IP_CALL_LOG": str(self.root / "ip-calls.log"),
             "REAL_PYTHON3": str(real_python),
             "ALLOCATOR_CALL_LOG": str(self.root / "allocator-calls.log"),
             "SINGBOX_H_RT_TABLES_FILE": str(self.root / "rt_tables"),
@@ -86,6 +113,25 @@ exec "$REAL_PYTHON3" "$@"
     def write_model(self, services):
         self.model.write_text(json.dumps({"model_version": 2, "services": services}))
 
+    def run_apply(self):
+        env = self.env.copy()
+        env.update({
+            "SINGBOX_H_TEST_MODE": "1",
+            "SINGBOX_H_TEST_ROOT": str(self.root),
+            "SINGBOX_H_BIN": str(self.fake_singbox),
+            "SINGBOX_H_CONFIG_DIR": str(self.root / "etc" / "singbox-H"),
+            "SINGBOX_H_CONFIG_FILE": str(self.root / "etc" / "singbox-H" / "config.json"),
+            "SINGBOX_H_SERVICE_FILE": str(self.root / "systemd" / "singbox-H.service"),
+            "SINGBOX_H_EGRESS_SCRIPT": str(self.root / "libexec" / "singbox-H-egress"),
+            "SINGBOX_H_EGRESS_SERVICE_FILE": str(self.root / "systemd" / "singbox-H-egress.service"),
+            "SINGBOX_H_EGRESS_TIMER_FILE": str(self.root / "systemd" / "singbox-H-egress.timer"),
+            "SINGBOX_H_STATE_DIR": str(self.root / "var" / "lib" / "singbox-H"),
+            "SINGBOX_H_LOG_DIR": str(self.root / "var" / "log" / "singbox-H"),
+            "SINGBOX_H_RT_TABLES_FILE": str(self.root / "rt_tables"),
+            "IP_TEST_APPLY": "1",
+        })
+        return subprocess.run(["bash", str(SCRIPT), "--config-json", str(self.model)],
+                              text=True, capture_output=True, env=env, timeout=60)
     def run_script(self, command):
         return subprocess.run(
             ["bash", str(SCRIPT), command, str(self.model), str(self.fake_singbox)],
@@ -174,6 +220,58 @@ exec "$REAL_PYTHON3" "$@"
         self.assertIn("--count 2", calls[0])
         self.assertIn("--families 4,6", calls[0])
         self.assertFalse(self.systemctl_log.exists())
+    def test_services_v2_apply_commits_config_and_owned_resources_atomically(self):
+        ipv6_egress = {"mode": "ipv6", "ipv4_addresses": [], "ipv6_addresses": ["2606:4700:4700::1111"]}
+        self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081, egress=ipv6_egress)])
+        result = self.run_apply()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        config_path = self.root / "etc" / "singbox-H" / "config.json"
+        owned_path = self.root / "var" / "lib" / "singbox-H" / "egress-owned.tsv"
+        self.assertTrue(config_path.is_file())
+        config = json.loads(config_path.read_text())
+        self.assertEqual([item["tag"] for item in config["inbounds"]], ["in-alpha", "in-beta"])
+        owned = owned_path.read_text().splitlines()
+        self.assertEqual(len(owned), 2)
+        self.assertIn("|1.1.1.1", owned[0])
+        self.assertIn("|2606:4700:4700::1111", owned[1])
+        self.assertTrue((self.root / "libexec" / "singbox-H-egress").is_file())
+        self.assertTrue((self.root / "systemd" / "singbox-H.service").is_file())
+        self.assertTrue((self.root / "systemd" / "singbox-H-egress.service").is_file())
+        self.assertTrue((self.root / "systemd" / "singbox-H-egress.timer").is_file())
+        self.assertIn("restart singbox-H.service", self.systemctl_log.read_text())
+
+    def test_services_v2_apply_failure_rolls_back_config_ledger_and_routes(self):
+        ipv6_egress = {"mode": "ipv6", "ipv4_addresses": [], "ipv6_addresses": ["2606:4700:4700::1111"]}
+        self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081, egress=ipv6_egress)])
+        env = self.env.copy()
+        env.update({
+            "SINGBOX_H_TEST_MODE": "1",
+            "SINGBOX_H_TEST_ROOT": str(self.root),
+            "SINGBOX_H_BIN": str(self.fake_singbox),
+            "SINGBOX_H_CONFIG_DIR": str(self.root / "etc" / "singbox-H"),
+            "SINGBOX_H_CONFIG_FILE": str(self.root / "etc" / "singbox-H" / "config.json"),
+            "SINGBOX_H_SERVICE_FILE": str(self.root / "systemd" / "singbox-H.service"),
+            "SINGBOX_H_EGRESS_SCRIPT": str(self.root / "libexec" / "singbox-H-egress"),
+            "SINGBOX_H_EGRESS_SERVICE_FILE": str(self.root / "systemd" / "singbox-H-egress.service"),
+            "SINGBOX_H_EGRESS_TIMER_FILE": str(self.root / "systemd" / "singbox-H-egress.timer"),
+            "SINGBOX_H_STATE_DIR": str(self.root / "var" / "lib" / "singbox-H"),
+            "SINGBOX_H_LOG_DIR": str(self.root / "var" / "log" / "singbox-H"),
+            "SINGBOX_H_RT_TABLES_FILE": str(self.root / "rt_tables"),
+            "IP_TEST_APPLY": "1",
+            "FAIL_MAIN_RESTART": "1",
+        })
+        result = subprocess.run(["bash", str(SCRIPT), "--config-json", str(self.model)],
+                                text=True, capture_output=True, env=env, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "etc" / "singbox-H" / "config.json").exists())
+        self.assertFalse((self.root / "var" / "lib" / "singbox-H" / "egress-owned.tsv").exists())
+        self.assertFalse((self.root / "libexec" / "singbox-H-egress").exists())
+        self.assertFalse((self.root / "systemd" / "singbox-H.service").exists())
+        ip_calls = (self.root / "ip-calls.log").read_text()
+        self.assertIn("-4 route del", ip_calls)
+        self.assertIn("-6 route del", ip_calls)
+        self.assertIn("-4 rule del", ip_calls)
+        self.assertIn("-6 rule del", ip_calls)
     def test_unsupported_protocol_is_rejected(self):
         self.write_model([service("alpha", "snell", 21080)])
         result = self.run_script("--preview-json")
