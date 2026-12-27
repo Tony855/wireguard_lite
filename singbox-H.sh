@@ -1310,14 +1310,14 @@ commit_transaction(){
 install_service(){
  if [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]]; then
    need jq; need python3; need ip; need systemctl; need flock
-   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$(dirname "$SERVICE")" "$(dirname "$EGRESS_SERVICE")" "$(dirname "$EGRESS_TIMER")"
    chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
    [[ -x "$BIN" ]] || die "Test mode requires an executable SINGBOX_H_BIN."
    return 0
  fi
  install_dependencies
  need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl; need flock
- mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+ mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$(dirname "$SERVICE")" "$(dirname "$EGRESS_SERVICE")" "$(dirname "$EGRESS_TIMER")"
  chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
  [[ -x "$BIN" ]] || install_singbox
 }
