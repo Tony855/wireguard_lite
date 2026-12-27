@@ -142,6 +142,42 @@ exec "$REAL_PYTHON3" "$@"
         })
         return subprocess.run(["bash", str(SCRIPT), "--config-json", str(self.model)],
                               text=True, capture_output=True, env=env, timeout=60)
+    def socks_defaults(self):
+        defaults = self.root / "etc" / "singbox-H" / "socks-defaults.sh"
+        defaults.parent.mkdir(parents=True, exist_ok=True)
+        port_state = self.root / "var" / "lib" / "singbox-H" / "socks-ports.json"
+        defaults.write_text(
+            "SOCKS_USERNAME=global-user\\n"
+            "SOCKS_PASSWORD=global-password\\n"
+            "SOCKS_PORT_START=24000\\n"
+            "SOCKS_PORT_END=24010\\n"
+            "SOCKS_LISTEN_ADDRESS=127.0.0.1\\n"
+            f"SOCKS_PORT_STATE_FILE={port_state}\\n"
+        )
+        return defaults, self.root / "var" / "lib" / "singbox-H" / "client-exports"
+
+    def run_socks(self, command):
+        defaults, export_root = self.socks_defaults()
+        env = self.env.copy()
+        env.update({
+            "SINGBOX_H_TEST_MODE": "1",
+            "SINGBOX_H_TEST_ROOT": str(self.root),
+            "SINGBOX_H_BIN": str(self.apply_binary_inside_root()),
+            "SINGBOX_H_CONFIG_DIR": str(self.root / "etc" / "singbox-H"),
+            "SINGBOX_H_CONFIG_FILE": str(self.root / "etc" / "singbox-H" / "config.json"),
+            "SINGBOX_H_SERVICE_FILE": str(self.root / "systemd" / "singbox-H.service"),
+            "SINGBOX_H_EGRESS_SCRIPT": str(self.root / "libexec" / "singbox-H-egress"),
+            "SINGBOX_H_EGRESS_SERVICE_FILE": str(self.root / "systemd" / "singbox-H-egress.service"),
+            "SINGBOX_H_EGRESS_TIMER_FILE": str(self.root / "systemd" / "singbox-H-egress.timer"),
+            "SINGBOX_H_STATE_DIR": str(self.root / "var" / "lib" / "singbox-H"),
+            "SINGBOX_H_LOG_DIR": str(self.root / "var" / "log" / "singbox-H"),
+            "SINGBOX_H_RT_TABLES_FILE": str(self.root / "rt_tables"),
+            "SINGBOX_H_SOCKS_DEFAULTS": str(defaults),
+            "SINGBOX_H_SOCKS_EXPORT_DIR": str(export_root),
+            "IP_TEST_APPLY": "1",
+        })
+        return subprocess.run(["bash", str(SCRIPT), *command, str(defaults), str(export_root)],
+                              text=True, capture_output=True, env=env, timeout=90)
     def run_script(self, command):
         return subprocess.run(
             ["bash", str(SCRIPT), command, str(self.model), str(self.fake_singbox)],
@@ -326,6 +362,34 @@ exec "$REAL_PYTHON3" "$@"
         self.assertIn("explicit source address", result.stderr)
         self.assertFalse(output.exists())
         self.assertTrue(source.exists())
+    def test_socks5_v2_provision_export_inventory_and_release_lifecycle(self):
+        first = self.run_socks(["--socks-provision-v2", "socks-a", "proxy.example.com"])
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        second = self.run_socks(["--socks-provision-v2", "socks-b", "proxy.example.com"])
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        manifest_path = self.root / "var" / "lib" / "singbox-H" / "services-v2.json"
+        manifest = json.loads(manifest_path.read_text())
+        socks = [item for item in manifest["services"] if item["inbound"]["protocol"] == "socks"]
+        self.assertEqual([item["id"] for item in socks], ["socks-a", "socks-b"])
+        self.assertEqual([item["inbound"]["listen_port"] for item in socks], [24000, 24001])
+        for item in socks:
+            self.assertEqual(item["inbound"]["options"]["users"], [{"username": "global-user", "password": "global-password"}])
+            export_path = self.root / "var" / "lib" / "singbox-H" / "client-exports" / item["id"]
+            self.assertTrue((export_path / "client-singbox.json").is_file())
+            self.assertTrue((export_path / "client-mihomo.yaml").is_file())
+            self.assertTrue((export_path / "socks5-uri.txt").is_file())
+        inventory = self.run_socks(["--socks-inventory-v2"])
+        self.assertEqual(inventory.returncode, 0, inventory.stdout + inventory.stderr)
+        inventory_data = json.loads(inventory.stdout)
+        self.assertEqual([item["id"] for item in inventory_data["services"]], ["socks-a", "socks-b"])
+        self.assertNotIn("global-password", inventory.stdout)
+        released = self.run_socks(["--socks-release-v2", "socks-b"])
+        self.assertEqual(released.returncode, 0, released.stdout + released.stderr)
+        remaining = json.loads(manifest_path.read_text())["services"]
+        self.assertEqual([item["id"] for item in remaining], ["socks-a"])
+        allocations = json.loads((self.root / "var" / "lib" / "singbox-H" / "socks-ports.json").read_text())["allocations"]
+        self.assertEqual(allocations, {"socks-a": 24000})
+        self.assertFalse((self.root / "var" / "lib" / "singbox-H" / "client-exports" / "socks-b").exists())
     def test_unsupported_protocol_is_rejected(self):
         self.write_model([service("alpha", "snell", 21080)])
         result = self.run_script("--preview-json")
