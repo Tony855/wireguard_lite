@@ -33,6 +33,7 @@ jobs:
 
       - name: Bash syntax validation
         run: |
+          bash -n mihomoH-ipv6.sh
           bash -n wireguard-lite.sh
           bash -n wireguard-subnet-SNAT.sh
           bash -n wireguard-subnet-SNAT-v8.1.sh
@@ -47,7 +48,7 @@ jobs:
 
       - name: ShellCheck critical diagnostics
         run: |
-          shellcheck --severity=error wireguard-lite.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
+          shellcheck --severity=error mihomoH-ipv6.sh wireguard-lite.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
 
       - name: Network validation regression tests
         run: bash tests/test-network-validation.sh
