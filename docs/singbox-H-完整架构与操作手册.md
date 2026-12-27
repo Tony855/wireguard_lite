@@ -304,9 +304,8 @@ services v2 的目标配置不是简单地把多次 renderer 输出直接拼接�
 
 ### 14.5 当前验证和发布边界
 
-- 当前 services v2 仅能通过 --validate-json 做结构和协议 renderer 预检。
-- B3 配置合成完成前，不开放 v2 preview；B4 preview 完成前，不开放 v2 apply。
-- B5 per-service egress 和事务 apply 完成前，不允许用 v2 生产配置变更网络。
+- 当前 services v2 支持 --validate-json 结构预检和 --preview-json 只读合成预览；preview 已调用 sing-box check，但不代表真实网络资源已分配。
+- v2 --config-json 仍保持关闭；B3b allocator 资源映射、B5 per-service egress 和事务 apply 完成前，不允许用 v2 生产配置变更网络。
 - 新路径必须有专门正/负用例，覆盖多协议组合、tag 冲突、route 引用闭合、出口资源分配和失败时不修改主机状态。
 - 现有 v1 功能 CI 全绿只证明旧路径回归通过，不代表 services v2 多服务功能通过验收。
 
