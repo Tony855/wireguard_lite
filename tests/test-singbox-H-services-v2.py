@@ -86,7 +86,8 @@ if [[ "$1 $2 $3" == "-4 rule show" ]]; then printf '%s\\n' "${IP_RULES4:-}"; exi
 if [[ "$1 $2 $3" == "-6 rule show" ]]; then printf '%s\\n' "${IP_RULES6:-}"; exit 0; fi
 if [[ "$2 $3" == "route show" ]]; then exit 0; fi
 exit 0
-""")        ip.chmod(0o700)
+""")
+        ip.chmod(0o700)
         real_python = Path(os.sys.executable)
         python_wrapper = self.bin_dir / "python3"
         python_wrapper.write_text("""#!/usr/bin/env bash
