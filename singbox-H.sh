@@ -1411,8 +1411,8 @@ uninstall(){
 allocate_services_v2_resources(){
  local input="$1" count has4 has6 families marks_json tables_json priorities_json
  count=$(jq -er '.services | length' "$input") || die "Unable to count services v2 entries."
- has4=$(jq -r '[.services[].egress | select(.mode == "ipv4" or .mode == "dual" or .mode == "auto")] | length > 0' "$input")
- has6=$(jq -r '[.services[].egress | select(.mode == "ipv6" or .mode == "dual" or .mode == "auto")] | length > 0' "$input")
+ has4=$(jq -r '[.services[].egress.ipv4_addresses[]?] | length > 0' "$input")
+ has6=$(jq -r '[.services[].egress.ipv6_addresses[]?] | length > 0' "$input")
  families=""
  [[ "$has4" != true ]] || families=4
  [[ "$has6" != true ]] || families="${families:+$families,}6"
