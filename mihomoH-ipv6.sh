@@ -266,7 +266,8 @@ egress_state_has() {
 }
 
 check_egress_resource_conflicts() {
-    local count="$1" i mark mark_hex prio table rules routes route_defaults route_line state_line old_mark old_prio old_table old_dev old_addr old_gw
+    local count="$1" i mark mark_hex prio table rules routes route_defaults route_line state_line old_mark old_prio old_table old_dev old_addr old_gw priority_rule mark_rules
+    local -a priority_rules=()
     if [[ -r "$EGRESS_STATE_FILE" ]] && awk -F'|' -v base="$EGRESS_MARK_BASE" -v count="$count" 'NF != 6 || $1 < base || $1 >= base + count {stale=1} END {exit(stale ? 0 : 1)}' "$EGRESS_STATE_FILE"; then
         log_error "现有出口资源数量大于本次配置；请先执行安全卸载清理旧出口规则，再重新配置，避免遗留路由"
         return 1
@@ -278,12 +279,33 @@ check_egress_resource_conflicts() {
         table=$mark
         rules=$(ip -6 rule show 2>/dev/null || true)
         routes=$(ip -6 route show table "$table" 2>/dev/null || true)
-        if awk -v p="$prio" '$1 ~ /^[0-9]+:$/ {sub(/:$/, "", $1); if ($1 == p) found=1} END {exit(found ? 0 : 1)}' <<< "$rules" && ! egress_state_has 2 "$prio"; then
-            log_error "IPv6 rule priority $prio 已被其他程序占用，拒绝覆盖"
+        priority_rules=()
+        mapfile -t priority_rules < <(awk -v priority="${prio}:" '$1 == priority { print }' <<< "$rules")
+        if (( ${#priority_rules[@]} > 1 )); then
+            log_error "IPv6 rule priority $prio 存在多个规则，拒绝覆盖"
             return 1
         fi
-        if grep -Eq "fwmark (0x0*${mark_hex}(/[[:xdigit:]x]+)?|${mark})([[:space:]]|$)" <<< "$rules" && ! egress_state_has 1 "$mark"; then
-            log_error "fwmark $mark 已被其他程序使用，拒绝覆盖"
+        priority_rule="${priority_rules[0]:-}"
+        if [[ -n "$priority_rule" ]]; then
+            if ! egress_state_has 2 "$prio"; then
+                log_error "IPv6 rule priority $prio 已被其他程序占用，拒绝覆盖"
+                return 1
+            fi
+            state_line=$(awk -F'|' -v p="$prio" '$2 == p { print; found=1 } END { if (!found) exit 1 }' "$EGRESS_STATE_FILE") || {
+                log_error "资源清单缺少 rule priority $prio 的归属记录"
+                return 1
+            }
+            IFS='|' read -r old_mark old_prio old_table old_dev old_addr old_gw <<< "$state_line"
+            if [[ "$old_mark" != "$mark" || "$old_prio" != "$prio" || "$old_table" != "$table" ]] ||
+               [[ "$priority_rule" != *"fwmark 0x$mark_hex"* && "$priority_rule" != *"fwmark $mark"* ]] ||
+               [[ "$priority_rule" != *"lookup $table"* && "$priority_rule" != *"table $table"* ]]; then
+                log_error "IPv6 rule priority $prio 与资源清单的 mark/table 不一致，拒绝覆盖"
+                return 1
+            fi
+        fi
+        mark_rules=$(grep -E "fwmark (0x0*${mark_hex}(/[[:xdigit:]x]+)?|${mark})([[:space:]]|$)" <<< "$rules" || true)
+        if [[ -n "$mark_rules" && "$mark_rules" != "$priority_rule" ]]; then
+            log_error "fwmark $mark 出现在非本服务规则或多个规则中，拒绝覆盖"
             return 1
         fi
         if [[ -n "$routes" ]]; then
