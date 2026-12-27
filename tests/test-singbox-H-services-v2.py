@@ -66,7 +66,7 @@ exit 2
         python_wrapper = self.bin_dir / "python3"
         python_wrapper.write_text("""#!/usr/bin/env bash
 set -eu
-if [[ "$1" == */scripts/singbox-H-resource-allocator.py ]]; then echo "$*" >> "$ALLOCATOR_CALL_LOG"; fi
+if [[ "$1" == */scripts/singbox-H-resource-allocator.py ]]; then echo "$*" >> "$ALLOCATOR_CALL_LOG"; if [[ "${ALLOCATOR_FAIL:-0}" == 1 ]]; then exit 2; fi; fi
 exec "$REAL_PYTHON3" "$@"
 """)
         python_wrapper.chmod(0o700)
@@ -133,6 +133,14 @@ exec "$REAL_PYTHON3" "$@"
         calls = (self.root / "allocator-calls.log").read_text().splitlines()
         self.assertEqual(len(calls), 1)
         self.assertIn("--count 2", calls[0])
+    def test_allocator_failure_fails_closed_before_singbox_or_host_changes(self):
+        self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081)])
+        self.env["ALLOCATOR_FAIL"] = "1"
+        result = self.run_script("--preview-json")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unable to allocate collision-free proxy routing resources", result.stderr)
+        self.assertFalse((self.root / "singbox-check.log").exists())
+        self.assertFalse(self.systemctl_log.exists())
     def test_validate_json_accepts_multiple_services_without_host_changes(self):
         self.write_model([service("alpha", "socks", 21080), service("beta", "http", 21081)])
         result = subprocess.run(
