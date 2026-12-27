@@ -96,7 +96,21 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         "allocator_delta_verified": False,
         "allocator_registry_unrelated_changes": False,
         "allocator_delta": None,
+        "systemd_state": record.get("systemd_state"),
+        "service_state_restorable": False,
     }
+    systemd_state = record.get("systemd_state")
+    if isinstance(systemd_state, dict):
+        units = systemd_state.get("units", {})
+        result["service_state_restorable"] = bool(units) and all(
+            item.get("active_state") != "unknown"
+            and item.get("unit_file_state") != "unknown"
+            for item in units.values()
+        )
+    if not result["service_state_restorable"]:
+        result["reasons"].append(
+            "pre-apply systemd active/enabled state is missing or unknown; service activation cannot be safely restored"
+        )
 
     if phase in {"committed", "rolled_back"}:
         result.update({
