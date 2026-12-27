@@ -69,6 +69,7 @@ if cleanup_egress; then
 fi
 [[ -e "$EGRESS_STATE_FILE" ]]
 ! grep -q -- '-6 route del' "$IP_LOG"
+! grep -q -- '-6 rule del' "$IP_LOG"
 
 reset_fixture
 MOCK_RULES='1000: from all fwmark 0x2000 lookup 4097'
