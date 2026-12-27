@@ -1474,9 +1474,9 @@ for index, service in enumerate(data["services"]):
     outbound = dict(fragments["outbound_template"])
     outbound["tag"] = f"out-{sid}"
     outbound["routing_mark"] = mark
-    if egress["mode"] in ("ipv4", "dual") and egress["ipv4_addresses"]:
+    if egress["ipv4_addresses"]:
         outbound["inet4_bind_address"] = egress["ipv4_addresses"][index % len(egress["ipv4_addresses"])]
-    if egress["mode"] in ("ipv6", "dual") and egress["ipv6_addresses"]:
+    if egress["ipv6_addresses"]:
         outbound["inet6_bind_address"] = egress["ipv6_addresses"][index % len(egress["ipv6_addresses"])]
     outbounds.append(outbound)
     if egress["mode"] == "ipv4":
@@ -1581,6 +1581,17 @@ for index, raw in enumerate(services):
 
     egress = exact_object(service["egress"],
         {"mode", "ipv4_addresses", "ipv6_addresses"}, label + ".egress")
+    if not isinstance(egress["ipv4_addresses"], list) or not isinstance(egress["ipv6_addresses"], list):
+        fail(label + ".egress address fields must be arrays")
+    if len(egress["ipv4_addresses"]) > 1 or len(egress["ipv6_addresses"]) > 1:
+        fail(label + ".egress supports at most one source address per family per service")
+    mode = egress["mode"]
+    if mode == "ipv4" and egress["ipv6_addresses"]:
+        fail(label + ".egress ipv4 mode cannot include IPv6 source addresses")
+    if mode == "ipv6" and egress["ipv4_addresses"]:
+        fail(label + ".egress ipv6 mode cannot include IPv4 source addresses")
+    if mode == "auto" and not (egress["ipv4_addresses"] or egress["ipv6_addresses"]):
+        fail(label + ".egress auto mode requires at least one explicit source address")
     v1 = {
         "model_version": 1,
         "inbound": {
