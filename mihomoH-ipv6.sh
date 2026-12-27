@@ -97,6 +97,8 @@ EGRESS_PRIORITY_BASE=1000      # ip rule 优先级从这里开始，每个端口
 EGRESS_SCRIPT="/usr/local/sbin/mihomo-egress.sh"
 EGRESS_SERVICE="/etc/systemd/system/mihomo-egress.service"
 EGRESS_STATE_DIR="/var/lib/mihomo"
+# Private ownership manifest: mark|priority|table|device|source IPv6|gateway.
+# Legacy three-column manifests are rejected because they cannot authorize exact route deletion.
 EGRESS_STATE_FILE="$EGRESS_STATE_DIR/egress.resources"
 EGRESS_DEV=""
 EGRESS_GW=""
