@@ -1446,7 +1446,7 @@ for index, service in enumerate(data["services"]):
     for item in fragments["inbounds"]:
         item["tag"] = f"in-{sid}"
         inbounds.append(item)
-    if fragments["endpoints"]:
+    if fragments["wireguard_endpoint"]:
         raise ValueError("WireGuard endpoints are not supported in services v2")
     outbound = dict(fragments["outbound_template"])
     outbound["tag"] = f"out-{sid}"
