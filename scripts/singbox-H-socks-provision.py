@@ -172,6 +172,29 @@ def run(args: argparse.Namespace) -> int:
             "config": args.config_file,
             "allocator": defaults["state_file"],
             "client_export": args.export_dir / args.service_id,
+            # The core controller also mutates these files while applying
+            # policy-routing egress. They must be part of the outer SOCKS5
+            # transaction snapshot so a later export failure can be recovered.
+            "egress_script": Path(
+                os.environ.get("SINGBOX_H_EGRESS_SCRIPT") or "/usr/local/libexec/singbox-H-egress"
+            ),
+            "egress_service": Path(
+                os.environ.get("SINGBOX_H_EGRESS_SERVICE_FILE")
+                or "/etc/systemd/system/singbox-H-egress.service"
+            ),
+            "egress_timer": Path(
+                os.environ.get("SINGBOX_H_EGRESS_TIMER_FILE")
+                or "/etc/systemd/system/singbox-H-egress.timer"
+            ),
+            "service_unit": Path(
+                os.environ.get("SINGBOX_H_SERVICE_FILE")
+                or "/etc/systemd/system/singbox-H.service"
+            ),
+            "egress_owned": args.state_dir / "egress-owned.tsv",
+            "probe_state": Path(
+                os.environ.get("SINGBOX_H_PROBE_STATE_FILE")
+                or (args.state_dir / "egress-probe-state.tsv")
+            ),
         }
         snapshot_metadata = SNAPSHOT.create_snapshot(snapshot_dir, transaction_artifacts)
         JOURNAL.attach_snapshots(journal_dir, transaction_id, snapshot_metadata)
