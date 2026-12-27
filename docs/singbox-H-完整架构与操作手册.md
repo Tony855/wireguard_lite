@@ -245,13 +245,13 @@ python3 scripts/singbox-H-resource-allocator.py \
         "options": {"username": "CHANGE_ME", "password": "CHANGE_ME"}
       },
       "outbound": {"protocol": "direct", "options": {}},
-      "egress": {"mode": "ipv4", "ipv4_addresses": ["198.51.100.10"], "ipv6_addresses": []}
+      "egress": {"mode": "auto", "ipv4_addresses": [], "ipv6_addresses": []}
     }
   ]
 }
 ```
 
-示例地址 198.51.100.10 是文档占位地址，不可直接用于真实部署。协议内部名称 `socks` 对应 SOCKS5。
+示例使用 auto 出口模式；协议内部名称 `socks` 对应 SOCKS5。
 
 ### 14.2 当前预检规则
 
