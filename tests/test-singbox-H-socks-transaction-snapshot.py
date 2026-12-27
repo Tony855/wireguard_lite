@@ -395,5 +395,26 @@ class TransactionSnapshotTests(unittest.TestCase):
         self.assertEqual(inspection["artifacts"]["exports"]["snapshot_integrity"], "ok")
 
 
+    def test_detects_file_mode_drift_after_snapshot(self):
+        config = self.root / "config.json"
+        config.write_text("config")
+        os.chmod(config, 0o640)
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"config": config})
+        os.chmod(config, 0o600)
+        inspection = SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+        self.assertEqual(inspection["artifacts"]["config"]["current_state"], "changed_or_missing")
+
+    def test_detects_nested_file_mode_drift_after_snapshot(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        client = exports / "client.json"
+        client.write_text("client")
+        os.chmod(client, 0o640)
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+        os.chmod(client, 0o600)
+        inspection = SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+        self.assertEqual(inspection["artifacts"]["exports"]["current_state"], "changed_or_missing")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -241,10 +241,20 @@ def inspect_snapshot(manifest_path: Path) -> dict:
             if len(files) != 1 or not isinstance(files[0], dict) or files[0].get("relative") != ".":
                 raise SnapshotError(f"invalid file snapshot metadata: {label}")
             expected = files[0].get("sha256")
+            expected_mode = files[0].get("mode")
             if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
                 raise SnapshotError(f"invalid file snapshot digest: {label}")
+            if (isinstance(expected_mode, bool) or not isinstance(expected_mode, int)
+                    or not 0 <= expected_mode <= 0o7777 or expected_mode != entry_mode):
+                raise SnapshotError(f"invalid file snapshot mode: {label}")
             if source.is_file():
-                current = "unchanged" if _digest(source) == expected else "changed_or_missing"
+                source_info = source.stat()
+                current = (
+                    "unchanged"
+                    if _digest(source) == expected
+                    and stat.S_IMODE(source_info.st_mode) == expected_mode
+                    else "changed_or_missing"
+                )
             else:
                 current = "changed_or_missing"
         elif kind == "directory":
@@ -255,6 +265,10 @@ def inspect_snapshot(manifest_path: Path) -> dict:
                     raise SnapshotError(f"invalid directory snapshot entry: {label}")
                 relative = item.get("relative")
                 digest = item.get("sha256")
+                item_mode = item.get("mode")
+                if (isinstance(item_mode, bool) or not isinstance(item_mode, int)
+                        or not 0 <= item_mode <= 0o7777):
+                    raise SnapshotError(f"invalid directory file mode: {label}")
                 if not isinstance(relative, str) or not relative or relative == ".":
                     raise SnapshotError(f"invalid directory relative path: {label}")
                 relative_path = PurePosixPath(relative)
@@ -268,7 +282,7 @@ def inspect_snapshot(manifest_path: Path) -> dict:
                     raise SnapshotError(f"invalid directory snapshot digest: {label}")
                 if relative in expected:
                     raise SnapshotError(f"duplicate directory snapshot entry: {label}")
-                expected[relative] = digest
+                expected[relative] = {"sha256": digest, "mode": item_mode}
 
             expected_directories = {}
             for item in directories:
@@ -297,7 +311,10 @@ def inspect_snapshot(manifest_path: Path) -> dict:
                     elif item.is_dir():
                         actual_directories[item.relative_to(source).as_posix()] = stat.S_IMODE(item.stat().st_mode)
                     elif item.is_file():
-                        actual[item.relative_to(source).as_posix()] = _digest(item)
+                        actual[item.relative_to(source).as_posix()] = {
+                            "sha256": _digest(item),
+                            "mode": stat.S_IMODE(item.stat().st_mode),
+                        }
                     else:
                         actual["<unsupported>"] = "invalid"
             files_match = actual == expected
