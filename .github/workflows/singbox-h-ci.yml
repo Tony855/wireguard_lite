@@ -124,32 +124,19 @@ jobs:
         run: python3 tests/test-singbox-H-socks-inventory.py
       - name: Proxy multi-port and multi-public-IP routing tests
         run: bash tests/test-singbox-H-multiport-routing.sh
-      - name: Download pinned sing-box config validator
-        shell: bash
+      - name: Set up Go for pinned sing-box validator
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - name: Build pinned sing-box config validator from official source
+        env:
+          SINGBOX_VERSION: v1.14.11
         run: |
-          release_json="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
-          tag="$(jq -r .tag_name <<<"$release_json")"
-          version="${tag#v}"
-          asset="sing-box-${version}-linux-amd64.tar.gz"
-          asset_api_url="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .url' <<<"$release_json")"
-          digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
-          [[ "$asset_api_url" == https://api.github.com/repos/SagerNet/sing-box/releases/assets/* ]]
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          download_and_verify() {
-            local url="$1"
-            curl -fL --retry 3 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "$url" -o "$RUNNER_TEMP/sing-box.tar.gz.tmp" || { rm -f "$RUNNER_TEMP/sing-box.tar.gz.tmp"; return 1; }
-            printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz.tmp" | sha256sum -c - >/dev/null || { rm -f "$RUNNER_TEMP/sing-box.tar.gz.tmp"; return 1; }
-            mv "$RUNNER_TEMP/sing-box.tar.gz.tmp" "$RUNNER_TEMP/sing-box.tar.gz"
-          }
-          if ! download_and_verify "$asset_api_url"; then
-            echo "GitHub release asset API download failed verification; trying the browser download URL."
-            download_and_verify "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset"
-          fi
-          mkdir -p "$RUNNER_TEMP/sing-box"
-          tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/sing-box"
-          binary="$(find "$RUNNER_TEMP/sing-box" -type f -name sing-box -perm -u+x -print -quit)"
-          [[ -n "$binary" ]]
-          install -m 0755 "$binary" "$RUNNER_TEMP/sing-box-bin"
+          git clone --depth 1 --branch "$SINGBOX_VERSION" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box-source"
+          cd "$RUNNER_TEMP/sing-box-source"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/sing-box-bin" ./cmd/sing-box
+          "$RUNNER_TEMP/sing-box-bin" version
       - name: Services v2 multi-service synthesis and real sing-box check tests
         env:
           SINGBOX_TEST_BIN: ${{ runner.temp }}/sing-box-bin
