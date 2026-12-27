@@ -1407,8 +1407,8 @@ allocate_services_v2_resources(){
  local input="$1" count mode has4 has6 families marks_json tables_json priorities_json i
  count=$(jq -er '.services | length' "$input") || die "Unable to count services v2 entries."
  mode=$(jq -er '.services[0].egress.mode' "$input") || die "Unable to read services v2 egress mode."
- has4=$(jq -er '[.services[0].egress.ipv4_addresses[]?] | length > 0' "$input")
- has6=$(jq -er '[.services[0].egress.ipv6_addresses[]?] | length > 0' "$input")
+ has4=$(jq -r '[.services[0].egress.ipv4_addresses[]?] | length > 0' "$input")
+ has6=$(jq -r '[.services[0].egress.ipv6_addresses[]?] | length > 0' "$input")
  case "$mode" in
    ipv4) families=4;; ipv6) families=6;; dual) families=4,6;;
    auto) families=""; [[ "$has4" != true ]] || families=4; [[ "$has6" != true ]] || families="${families:+$families,}6"; [[ -n "$families" ]] || die "Auto egress requires at least one configured address family.";;
