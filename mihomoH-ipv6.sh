@@ -428,6 +428,7 @@ prepare_egress() {
 }
 
 # 清理出口策略路由（卸载时使用）
+# Validate the full owned route and rule tuple before any cleanup mutation.
 cleanup_egress() {
     local mark prio table dev addr gw mark_hex rules rule_line routes route_line
     local rule_present
