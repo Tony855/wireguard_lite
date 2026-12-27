@@ -42,7 +42,37 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.assertEqual(result["decision"], "manual_review_required")
         self.assertFalse(result["safe_to_restore"])
         self.assertFalse(result["mutations_performed"])
+        self.assertFalse(result["service_state_restorable"])
+        self.assertIsNone(result["systemd_state"])
         self.assertIn("post-apply ownership fingerprints", " ".join(result["reasons"]))
+
+    def test_audit_reports_preapply_systemd_state_restore_readiness(self):
+        AUDIT.JOURNAL.record_systemd_state(self.journal, self.txid, {
+            "main_service": {
+                "unit": "singbox-H.service",
+                "active_state": "inactive",
+                "unit_file_state": "disabled",
+            },
+            "egress_service": {
+                "unit": "singbox-H-egress.service",
+                "active_state": "inactive",
+                "unit_file_state": "static",
+            },
+            "egress_timer": {
+                "unit": "singbox-H-egress.timer",
+                "active_state": "inactive",
+                "unit_file_state": "disabled",
+            },
+        })
+        AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
+        result = AUDIT.assess_transaction(self.journal, self.txid)
+        self.assertTrue(result["service_state_restorable"])
+        self.assertEqual(
+            result["systemd_state"]["units"]["main_service"]["unit_file_state"],
+            "disabled",
+        )
+        self.assertFalse(result["safe_to_restore"])
+        self.assertFalse(result["mutations_performed"])
 
     def test_matching_checkpoint_verifies_ownership_without_enabling_restore(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
