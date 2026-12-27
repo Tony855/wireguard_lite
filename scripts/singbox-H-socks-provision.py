@@ -21,18 +21,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOCATOR_PATH = ROOT / "scripts" / "singbox-H-socks-port-allocator.py"
 EXPORTER_PATH = ROOT / "scripts" / "singbox-H-socks-client-export.py"
-JOURNAL_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-journal.py"
-SNAPSHOT_PATH = ROOT / "scripts" / "singbox-H-socks-transaction-snapshot.py"
-SNAPSHOT_SPEC = importlib.util.spec_from_file_location("socks_transaction_snapshot", SNAPSHOT_PATH)
-if SNAPSHOT_SPEC is None or SNAPSHOT_SPEC.loader is None:
-    raise SystemExit("cannot load SOCKS5 transaction snapshot helper")
-SNAPSHOT = importlib.util.module_from_spec(SNAPSHOT_SPEC)
-SNAPSHOT_SPEC.loader.exec_module(SNAPSHOT)
-JOURNAL_SPEC = importlib.util.spec_from_file_location("socks_transaction_journal", JOURNAL_PATH)
-if JOURNAL_SPEC is None or JOURNAL_SPEC.loader is None:
-    raise SystemExit("cannot load SOCKS5 transaction journal")
-JOURNAL = importlib.util.module_from_spec(JOURNAL_SPEC)
-JOURNAL_SPEC.loader.exec_module(JOURNAL)
 SPEC = importlib.util.spec_from_file_location("socks_allocator", ALLOCATOR_PATH)
 if SPEC is None or SPEC.loader is None:
     raise SystemExit("cannot load SOCKS5 port allocator")
@@ -105,7 +93,7 @@ def ensure_empty_or_missing_config(path: Path) -> None:
         raise ValueError("existing sing-box configuration is not empty; refusing destructive replacement (multi-service merge is not implemented yet)")
 
 
-def open_transaction_lock(state_dir: Path) -> int:
+def open_apply_lock(state_dir: Path) -> int:
     """Acquire the same apply lock used by singbox-H and retain it through export."""
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(state_dir, 0o700)
@@ -116,7 +104,7 @@ def open_transaction_lock(state_dir: Path) -> int:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as exc:
         os.close(fd)
-        raise ValueError("another singbox-H configuration transaction is already running") from exc
+        raise ValueError("another singbox-H configuration apply is already running") from exc
     return fd
 
 
@@ -153,47 +141,22 @@ def run(args: argparse.Namespace) -> int:
     defaults["state_file"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(defaults["state_file"].parent, 0o700)
 
-    # Lock before inspecting config or touching the allocation registry. The
-    # descriptor is inherited by singbox-H.sh and remains owned by this process
-    # until client exports have completed.
-    lock_fd = open_transaction_lock(args.state_dir)
+    # One shared apply lock protects config apply, port allocation, and export
+    # publication. The core owns config/egress/systemd backup and rollback;
+    # the allocator owns only its small port registry; the exporter publishes
+    # a complete private directory generation atomically.
+    lock_fd = open_apply_lock(args.state_dir)
     model_path = None
     allocation_created = False
     keep_allocation = False
-    transaction_id = None
-    transaction_phase = None
-    journal_dir = args.state_dir / "transactions"
     try:
         ensure_empty_or_missing_config(args.config_file)
-        transaction_id = JOURNAL.create(journal_dir, args.service_id)
-        transaction_phase = "prepared"
-        snapshot_dir = journal_dir / f"{transaction_id}.snapshots"
-        transaction_artifacts = {
-            "config": args.config_file,
-            "allocator": defaults["state_file"],
-            "client_export": args.export_dir / args.service_id,
-        }
-        snapshot_metadata = SNAPSHOT.create_snapshot(snapshot_dir, transaction_artifacts)
-        JOURNAL.attach_snapshots(journal_dir, transaction_id, snapshot_metadata)
-
-        def record_ownership_checkpoint(phase: str) -> None:
-            fingerprints = SNAPSHOT.fingerprint_artifacts(transaction_artifacts)
-            JOURNAL.record_checkpoint(journal_dir, transaction_id, phase, fingerprints)
-        # An existing stable allocation belongs to the pre-transaction state.
-        # Never release it if this attempt later fails.
         prior_allocations = ALLOCATOR._load(defaults["state_file"])["allocations"]
-        prior_port = prior_allocations.get(args.service_id)
-        allocation_created = prior_port is None
+        allocation_created = args.service_id not in prior_allocations
         port = ALLOCATOR.allocate(
             defaults["state_file"], args.service_id, defaults["start"],
             defaults["end"], defaults["listen"], lock_fd=lock_fd,
         )
-        JOURNAL.transition(journal_dir, transaction_id, "allocated")
-        transaction_phase = "allocated"
-        JOURNAL.record_allocator_delta(
-            journal_dir, transaction_id, defaults["state_file"], prior_port, port,
-        )
-        record_ownership_checkpoint("allocated")
         with tempfile.NamedTemporaryFile(prefix="socks5-model-", suffix=".json", dir=defaults["state_file"].parent, delete=False) as stream:
             model_path = Path(stream.name)
         write_model(model_path, defaults, port)
@@ -211,46 +174,36 @@ def run(args: argparse.Namespace) -> int:
         )
         if core.returncode:
             return core.returncode
-        # The core child closes only its inherited descriptor. This process
-        # still owns the same open file description and keeps the lock through
-        # export publication.
+
+        # Once the core apply commits, the listener and its allocation are
+        # live. Export publication is independently atomic; if it fails, keep
+        # the allocation and let the operator rerun the exporter without
+        # invoking a separate recovery state machine.
         keep_allocation = True
-        JOURNAL.transition(journal_dir, transaction_id, "core_applied")
-        transaction_phase = "core_applied"
-        record_ownership_checkpoint("core_applied")
+        export_dir = args.export_dir / args.service_id
         export_env = env.copy()
         export_env.update({"SOCKS_USERNAME": defaults["username"], "SOCKS_PASSWORD": defaults["password"]})
         exporter = subprocess.run([
             sys.executable, str(EXPORTER_PATH), "--server-config", str(args.config_file),
-            "--server", args.server, "--port", str(port), "--output-dir",
-            str(args.export_dir / args.service_id),
+            "--server", args.server, "--port", str(port), "--output-dir", str(export_dir),
         ], env=export_env)
         if exporter.returncode:
-            JOURNAL.transition(journal_dir, transaction_id, "recovery_required")
-            transaction_phase = "recovery_required"
-            print("SOCKS5 service is active, but client export failed; allocation retained and transaction marked recovery_required.", file=sys.stderr)
+            print(
+                "SOCKS5 service is active and its port allocation is retained, "
+                f"but client export failed. Rerun {EXPORTER_PATH} with the active config "
+                "to publish the client files.",
+                file=sys.stderr,
+            )
             return exporter.returncode
-        JOURNAL.transition(journal_dir, transaction_id, "exports_published")
-        transaction_phase = "exports_published"
-        record_ownership_checkpoint("exports_published")
-        JOURNAL.transition(journal_dir, transaction_id, "committed")
-        transaction_phase = "committed"
         print(f"SOCKS5 service provisioned: id={args.service_id} port={port}")
-        print(f"Client files: {args.export_dir / args.service_id}")
+        print(f"Client files: {export_dir}")
         return 0
     finally:
         if allocation_created and not keep_allocation:
             ALLOCATOR.release(defaults["state_file"], args.service_id, lock_fd=lock_fd)
-        if transaction_id is not None and keep_allocation and transaction_phase in {"allocated", "core_applied", "exports_published"}:
-            JOURNAL.transition(journal_dir, transaction_id, "recovery_required")
-            transaction_phase = "recovery_required"
-        elif transaction_id is not None and not keep_allocation and transaction_phase in {"prepared", "allocated"}:
-            JOURNAL.transition(journal_dir, transaction_id, "rolled_back")
-            transaction_phase = "rolled_back"
         if model_path is not None:
             model_path.unlink(missing_ok=True)
         os.close(lock_fd)
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
