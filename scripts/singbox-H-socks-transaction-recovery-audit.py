@@ -122,6 +122,9 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         if item.is_file() and not stat.S_ISREG(item.stat().st_mode):
             raise RecoveryAuditError(f"unsupported file in snapshot tree: {item}")
 
+    # Run the strict snapshot inspector before any second-pass JSON parsing.
+    # It rejects duplicate keys and validates every manifest-controlled path.
+    inspection = SNAPSHOT.inspect_snapshot(manifest)
     try:
         manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -149,7 +152,6 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
             if snapshot_root.resolve(strict=True) not in resolved_backup.parents:
                 raise RecoveryAuditError(f"snapshot backup escapes transaction directory: {label}")
 
-    inspection = SNAPSHOT.inspect_snapshot(manifest)
     result["artifacts"] = inspection["artifacts"]
     corrupt = [name for name, item in inspection["artifacts"].items()
                if item.get("snapshot_integrity") != "ok"]
