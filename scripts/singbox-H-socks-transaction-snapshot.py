@@ -302,7 +302,7 @@ def inspect_snapshot(manifest_path: Path) -> dict:
                         actual["<unsupported>"] = "invalid"
             files_match = actual == expected
             directories_match = (
-                not directories
+                "directories" not in entry
                 or (actual_directories == expected_directories
                     and stat.S_IMODE(source.stat().st_mode) == entry_mode)
             ) if source.is_dir() else False
@@ -349,7 +349,7 @@ def inspect_snapshot(manifest_path: Path) -> dict:
             if backup_root.stat().st_mode & 0o077:
                 raise SnapshotError(f"directory snapshot backup root is not private: {label}")
             if "directories" in entry:
-                expected_dirs = set(directories)
+                expected_dirs = {item["relative"] for item in directories}
                 actual_dirs = set()
                 for item in backup_root.rglob("*"):
                     if item.is_symlink():
