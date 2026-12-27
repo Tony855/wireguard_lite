@@ -1404,16 +1404,14 @@ uninstall(){
 # Services v2 synthesis is preview-only until B5 transactional per-service routing is complete.
 # Allocate all service routing tuples with one allocator invocation; this is read-only.
 allocate_services_v2_resources(){
- local input="$1" count mode has4 has6 families marks_json tables_json priorities_json i
+ local input="$1" count has4 has6 families marks_json tables_json priorities_json
  count=$(jq -er '.services | length' "$input") || die "Unable to count services v2 entries."
- mode=$(jq -er '.services[0].egress.mode' "$input") || die "Unable to read services v2 egress mode."
- has4=$(jq -r '[.services[0].egress.ipv4_addresses[]?] | length > 0' "$input")
- has6=$(jq -r '[.services[0].egress.ipv6_addresses[]?] | length > 0' "$input")
- case "$mode" in
-   ipv4) families=4;; ipv6) families=6;; dual) families=4,6;;
-   auto) families=""; [[ "$has4" != true ]] || families=4; [[ "$has6" != true ]] || families="${families:+$families,}6"; [[ -n "$families" ]] || die "Auto egress requires at least one configured address family.";;
-   *) die "Unsupported services v2 egress mode: $mode";;
- esac
+ has4=$(jq -r '[.services[].egress | select(.mode == "ipv4" or .mode == "dual" or .mode == "auto")] | length > 0' "$input")
+ has6=$(jq -r '[.services[].egress | select(.mode == "ipv6" or .mode == "dual" or .mode == "auto")] | length > 0' "$input")
+ families=""
+ [[ "$has4" != true ]] || families=4
+ [[ "$has6" != true ]] || families="${families:+$families,}6"
+ [[ -n "$families" ]] || die "Services v2 has no allocatable egress address family."
  allocate_proxy_resources "$count" "$families"
  marks_json=$(printf '%s\n' "${RESOURCE_MARKS[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
  tables_json=$(printf '%s\n' "${RESOURCE_TABLES[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
@@ -1445,13 +1443,8 @@ if not (len(marks) == len(tables) == len(priorities) == len(data["services"])):
 if len(set(marks)) != len(marks) or len(set(tables)) != len(tables) or len(set(priorities)) != len(priorities):
     raise ValueError("allocator returned duplicate routing resources")
 inbounds, outbounds, rules, endpoints = [], [], [], []
-first_egress = None
 for index, service in enumerate(data["services"]):
     egress = service["egress"]
-    if first_egress is None:
-        first_egress = egress
-    elif egress != first_egress:
-        raise ValueError("per-service egress is not supported until B5; all services must use identical egress settings")
     inbound = service["inbound"]
     v1 = {
         "model_version": 1,
