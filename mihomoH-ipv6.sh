@@ -279,6 +279,7 @@ check_egress_resource_conflicts() {
         table=$mark
         rules=$(ip -6 rule show 2>/dev/null || true)
         routes=$(ip -6 route show table "$table" 2>/dev/null || true)
+        # Reuse a mark/priority only when its live rule matches the saved ownership tuple.
         priority_rules=()
         mapfile -t priority_rules < <(awk -v priority="${prio}:" '$1 == priority { print }' <<< "$rules")
         if (( ${#priority_rules[@]} > 1 )); then
