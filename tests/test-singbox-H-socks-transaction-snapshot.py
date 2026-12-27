@@ -306,5 +306,94 @@ class TransactionSnapshotTests(unittest.TestCase):
         self.assertEqual(inspection["artifacts"]["config"]["snapshot_integrity"], "corrupt")
 
 
+    def test_snapshot_preserves_nested_and_empty_directory_metadata(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        empty = exports / "empty"
+        empty.mkdir()
+        nested = exports / "nested"
+        nested.mkdir()
+        nested_empty = nested / "empty-child"
+        nested_empty.mkdir()
+        os.chmod(empty, 0o750)
+        os.chmod(nested, 0o710)
+        os.chmod(nested_empty, 0o700)
+        (nested / "client.json").write_text("client")
+
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        directories = {
+            item["relative"]: item["mode"]
+            for item in manifest["artifacts"]["exports"]["directories"]
+        }
+        self.assertEqual(directories, {
+            "empty": 0o750,
+            "nested": 0o710,
+            "nested/empty-child": 0o700,
+        })
+        backup_root = self.root / "snap" / "exports"
+        self.assertTrue((backup_root / "empty").is_dir())
+        self.assertTrue((backup_root / "nested" / "empty-child").is_dir())
+        self.assertEqual(os.stat(backup_root / "empty").st_mode & 0o777, 0o700)
+        inspection = SNAPSHOT.inspect_snapshot(manifest_path)
+        self.assertEqual(inspection["artifacts"]["exports"]["current_state"], "unchanged")
+        self.assertEqual(inspection["artifacts"]["exports"]["snapshot_integrity"], "ok")
+
+        os.chmod(empty, 0o700)
+        inspection = SNAPSHOT.inspect_snapshot(manifest_path)
+        self.assertEqual(inspection["artifacts"]["exports"]["current_state"], "changed_or_missing")
+
+    def test_rejects_invalid_or_duplicate_directory_mode_metadata(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "empty").mkdir()
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+        manifest_path = Path(result["manifest_path"])
+        original = json.loads(manifest_path.read_text())
+
+        malformed = json.loads(json.dumps(original))
+        malformed["artifacts"]["exports"]["directories"].append(
+            {"relative": "empty", "mode": 0o700}
+        )
+        manifest_path.write_text(json.dumps(malformed))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+        malformed = json.loads(json.dumps(original))
+        malformed["artifacts"]["exports"]["directories"][0]["relative"] = "../outside"
+        manifest_path.write_text(json.dumps(malformed))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+        malformed = json.loads(json.dumps(original))
+        malformed["artifacts"]["exports"]["directories"][0]["mode"] = True
+        manifest_path.write_text(json.dumps(malformed))
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(manifest_path)
+
+    def test_rejects_missing_directory_from_snapshot_backup_tree(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "empty").mkdir()
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+        backup_directory = self.root / "snap" / "exports" / "empty"
+        backup_directory.rmdir()
+        with self.assertRaises(SNAPSHOT.SnapshotError):
+            SNAPSHOT.inspect_snapshot(Path(result["manifest_path"]))
+
+    def test_accepts_legacy_directory_manifest_without_directory_metadata(self):
+        exports = self.root / "exports"
+        exports.mkdir()
+        (exports / "client.json").write_text("client")
+        result = SNAPSHOT.create_snapshot(self.root / "snap", {"exports": exports})
+        manifest_path = Path(result["manifest_path"])
+        manifest = json.loads(manifest_path.read_text())
+        manifest["artifacts"]["exports"].pop("directories")
+        manifest_path.write_text(json.dumps(manifest))
+        inspection = SNAPSHOT.inspect_snapshot(manifest_path)
+        self.assertEqual(inspection["artifacts"]["exports"]["snapshot_integrity"], "ok")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
