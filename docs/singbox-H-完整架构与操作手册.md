@@ -1,6 +1,6 @@
 # singbox-H 完整架构与操作手册
 
-> 本手册是 singbox-H 代理服务的统一说明，严格区分当前已实现能力与目标架构。核心程序脚本为仓库根目录的 `singbox-H.sh`。本轮仅修改该脚本；其他脚本保留为现有运行时依赖，不在本轮修改。
+> 本手册是 singbox-H 代理服务的统一说明，严格区分当前已实现能力与目标架构。核心程序脚本为仓库根目录的 `singbox-H.sh`。本 PR 允许修改该核心脚本、专用测试 `tests/test-singbox-H-services-v2.py`、对应 CI 工作流及两份 Markdown；现有 Python helper 和其他运行时脚本保持不变。
 
 ## 1. 产品定位和功能边界
 
@@ -37,7 +37,7 @@ Linux network stack -> IPv4/IPv6 egress
 
 ### 当前真实能力
 
-当前 JSON 模型只有一个 `inbound` 对象。交互配置选择一种协议；`port_count` 是该协议的连续端口数量。它不是多协议服务清单。当前九种协议已具备单入口渲染基础，但九种协议同时独立监听、每服务独立认证/TLS/出口绑定尚未完成。
+旧 v1 JSON 模型只有一个 `inbound` 对象。新增 services v2 已可在 preview 阶段合成多个独立 inbound/outbound/route，并执行 sing-box check；正式 apply、allocator 资源预留和 per-service egress 仍未完成。
 
 ## 3. 目标逻辑架构
 
@@ -155,8 +155,9 @@ sudo journalctl -u singbox-H.service -u singbox-H-egress.service --since '-30 mi
 
 ## 11. 本轮开发约束和后续批次
 
-- 唯一允许修改的程序脚本：`singbox-H.sh`。
-- 不修改任何其他 Shell/Python 脚本、测试脚本或 GitHub Actions 工作流。
+- 核心程序脚本：`singbox-H.sh`。
+- 经用户批准，允许增加/修改 `tests/test-singbox-H-services-v2.py` 和 `.github/workflows/singbox-h-ci.yml`，以覆盖新增 v2 路径。
+- 不修改现有 Python helper、其他 Shell/Python 程序脚本或独立 Mihomo 旧模块。
 - Markdown 架构、流程、手册和台账允许更新。
 - 所有变更集中在一个 PR，base 仅为 `dev`；验证通过后合并到 dev，绝不合并到 main。
 - 后续批次在同一 PR head 分支追加，不另开 PR。
@@ -226,9 +227,9 @@ python3 scripts/singbox-H-resource-allocator.py \
 目标模型采用“一条 service 对应一个监听端口”，每条记录独立保存服务 ID、协议、listen address/port、协议 options、outbound profile 和 egress 绑定。旧 v1 的 port_count=N 在显式迁移时展开为 N 条同协议 service，保持旧端口行为。service ID、端口、inbound/outbound tag 必须唯一；所有对象合并后通过 sing-box check 才能应用。
 
 
-## 14. services v2（第一阶段：仅验证）
+## 14. services v2（结构验证与只读 preview 阶段）
 
-当前主脚本已增加 services v2 结构预检。它只支持 `--validate-json`，不会执行 preview 或 apply；把 v2 文件传给 `--preview-json` 或 `--config-json` 会明确拒绝，且不会修改主机状态。请勿将“验证通过”理解为已经可以部署多协议监听。
+当前主脚本支持 services v2 的 `--validate-json` 和只读 `--preview-json`。preview 会合成多个服务的候选配置并调用 sing-box check；不会执行正式 apply，也不会修改主机网络、配置目录或 systemd。`--config-json` 仍明确拒绝 v2。请勿将 preview 通过理解为已具备生产部署能力。
 
 ### 14.1 当前 v2 输入结构
 
@@ -261,7 +262,8 @@ python3 scripts/singbox-H-resource-allocator.py \
 - inbound 每条包含 protocol、listen_address、listen_port、options；只允许九种目标代理协议，端口必须是 1..65535 且全局不重复。
 - outbound 和 egress 的字段必须严格符合现有 v1 helper schema；不接受 WireGuard 作为 v2 普通代理 service 的入站或出站类型。
 - 主脚本将每条 service 暂时转换成独立 v1 model，逐条调用现有 model validator 和 protocol renderer；临时文件放在权限为 0700 的目录，完成后清理。
-- 这一步验证 JSON 结构、协议选项和 renderer 可生成性；尚未合并多个 service 的 inbounds/outbounds/routes，也未分配或应用真实网络资源。
+- validate 阶段验证 JSON 结构、协议选项和 renderer 可生成性；preview 阶段会合并多个 service 的 inbounds/outbounds/routes，并调用 sing-box check。
+- 当前 preview 的 MARK 是仅供候选配置检查的确定性占位值，不代表 allocator 已完成冲突检查/资源预留；preview 不应用这些值到 Linux 内核。
 
 验证命令：
 
@@ -271,7 +273,7 @@ sudo bash ./singbox-H.sh --validate-json ./services-v2.json
 
 ### 14.3 后续实现顺序
 
-下一阶段在同一 PR 内实现 service 资源汇总和完整 sing-box 配置合成，再实现 v2 preview；完成预览验证后，最后接入受 apply.lock 保护的正式 apply。只有完整配置通过 sing-box check 后才允许进入网络/systemd 事务。
+多服务配置合成与只读 preview 已在 B3 批次实现。下一阶段完善资源汇总并调用 allocator，随后实现 per-service egress 和受 apply.lock 保护的正式 apply。只有资源冲突检查、完整配置 check、网络/systemd 事务和失败回滚全部完成后，才允许开放 v2 `--config-json`。
 
 
 ### 14.4 多服务合成与资源映射设计（实施中，尚未开放部署）
@@ -307,3 +309,13 @@ services v2 的目标配置不是简单地把多次 renderer 输出直接拼接�
 - B5 per-service egress 和事务 apply 完成前，不允许用 v2 生产配置变更网络。
 - 新路径必须有专门正/负用例，覆盖多协议组合、tag 冲突、route 引用闭合、出口资源分配和失败时不修改主机状态。
 - 现有 v1 功能 CI 全绿只证明旧路径回归通过，不代表 services v2 多服务功能通过验收。
+
+### 14.6 B3 多服务合成与只读 preview（已实现，CI 待确认）
+- `--preview-json services-v2.json /path/to/sing-box`：对每条 service 生成临时 v1 model，调用现有 model validator/renderer，合并 inbounds、outbounds 和 route rules。
+- inbound tag 为 `in-<service-id>`，outbound tag 为 `out-<service-id>`；每条 service 的 route rule 只引用自己的 inbound/outbound，最终 route 使用 `final=block`。
+- 当前只接受所有 service 的 egress 对象完全一致；不同 egress 会明确报错，提示需等 B5，不允许静默合并。
+- preview 会调用传入的 sing-box 二进制执行 `check -c`，成功后将候选 JSON 输出到 stdout；临时文件在退出时清理。
+- 该路径不调用 `root()`、不进入 `create_config()`/`prepare_egress()`，不写正式配置、不调用 systemctl、不更改 ip rule/route。
+- 当前 routing_mark 仅是 preview 候选配置中的占位值，尚未通过 allocator 获得；route table、rule priority、正式网络资源登记和回滚均未实现。
+- `--config-json` 对 model_version=2 仍拒绝；不得绕过该保护直接部署。
+- 专项测试 `tests/test-singbox-H-services-v2.py` 覆盖双服务组合、tag 唯一、route 引用闭合、重复端口、非法协议、异构出口拒绝和无主机副作用。CI 在下载固定 sing-box 二进制后运行该测试，使用真实 sing-box check。
