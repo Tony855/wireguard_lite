@@ -12,7 +12,7 @@ The renderer converts protocol fields into sing-box protocol fragments:
 - `wireguard_endpoint`: a WireGuard endpoint object when WireGuard is selected
   as either the inbound or outbound protocol.
 
-It covers Mixed, SOCKS, HTTP, VMess, VLESS, Shadowsocks, Trojan, Hysteria2,
+It covers SOCKS, HTTP, VMess, VLESS, Shadowsocks, Trojan, Hysteria2,
 TUIC, AnyTLS, Direct, and WireGuard. Inbound user arrays are validated and rendered
 per protocol; legacy single-user fields remain backward compatible.
 
