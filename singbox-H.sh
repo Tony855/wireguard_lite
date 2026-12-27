@@ -1186,7 +1186,7 @@ acquire_apply_lock(){
  if [[ -n "${SINGBOX_H_APPLY_LOCK_FD:-}" ]]; then
    [[ "$SINGBOX_H_APPLY_LOCK_FD" =~ ^[0-9]+$ ]] || { log ERROR "Inherited apply lock descriptor is invalid."; return 1; }
    [[ -e "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" ]] || { log ERROR "Inherited apply lock descriptor is not open."; return 1; }
-   [[ "$(stat -Lc '%F' "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" 2>/dev/null)" == "regular file" ]] || { log ERROR "Inherited apply lock descriptor must reference a regular file."; return 1; }
+   [[ -f "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" ]] || { log ERROR "Inherited apply lock descriptor must reference a regular file."; return 1; }
    APPLY_LOCK_FD="$SINGBOX_H_APPLY_LOCK_FD"
    if ! flock -n "$APPLY_LOCK_FD"; then
      APPLY_LOCK_FD=""
