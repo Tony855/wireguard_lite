@@ -37,6 +37,33 @@ EGRESS_PROBE_FAILURE_THRESHOLD="${EGRESS_PROBE_FAILURE_THRESHOLD:-2}"
 EGRESS_PROBE_RECOVERY_THRESHOLD="${EGRESS_PROBE_RECOVERY_THRESHOLD:-2}"
 
 log(){ printf '[%s] %s\n' "$1" "$2"; }
+usage(){
+ cat <<'USAGE'
+singbox-H — sing-box multi-protocol proxy server manager
+Usage:
+  sudo bash singbox-H.sh                 Interactive setup/configuration
+  sudo bash singbox-H.sh install         Install dependencies and sing-box binary
+  sudo bash singbox-H.sh status          Show service and egress status
+  sudo bash singbox-H.sh upgrade         Validate and upgrade sing-box
+  sudo bash singbox-H.sh uninstall       Remove singbox-H-managed files/services
+  sudo bash singbox-H.sh --version       Print manager version
+  sudo bash singbox-H.sh --help          Show this help
+  sudo bash singbox-H.sh --validate-json FILE
+  sudo bash singbox-H.sh --preview-json FILE [SING_BOX_BINARY]
+  sudo bash singbox-H.sh --config-json FILE
+
+Environment: SINGBOX_H_BIN, SINGBOX_H_CONFIG_DIR, SINGBOX_H_CONFIG_FILE,
+SINGBOX_H_SERVICE_FILE, SINGBOX_H_STATE_DIR, SINGBOX_H_LOG_DIR,
+SINGBOX_VERSION, EGRESS_MODE, EGRESS_IPV4, EGRESS_IPV6.
+
+Proxy inbound protocols: SOCKS5, HTTP, VMess, Shadowsocks, VLESS,
+Trojan, AnyTLS, Hysteria2, TUIC. WireGuard is optional compatibility.
+
+Current model limitation: one inbound protocol with a port range.
+A port range creates multiple listeners of the same protocol; it is not
+yet a simultaneous multi-protocol services inventory.
+USAGE
+}
 die(){ log ERROR "$*"; exit 1; }
 need(){ command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"; }
 root(){
@@ -1375,6 +1402,7 @@ uninstall(){
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
 main(){
+ if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
  if [[ "${1:-}" == --validate-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --validate-json FILE"
    need python3; need jq
