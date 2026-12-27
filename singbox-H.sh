@@ -1401,6 +1401,7 @@ uninstall(){
  release_apply_lock
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
+# Services v2 remains validation-only until the full multi-listener apply path is complete.
 validate_services_v2_json(){
  local input="$1" tmpdir model_file
  tmpdir=$(mktemp -d) || return 2
@@ -1444,7 +1445,7 @@ if not isinstance(root, dict):
 allowed_root = {"model_version", "services", "public_ipv4"}
 if set(root) - allowed_root:
     fail("unsupported root fields: " + ", ".join(sorted(set(root) - allowed_root)))
-if root.get("model_version") != 2 or isinstance(root.get("model_version"), bool):
+if not isinstance(root.get("model_version"), int) or isinstance(root.get("model_version"), bool) or root.get("model_version") != 2:
     fail("model_version must equal 2")
 services = root.get("services")
 if not isinstance(services, list) or not 1 <= len(services) <= 100:
