@@ -1,5 +1,5 @@
 name: singbox-H validation
-# Services v2 CI covers batch resource allocation, collision avoidance and fail-closed preview.
+# Services v2 CI covers batch allocation, per-service egress preview, collision avoidance and fail-closed behavior.
 
 on:
   pull_request:
