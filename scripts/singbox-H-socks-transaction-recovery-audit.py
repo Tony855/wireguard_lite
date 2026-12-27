@@ -100,13 +100,28 @@ def assess_transaction(journal_dir: Path, txid: str) -> dict:
         "service_state_restorable": False,
     }
     systemd_state = record.get("systemd_state")
+    expected_systemd_units = {
+        "main_service": "singbox-H.service",
+        "egress_service": "singbox-H-egress.service",
+        "egress_timer": "singbox-H-egress.timer",
+    }
+    # Only states the future executor can reproduce deterministically count
+    # as restorable. Transitional/failed states and runtime/generated/linked
+    # unit-file states require semantics that are not implemented.
+    restorable_active_states = {"active", "inactive"}
+    restorable_unit_file_states = {
+        "enabled", "disabled", "masked", "static", "indirect",
+    }
     if isinstance(systemd_state, dict):
-        units = systemd_state.get("units", {})
-        result["service_state_restorable"] = bool(units) and all(
-            item.get("active_state") != "unknown"
-            and item.get("unit_file_state") != "unknown"
-            for item in units.values()
-        )
+        units = systemd_state.get("units")
+        if isinstance(units, dict) and set(units) == set(expected_systemd_units):
+            result["service_state_restorable"] = all(
+                isinstance(item, dict)
+                and item.get("unit") == expected_systemd_units[label]
+                and item.get("active_state") in restorable_active_states
+                and item.get("unit_file_state") in restorable_unit_file_states
+                for label, item in units.items()
+            )
     if not result["service_state_restorable"]:
         result["reasons"].append(
             "pre-apply systemd active/enabled state is missing or unknown; service activation cannot be safely restored"
