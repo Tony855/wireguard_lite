@@ -403,7 +403,8 @@ prepare_egress() {
 
 # 清理出口策略路由（卸载时使用）
 cleanup_egress() {
-    local mark prio table dev addr gw mark_hex rules rule_line routes route_line
+    local mark prio table dev addr gw mark_hex rules route_line routes
+    local -a priority_rules=()
     if [[ -r "$EGRESS_STATE_FILE" ]]; then
         while IFS='|' read -r mark prio table dev addr gw; do
             [[ "$mark" =~ ^[0-9]+$ && "$prio" =~ ^[0-9]+$ && "$table" =~ ^[0-9]+$ &&
@@ -413,9 +414,66 @@ cleanup_egress() {
             }
             printf -v mark_hex '%x' "$mark"
             rules=$(ip -6 rule show) || return 1
-            rule_line=$(awk -v priority="${prio}:" '$1 == priority { print }' <<< "$rules")
-            if [[ -n "$rule_line" ]]; then
-                if [[ "$rule_line" == *
+            priority_rules=()
+            mapfile -t priority_rules < <(awk -v priority="${prio}:" '$1 == priority { print }' <<< "$rules")
+            if (( ${#priority_rules[@]} > 1 )); then
+                log_error "IPv6 rule priority $prio 存在多个规则，无法确认资源归属；保留清单"
+                return 1
+            fi
+            if (( ${#priority_rules[@]} == 1 )); then
+                route_line="${priority_rules[0]}"
+                if [[ "$route_line" != *"fwmark 0x$mark_hex"* && "$route_line" != *"fwmark $mark"* ]] ||
+                   [[ "$route_line" != *"lookup $table"* && "$route_line" != *"table $table"* ]]; then
+                    log_error "IPv6 rule priority $prio 已不再匹配本脚本资源元组；保留清单"
+                    return 1
+                fi
+                ip -6 rule del fwmark "$mark" table "$table" priority "$prio" || {
+                    log_error "无法删除本脚本拥有的 IPv6 rule $prio；保留资源清单"
+                    return 1
+                }
+            fi
+
+            routes=$(ip -6 route show table "$table" default) || return 1
+            if [[ -n "$routes" ]]; then
+                while IFS= read -r route_line; do
+                    [[ -n "$route_line" ]] || continue
+                    if [[ "$route_line" != *"dev $dev"* || "$route_line" != *"src $addr"* ]]; then
+                        log_error "IPv6 路由表 $table 包含不匹配本脚本所有权记录的 default route；拒绝删除"
+                        return 1
+                    fi
+                    if [[ -n "$gw" && "$route_line" != *"via $gw"* ]] ||
+                       [[ -z "$gw" && "$route_line" == *"via "* ]]; then
+                        log_error "IPv6 路由表 $table 的网关与所有权记录不一致；拒绝删除"
+                        return 1
+                    fi
+                done <<< "$routes"
+                if [[ -n "$gw" ]]; then
+                    ip -6 route del default via "$gw" dev "$dev" src "$addr" table "$table" || {
+                        log_error "无法删除本脚本拥有的 IPv6 default route；保留资源清单"
+                        return 1
+                    }
+                else
+                    ip -6 route del default dev "$dev" src "$addr" table "$table" || {
+                        log_error "无法删除本脚本拥有的 IPv6 default route；保留资源清单"
+                        return 1
+                    }
+                fi
+                routes=$(ip -6 route show table "$table" default) || return 1
+                [[ -z "$routes" ]] || {
+                    log_error "IPv6 路由表 $table 仍有 default route；保留资源清单"
+                    return 1
+                }
+            fi
+        done < "$EGRESS_STATE_FILE"
+        rm -f -- "$EGRESS_STATE_FILE" || return 1
+    else
+        log_warn "未找到本脚本的出口资源清单；不会按编号范围删除任何系统策略路由"
+    fi
+    systemctl stop mihomo-egress.service 2>/dev/null || true
+    systemctl disable mihomo-egress.service 2>/dev/null || true
+    rm -f -- "$EGRESS_SERVICE" "$EGRESS_SCRIPT"
+    systemctl daemon-reload
+}
 
 # ==========================================
 # 3. 环境与安装
