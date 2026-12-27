@@ -75,7 +75,7 @@ PY
         self.assertEqual(len(journals), 1)
         transaction = json.loads(journals[0].read_text(encoding="utf-8"))
         self.assertEqual(transaction["phase"], "committed")
-        self.assertEqual(transaction["snapshots"]["artifact_count"], 3)
+        self.assertEqual(transaction["snapshots"]["artifact_count"], 9)
         snapshot_manifest = Path(transaction["snapshots"]["manifest_path"])
         self.assertTrue(snapshot_manifest.is_file())
         self.assertEqual(os.stat(snapshot_manifest.parent).st_mode & 0o777, 0o700)
@@ -83,14 +83,47 @@ PY
                          ["prepared", "allocated", "core_applied", "exports_published", "committed"])
         self.assertEqual([item["phase"] for item in transaction["checkpoints"]],
                          ["allocated", "core_applied", "exports_published"])
-        self.assertEqual(set(transaction["checkpoints"][-1]["artifacts"]),
-                         {"config", "allocator", "client_export"})
+        expected_artifacts = {
+            "config", "allocator", "client_export", "egress_script",
+            "egress_service", "egress_timer", "service_unit",
+            "egress_owned", "probe_state",
+        }
+        self.assertEqual(set(transaction["checkpoints"][-1]["artifacts"]), expected_artifacts)
+        self.assertEqual(set(json.loads(snapshot_manifest.read_text(encoding="utf-8"))["artifacts"]),
+                         expected_artifacts)
         self.assertTrue(all(len(item["sha256"]) == 64
                             for item in transaction["checkpoints"][-1]["artifacts"].values()))
         self.assertEqual(transaction["allocator_delta"]["service_id"], "test-service")
         self.assertIsNone(transaction["allocator_delta"]["before_port"])
         self.assertEqual(transaction["allocator_delta"]["after_port"], 31000)
         self.assertEqual(transaction["allocator_delta"]["state_file"], str(self.state / "ports.json"))
+
+    def test_snapshots_custom_core_egress_paths(self):
+        custom = {
+            "SINGBOX_H_EGRESS_SCRIPT": self.root / "custom" / "egress.sh",
+            "SINGBOX_H_EGRESS_SERVICE_FILE": self.root / "custom" / "egress.service",
+            "SINGBOX_H_EGRESS_TIMER_FILE": self.root / "custom" / "egress.timer",
+            "SINGBOX_H_SERVICE_FILE": self.root / "custom" / "singbox.service",
+            "SINGBOX_H_PROBE_STATE_FILE": self.root / "custom" / "probe-state.tsv",
+        }
+        result = self.command(**custom)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        journals = list((self.state / "transactions").glob("*.json"))
+        transaction = json.loads(journals[0].read_text(encoding="utf-8"))
+        manifest_path = Path(transaction["snapshots"]["manifest_path"])
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for label, path in (
+            ("egress_script", custom["SINGBOX_H_EGRESS_SCRIPT"]),
+            ("egress_service", custom["SINGBOX_H_EGRESS_SERVICE_FILE"]),
+            ("egress_timer", custom["SINGBOX_H_EGRESS_TIMER_FILE"]),
+            ("service_unit", custom["SINGBOX_H_SERVICE_FILE"]),
+            ("probe_state", custom["SINGBOX_H_PROBE_STATE_FILE"]),
+        ):
+            self.assertEqual(manifest["artifacts"][label]["source"], str(path))
+        self.assertEqual(
+            manifest["artifacts"]["egress_owned"]["source"],
+            str(self.state / "egress-owned.tsv"),
+        )
 
     def test_core_apply_failure_releases_port_allocation(self):
         result = self.command(FAKE_CORE_FAIL=1)
