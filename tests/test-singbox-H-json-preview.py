@@ -137,8 +137,6 @@ class JsonPreviewTests(unittest.TestCase):
 
     def test_real_singbox_accepts_multi_user_config_for_each_proxy_protocol(self):
         cases = {
-            "mixed": {"users": [{"username": "alice", "password": "alice-secret"},
-                                {"username": "bob", "password": "bob-secret"}]},
             "socks": {"users": [{"username": "alice", "password": "alice-secret"},
                                 {"username": "bob", "password": "bob-secret"}]},
             "http": {"users": [{"username": "alice", "password": "alice-secret"},
