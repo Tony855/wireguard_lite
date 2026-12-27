@@ -1,240 +1,60 @@
-# SOCKS5 automation policy
+# SOCKS5 自动化管理
 
-This is the first automation layer for SOCKS5. The intended operator workflow is
-business-level: the administrator selects a service/user and the server scripts
-supply technical details. The administrator does not type protocol credentials
-or individual listener ports during normal provisioning.
+本模块提供 SOCKS5 首次服务开通能力。管理员只需指定服务 ID 和服务器地址；系统读取全局凭据、自动分配端口、应用 sing-box 配置并生成客户端文件。
 
-## Global customizable credentials and port range
+## 全局凭据与端口范围
 
-Copy `scripts/singbox-H-socks-defaults.example.sh` to
-`/etc/singbox-H/socks-defaults.sh`, replace both CHANGE_ME values, and set
-permissions:
+将示例配置安装到受保护目录，修改全局用户名、密码和端口范围：
 
-```bash
-sudo install -d -m 0700 /etc/singbox-H
-sudo install -m 0600 scripts/singbox-H-socks-defaults.example.sh /etc/singbox-H/socks-defaults.sh
-sudoedit /etc/singbox-H/socks-defaults.sh
-```
+    sudo install -d -m 0700 /etc/singbox-H
+    sudo install -m 0600 scripts/singbox-H-socks-defaults.example.sh /etc/singbox-H/socks-defaults.sh
+    sudoedit /etc/singbox-H/socks-defaults.sh
 
-The script variables define **one administrator-customizable global SOCKS5 username/password pair** and the inclusive port range. Every SOCKS5 listener created by this policy uses the same pair; credentials are not generated separately per service or per user. To change them, the administrator edits `/etc/singbox-H/socks-defaults.sh`. The example port range is 20000-29999. Do not commit production credentials to Git. Protect the file with owner `root:root` and mode `0600`. The port allocator stores allocations under
-`/var/lib/singbox-H` with a private state file and an exclusive flock.
+配置文件包含一个管理员自定义的全局 SOCKS5 用户名/密码，以及端口分配起止范围。所有由此流程创建的 SOCKS5 服务共用该凭据，不为每个服务随机生成不同账号。生产凭据不得提交到 Git；配置文件应归属 root:root，权限为 0600。
 
-## Port allocation helper
+端口注册表保存在 /var/lib/singbox-H 下，目录权限为 0700，状态文件权限为 0600。分配器按 service ID 保持端口稳定，跳过已分配或当前无法绑定的端口。释放端口必须显式执行：
 
-```bash
-sudo install -d -m 0700 /var/lib/singbox-H
-sudo bash -c 'source /etc/singbox-H/socks-defaults.sh && python3 scripts/singbox-H-socks-port-allocator.py allocate --state-file "$SOCKS_PORT_STATE_FILE" --service-id customer-001 --start "$SOCKS_PORT_START" --end "$SOCKS_PORT_END" --listen-address "$SOCKS_LISTEN_ADDRESS"'
-```
+    sudo python3 scripts/singbox-H-socks-port-allocator.py release --state-file /var/lib/singbox-H/socks-ports.json --service-id customer-001
 
-The allocator is deterministic per service ID, skips ports already allocated
-in its registry and ports that cannot be bound at allocation time, and serializes
-concurrent allocator invocations. Releasing an allocation is explicit:
+## 首次开通
 
-```bash
-python3 scripts/singbox-H-socks-port-allocator.py release --state-file /var/lib/singbox-H/socks-ports.json --service-id customer-001
-```
+    sudo python3 scripts/singbox-H-socks-provision.py --service-id customer-001 --server proxy.example.com
 
-## Shared transaction lock descriptor (integration primitive)
+当前只允许在 sing-box 配置不存在或为空时执行，避免覆盖已有代理服务。它会创建一个 SOCKS5 监听，使用全局凭据和自动分配的端口；不会询问管理员输入协议、端口、用户名或密码。现阶段仍是首次 bootstrap，不支持向已有配置追加多个服务，也不支持多服务 CRUD。
 
-The allocator accepts an inherited lock descriptor. The SOCKS5 provisioner now
-opens and holds the same `/var/lib/singbox-H/apply.lock` used by the core, then
-passes that descriptor to allocation and the core apply process. The lock remains
-held by the provisioner through client export publication:
+## 最小事务与失败处理
 
-```bash
-# Example only: FD 9 must already refer to the coordinator's locked apply.lock.
-python3 scripts/singbox-H-socks-port-allocator.py allocate \\
-  --state-file /var/lib/singbox-H/socks-ports.json \\
-  --service-id customer-001 --start 20000 --end 29999 \\
-  --listen-address 0.0.0.0 --lock-fd 9
-```
+该流程只保留必要的安全边界，不再维护额外的 journal、snapshot、recovery-audit 或恢复续跑状态机：
 
-The descriptor must be inherited by each child process. The allocator validates
-that it references a regular file and does not close it. `singbox-H.sh` validates
-the inherited descriptor and joins the same flock/open-file-description instead
-of opening a second lock. The provisioner owns the descriptor and releases it only
-after export has finished.
+1. 获取与 singbox-H 核心共用的 apply.lock，锁覆盖端口分配、配置应用和客户端文件发布。
+2. 分配端口并生成临时模型文件。
+3. 调用 singbox-H.sh 的 JSON 配置应用流程。核心负责配置校验、变更前备份、网络/systemd 资源应用和失败回滚。
+4. 如果核心应用失败，只释放本次新建的端口分配；原有稳定分配不被删除。
+5. 核心应用成功后保留端口分配，再由客户端导出器在私有临时目录生成文件，并以原子目录发布方式替换目标导出目录。
 
-**Current transaction boundary:** the shared apply lock serializes the full
-single-service bootstrap. The allocator preserves pre-existing stable allocations
-when an attempted apply fails. Client export now stages all four artifacts in a
-private sibling directory and publishes the directory as one generation; if the
-publish step fails, the previous export directory is restored. The core still
-commits its configuration transaction before export, so an export failure after a
-successful apply retains the active listener and allocation for recovery rather
-than claiming a cross-subsystem rollback. Multi-service CRUD remains disabled.
+如果核心应用失败，配置由核心事务恢复，且本次新分配端口会释放。如果客户端导出失败，服务已经生效，因此监听和端口分配会保留；导出器不会发布半成品。管理员可以重新执行下面的导出命令，不需要运行恢复审计或恢复执行器：
 
-## Managed bootstrap command
+    sudo bash -c 'source /etc/singbox-H/socks-defaults.sh && SOCKS_USERNAME="$SOCKS_USERNAME" SOCKS_PASSWORD="$SOCKS_PASSWORD" python3 scripts/singbox-H-socks-client-export.py --server-config /etc/singbox-H/config.json --server proxy.example.com --port 20000 --output-dir /var/lib/singbox-H/client-export/customer-001'
 
-The first managed SOCKS5 bootstrap command connects the global defaults, stable
-port allocator, existing JSON model/apply transaction, and client exporter:
+上例中的端口应替换为该 service ID 在端口注册表中的实际分配端口。导出文件权限为 0600，导出目录权限为 0700。导出器会验证配置中的 SOCKS5 凭据与全局凭据一致，并拒绝通过符号链接写入目标目录。
 
-```bash
-sudo python3 scripts/singbox-H-socks-provision.py --service-id customer-001 --server proxy.example.com
-```
+## 并发与资源安全
 
-The command reads the protected defaults file, allocates a stable port, invokes
-the existing `singbox-H.sh --config-json` transaction, and exports client files
-only after that command reports a successful apply. It does not ask for protocol,
-port, username, or password.
+- provisioner、端口分配器和 singbox-H 核心共用同一个 apply.lock，避免并发配置修改和端口冲突。
+- 端口注册表只记录 service ID 与端口，不记录密码。
+- 核心配置应用仍保留锁、配置验证、备份、原子替换和失败回滚；本次精简只移除外围重复的事务日志/快照层。
+- 导出器使用 staging 目录和原子发布；发布失败时保留上一代导出文件。
+- 现有非空配置会被拒绝，不会静默覆盖。
 
-**Important current boundary:** this is an initial bootstrap only. To prevent
-data loss, it refuses to run when the existing sing-box config is non-empty.
-It currently creates one SOCKS5 listener with direct outbound; it does not yet
-append to or manage multiple existing services. If client export fails after a
-successful server apply, the listener and allocation are retained for recovery
-rather than silently releasing a live port.
+## 服务库存审计
 
-The Chinese manager exposes this as menu item 12. The bootstrap also sets a
-guard checked only after the main controller has acquired its apply lock, closing
-the check-then-apply race with another config writer. The allocator now participates in the same apply lock as the core. Allocation-state
-and client-export snapshot/commit/rollback still need to be added before enabling
-multi-service create/update/delete.
+库存命令比较端口分配注册表与当前 sing-box JSON 中的 SOCKS 监听，报告缺失监听、重复/歧义监听和未登记的 SOCKS 监听。该命令只读，不打印凭据，也不自动修复：
 
-## Durable provisioning transaction journal
+    sudo python3 scripts/singbox-H-socks-inventory.py
+    sudo python3 scripts/singbox-H-socks-inventory.py --strict
 
-Every managed bootstrap now writes a secret-free transaction record under
-`/var/lib/singbox-H/transactions` (or the selected `--state-dir`). Each record
-is atomically replaced, fsynced, stored with mode `0600` in a mode `0700`
-directory, and records only the service ID, transaction ID, timestamps, and
-phase history. It never stores SOCKS usernames, passwords, or client artifacts.
+端口匹配只能证明存在对应监听，不能证明凭据或出口策略正确。
 
-The successful phase sequence is:
+## 后续边界
 
-`prepared -> allocated -> core_applied -> exports_published -> committed`
-
-If core apply fails, the provisioner releases only an allocation created by
-that attempt and records `rolled_back`. If the core apply succeeds but export
-fails, the active listener and allocation are retained and the journal records
-`recovery_required`; this is intentional because removing the allocation
-would orphan a live listener.
-
-Inspect transaction records:
-
-```bash
-sudo python3 scripts/singbox-H-socks-transaction-journal.py list
-sudo python3 scripts/singbox-H-socks-transaction-journal.py show --transaction-id <32-hex-id>
-```
-
-## Pre-transaction snapshots and recovery inspection
-
-Before allocating a port or applying configuration, the provisioner now snapshots
-three artifacts: the active sing-box config, SOCKS5 allocation registry, and
-the selected service's client-export directory. Snapshot copies are stored below
-`/var/lib/singbox-H/transactions/<transaction-id>.snapshots`; the snapshot
-directory is mode `0700` and copied files are mode `0600`. Symlink sources,
-symlinks inside export directories, and non-regular files are rejected.
-
-The journal stores only snapshot metadata and the manifest path. The manifest
-contains original paths, file hashes, and original permission bits; the snapshot
-copies preserve the pre-transaction bytes. After allocation, the journal also
-stores a secret-free service-scoped allocator delta: the service ID, registry
-path, prior port (or null), and allocated port. This is enough to identify the
-single service entry that the transaction intended to change, without recording
-credentials or copying the full registry into the journal. To inspect whether
-the live artifacts have changed since the snapshot and whether backup copies
-remain intact:
-
-```bash
-sudo python3 scripts/singbox-H-socks-transaction-snapshot.py inspect \
-  --manifest /var/lib/singbox-H/transactions/<transaction-id>.snapshots/manifest.json
-```
-
-Inspection is read-only. It reports `unchanged`, `changed_or_missing`,
-`created_since_snapshot`, or `still_missing`, together with snapshot integrity.
-It does not restore files automatically: restoration is intentionally withheld
-until a guarded recovery workflow can verify that the current live state still
-belongs to the interrupted transaction.
-
-**Recovery limitation:** the journal makes interrupted transaction state visible
-and auditable; it does not yet restore config/allocator/export snapshots
-automatically. A process or host crash can leave a non-terminal phase that
-requires operator review. Snapshot-backed automated recovery is the next
-transaction milestone and is required before multi-service CRUD is enabled.
-
-## Read-only interrupted-transaction recovery assessment
-
-The recovery audit command evaluates a non-terminal transaction without changing
-configuration, allocations, exports, journal phases, or service state:
-
-```bash
-sudo python3 scripts/singbox-H-socks-transaction-recovery-audit.py \
-  --journal-dir /var/lib/singbox-H/transactions \
-  --transaction-id <32-hex-id>
-```
-
-Possible decisions:
-
-- `terminal_no_recovery`: the journal is already `committed` or
-  `rolled_back`; no recovery action is indicated.
-- `manual_review_required`: the snapshot is readable and intact, but the
-  transaction cannot safely be restored automatically.
-- `blocked_snapshot_corrupt`: one or more snapshot copies failed integrity
-  verification; do not attempt restoration from this snapshot.
-
-The audit rejects symlinks in journal/snapshot paths, non-regular snapshot
-artifacts, manifest paths outside the transaction's private snapshot directory,
-and backup paths that escape that directory. It reports whether live artifacts
-still match their pre-transaction snapshots.
-
-**Ownership checkpoints:** the provisioner now records secret-free SHA256
-fingerprints for the active config, allocator registry, and service export
-directory immediately after the `allocated`, `core_applied`, and
-`exports_published` phases. The recovery audit compares the latest checkpoint
-with the current live artifacts and reports `ownership_verified`,
-`latest_checkpoint_phase`, and `ownership_conflicts`. If a file changed after
-the last checkpoint, it is reported as a conflict. A crash between a mutation
-and its checkpoint deliberately leaves that phase without an ownership proof.
-
-The allocator module also exposes a compare-and-swap helper,
-`compare_and_restore_service(...)`, which can restore or remove only one service
-entry if its current value still equals the expected transaction value. It
-preserves unrelated allocations, rejects port reuse collisions, and supports
-idempotent retries. This helper is a tested primitive only; the recovery audit
-does not call it and no operator-facing restore command is enabled yet.
-
-**Important safety boundary:** this command remains deliberately read-only.
-Ownership fingerprints and the service-scoped allocation delta help identify
-later changes and the exact registry entry affected by this transaction.
-However, the config and export restore executor, cross-artifact rollback
-ordering, and crash-safe restore journal transitions are not yet implemented.
-Therefore, even a matching checkpoint and allocator delta do not authorize
-restoring snapshots. No `restore`, `rollback`,
-or service reload is performed. A future recovery executor must revalidate
-the config/export ownership fingerprints and service allocation delta under the
-shared apply lock immediately before any atomic replacement.
-
-## Client configuration export
-
-After the server config contains the SOCKS listener and matching global
-credentials, export client files. The exporter receives the current global
-username/password from the protected defaults file through environment variables
-so they do not appear in process arguments:
-
-```bash
-sudo bash -c 'source /etc/singbox-H/socks-defaults.sh && SOCKS_USERNAME="$SOCKS_USERNAME" SOCKS_PASSWORD="$SOCKS_PASSWORD" python3 scripts/singbox-H-socks-client-export.py --server-config /etc/singbox-H/config.json --server proxy.example.com --output-dir /var/lib/singbox-H/client-export/customer-001'
-```
-
-The exporter produces sing-box JSON, compatible Mihomo YAML, a SOCKS5 URI, and
-a base64 subscription text file. All files are mode 0600 and the export directory
-is mode 0700. It refuses to export if the configured credentials do not match
-the selected server-side SOCKS listener. If the server config contains multiple
-SOCKS listeners, pass `--port` to select one.
-
-These are SOCKS5-specific outputs. Other protocols require their own format
-adapters and compatibility checks; no universal adapter is implied.
-
-## Integration status
-
-Current implementation includes tested helper primitives and a safe single-service bootstrap. The following work remains before full multi-service automatic provisioning is complete:
-
-- Extend the transaction coordinator with durable snapshots/journaling for config, allocator registry, and export generations so crash recovery can reconcile all three.
-- Add non-destructive merge/update/delete for multiple managed SOCKS5 listeners without replacing unrelated protocols.
-- Generate/rotate exports for every managed listener after successful validation and health checks; current atomic directory publication covers one service export generation.
-- Implement global credential rotation as one locked transaction: validate the
-  new pair, regenerate every managed SOCKS5 inbound, validate/apply, then rebuild
-  all client artifacts; restore the prior defaults/config/exports on failure.
-- Provide a safe admin command to rotate the shared global credentials and
-  invalidate/reissue affected client artifacts.
-\n## Read-only service inventory\n\nThe inventory command compares the persistent port-allocation registry with SOCKS listeners in the active sing-box JSON config. It reports registered services, missing listeners, duplicate/ambiguous listeners, and SOCKS listeners that are not represented in the registry. It never prints credentials and never modifies either input file.\n\n```bash\nsudo python3 scripts/singbox-H-socks-inventory.py\n# Return exit status 1 when drift is found (suitable for monitoring/CI):\nsudo python3 scripts/singbox-H-socks-inventory.py --strict\n```\n\nThis is an audit/diagnostic primitive, not create/update/delete support. A matching port is evidence of a listener, not proof that its credentials or outbound policy are correct. It intentionally does not repair drift or claim transactional consistency; the unified apply/allocator transaction remains a prerequisite for service lifecycle mutations.\n
+多服务 create/update/delete 暂未开放。启用前必须先完成统一 services 清单、多协议并行监听、每个服务独立端口/认证/出口映射，以及整组配置的原子应用和回滚测试。WireGuard 兼容功能不属于 SOCKS5 bootstrap 流程。
