@@ -6,6 +6,8 @@ on:
     paths:
       - 'README.md'
       - 'singbox-H.sh'
+      - 'docs/singbox-H-完整架构与操作手册.md'
+      - 'docs/精简架构执行台账.md'
       - 'singbox-H-manager.sh'
       - 'docs/singbox-H-中文交互管理.md'
       - 'docs/singbox-H-python-renderer.md'
@@ -62,6 +64,8 @@ on:
       - 'tests/integration/test-singbox-H-netns-egress.sh'
       - 'tests/test-singbox-H-config-model.py'
       - 'singbox-H.sh'
+      - 'docs/singbox-H-完整架构与操作手册.md'
+      - 'docs/精简架构执行台账.md'
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
       - 'tests/test-singbox-H-status.sh'
