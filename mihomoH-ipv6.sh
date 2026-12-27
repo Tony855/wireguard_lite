@@ -986,6 +986,7 @@ restore_mihomo_transaction() {
 # 6. 主配置逻辑
 # ==========================================
 # Serialize every configuration apply and uninstall transaction across script processes.
+# The subshell owns FD 9 so the kernel releases the lock on every return/exit path.
 with_mihomo_transaction_lock() {
     local lock_dir="$EGRESS_STATE_DIR/transactions" lock_file
     command -v flock >/dev/null 2>&1 || {
