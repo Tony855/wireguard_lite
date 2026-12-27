@@ -1766,6 +1766,11 @@ PY
 }
 main(){
  if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
+ if [[ "${1:-}" == --migrate-v1-json ]]; then
+   [[ $# -eq 4 && -f "$2" ]] || die "Usage: $0 --migrate-v1-json V1_FILE OUTPUT_V2_FILE SERVICE_ID"
+   migrate_v1_json "$2" "$3" "$4"
+   return $?
+ fi
  if [[ "${1:-}" == --validate-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --validate-json FILE"
    need python3; need jq
@@ -1837,8 +1842,12 @@ main(){
    EGRESS_IPV6=$(jq -r '.egress.ipv6_addresses | join(",")' <<<"$normalized_model")
    PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
    export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
-   main --model-json < <(printf '%s' "$normalized_model")
-   return
+   if main --model-json < <(printf '%s' "$normalized_model"); then
+     rm -f -- "$STATE_DIR/services-v2.json"
+     return 0
+   else
+     return $?
+   fi
  fi
  case "${1:-}" in
    --version) echo "$VERSION"; return;;
