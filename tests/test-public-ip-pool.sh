@@ -35,12 +35,13 @@ wg_ip_pool_release wg1 203.0.113.11
 # A legacy shared-mode file with cross-interface duplicates must fail closed.
 printf '%s\n' '203.0.113.10' >> "$WG_IP_POOL_DIR/wg2/used_ips.txt"
 printf 'shared\n' > "$WG_IP_POOL_DIR/allocation_mode.conf"
-if wg_ip_pool_init 2>/dev/null; then
-  echo "legacy shared mode with duplicate owners was silently accepted" >&2; exit 1
+if wg_ip_pool_allocate wg3 2>/dev/null; then
+  echo "allocation continued while shared mode contained duplicate owners" >&2; exit 1
 fi
+# Release remains available during recovery, even while allocation is blocked.
 wg_ip_pool_release wg0 203.0.113.10
 wg_ip_pool_release wg2 203.0.113.10
-wg_ip_pool_init
+[[ "$(wg_ip_pool_allocate wg3)" == 203.0.113.10 ]]
 [[ "$(wg_ip_pool_current_mode)" == exclusive ]]
 if wg_ip_pool_reserve wg0 999.999.999.999 2>/dev/null; then
   echo "invalid IPv4 address accepted" >&2; exit 1
