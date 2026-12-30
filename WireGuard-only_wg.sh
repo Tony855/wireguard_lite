@@ -242,10 +242,17 @@ EOF
         return 0
     fi
     local rollback_ok=1
-    systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null || rollback_ok=0
-    if systemctl is-active --quiet "wg-quick@$FIXED_IFACE"; then rollback_ok=0; fi
-    wg_iface_snat_remove "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || rollback_ok=0
-    wg_iface_snat_flush_conntrack "$SUBNET" || rollback_ok=0
+    if ! systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null ||
+       systemctl is-active --quiet "wg-quick@$FIXED_IFACE"; then
+        rollback_ok=0
+    fi
+    # Never tear down NAT or conntrack while the interface service may still run.
+    if (( rollback_ok )); then
+        wg_iface_snat_remove "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || rollback_ok=0
+    fi
+    if (( rollback_ok )); then
+        wg_iface_snat_flush_conntrack "$SUBNET" || rollback_ok=0
+    fi
     if (( rollback_ok )); then
         systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null || rollback_ok=0
     fi
