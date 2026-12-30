@@ -406,6 +406,46 @@ SOCKS_PORT_STATE_FILE={port_state}
         empty_inventory = self.run_socks(["--socks-inventory-v2"])
         self.assertEqual(empty_inventory.returncode, 0, empty_inventory.stdout + empty_inventory.stderr)
         self.assertEqual(json.loads(empty_inventory.stdout)["services"], [])
+    def test_uninstall_preserves_egress_ownership_when_cleanup_is_unavailable_or_fails(self):
+        state_dir = self.root / "var" / "lib" / "singbox-H"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        owned_file = state_dir / "egress-owned.tsv"
+        egress_script = self.root / "usr" / "local" / "libexec" / "singbox-H-egress"
+        egress_script.parent.mkdir(parents=True, exist_ok=True)
+        for mode in ("missing-runtime", "cleanup-failure"):
+            with self.subTest(mode=mode):
+                owned_file.write_text("4|5898240|59000|19000|192.0.2.1|eth0|1.1.1.1|service:alpha\\n")
+                if mode == "cleanup-failure":
+                    egress_script.write_text("#!/usr/bin/env bash\\nexit 23\\n")
+                    egress_script.chmod(0o700)
+                else:
+                    egress_script.unlink(missing_ok=True)
+                env = self.env.copy()
+                env.update({
+                    "SINGBOX_H_TEST_MODE": "1",
+                    "SINGBOX_H_TEST_ROOT": str(self.root),
+                    "SINGBOX_H_BIN": str(self.root / "usr" / "local" / "bin" / "singbox-H"),
+                    "SINGBOX_H_CONFIG_DIR": str(self.root / "etc" / "singbox-H"),
+                    "SINGBOX_H_CONFIG_FILE": str(self.root / "etc" / "singbox-H" / "config.json"),
+                    "SINGBOX_H_SERVICE_FILE": str(self.root / "systemd" / "singbox-H.service"),
+                    "SINGBOX_H_EGRESS_SCRIPT": str(egress_script),
+                    "SINGBOX_H_EGRESS_SERVICE_FILE": str(self.root / "systemd" / "singbox-H-egress.service"),
+                    "SINGBOX_H_EGRESS_TIMER_FILE": str(self.root / "systemd" / "singbox-H-egress.timer"),
+                    "SINGBOX_H_STATE_DIR": str(state_dir),
+                    "SINGBOX_H_LOG_DIR": str(self.root / "var" / "log" / "singbox-H"),
+                })
+                result = subprocess.run(
+                    ["bash", str(SCRIPT), "uninstall"], input="YES\\n",
+                    text=True, capture_output=True, env=env, timeout=30,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(owned_file.is_file(), result.stdout + result.stderr)
+                self.assertIn("cleanup", result.stderr.lower())
+                if mode == "cleanup-failure":
+                    self.assertTrue(egress_script.is_file())
+                else:
+                    self.assertFalse(egress_script.exists())
+
     def test_unsupported_protocol_is_rejected(self):
         self.write_model([service("alpha", "snell", 21080)])
         result = self.run_script("--preview-json")
