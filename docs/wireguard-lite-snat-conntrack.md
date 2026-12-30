@@ -62,6 +62,7 @@ Conntrack is the connection-state and NAT mapping database. For an outbound flow
 CI includes:
 - nftables batch generation, atomic table ownership, idempotent configuration hooks, and interface-specific deletion tests;
 - network-namespace packet forwarding, distinct per-interface SNAT addresses, Conntrack reverse-NAT return path, and selective cleanup;
+- a later third-party `forward` base chain with `policy drop`, proving that its drop overrides this manager's accept verdict until explicit allows are added to the authoritative firewall chain;
 - public-IP pool allocation and ownership tests;
 - legacy client metadata removal tests;
 - Bash syntax and ShellCheck diagnostics.
