@@ -251,7 +251,6 @@ EOF
     return 1
 )
 
-# ...（后续函数 add_client、delete_client、delete_interface 等保持不变，请直接参考用户原始代码）
 
 add_client() (
     local client_name client_ip client_private client_public client_preshared client_dns
