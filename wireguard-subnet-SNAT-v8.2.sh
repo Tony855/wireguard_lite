@@ -1173,8 +1173,9 @@ assert_downstream_ip_owned() {
 }
 
 # Validate the operator-approved SNAT pool and all persisted mappings before
-# touching live firewall rules. Pool entries are canonical, unique IPv4s;
-# the reserved server address must be a member; each public IP may map once.
+# touching live firewall rules. Runtime callers require the reserved server
+# address; first-install recovery may temporarily omit it while selecting one.
+# Pool entries are canonical, unique IPv4s; each public IP may map only once.
 validate_public_ip_state() {
     local config_root="${1:-$CONFIG_DIR}" pool_file="${2:-$PUBLIC_IP_FILE}" reserved_file="${3:-$RESERVED_IP_FILE}"
     local require_reserved="${4:-0}"
@@ -2157,6 +2158,10 @@ nft_chain_rules_match_expected() {
 health_check_impl() {
     printf '\n%s===== nftables 健康检查 =====%s\n' "$C_BLU" "$C_RST"
     local issues=0 wan forward_chain_dump input_chain_dump postrouting_chain_dump
+    validate_public_ip_state "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" 1 || {
+        warn "公网 IP 池或服务器保留地址状态不完整"
+        issues=$((issues + 1))
+    }
     wan=$(get_wan_iface)
     [ -n "$wan" ] || { warn "未找到默认 WAN 接口"; issues=$((issues + 1)); }
 
