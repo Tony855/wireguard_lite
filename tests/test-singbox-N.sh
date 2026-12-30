@@ -350,7 +350,7 @@ EGRESS_ADDRS=("2001:db8::10" "2001:db8::11")
 write_egress_script 2
 grep -Fq 'ip -6 route replace default via 2001:db8::1 dev eth0 src 2001:db8::10 onlink table 4096' "$EGRESS_SCRIPT"
 grep -Fq 'ip -6 route replace default via 2001:db8::1 dev eth0 src 2001:db8::11 onlink table 4097' "$EGRESS_SCRIPT"
-[[ "$(grep -c 'ip -6 rule add fwmark' "$EGRESS_SCRIPT")" -eq 2 ]]
+[[ "$(grep -cE 'ip -6 rule add fwmark [0-9]+ table [0-9]+ priority' "$EGRESS_SCRIPT")" -eq 2 ]]
 [[ "$(grep -c 'ip -6 rule add fwmark .* prohibit' "$EGRESS_SCRIPT")" -eq 2 ]]
 grep -Fq 'ip -6 rule add fwmark 4096 prohibit priority 11000' "$EGRESS_SCRIPT"
 grep -Fq 'ip -6 rule add fwmark 4097 prohibit priority 11001' "$EGRESS_SCRIPT"
