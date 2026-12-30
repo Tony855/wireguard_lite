@@ -467,7 +467,7 @@ generate_singbox_config() {
             '. + [{inbound:[$inbound],action:"route",outbound:$outbound}]' <<<"$route_rules")
     done
 
-    outbounds=$(jq -c '. + [{type:"direct",tag:"DNS-DIRECT"}]' <<<"$outbounds")
+    outbounds=$(jq -c --arg iface "$EGRESS_DEV" '. + [{type:"direct",tag:"DNS-DIRECT",bind_interface:$iface}]' <<<"$outbounds")
     if [[ "$OUTBOUND_IP_VERSION" == ipv6 ]]; then
         route_rules=$(jq -c '[{ip_version:4,action:"reject"}] + .' <<<"$route_rules")
         dns_servers=$(jq -n '[{type:"udp",tag:"upstream",server:"2001:4860:4860::8888",server_port:53,detour:"DNS-DIRECT"},{type:"udp",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:53,detour:"DNS-DIRECT"}]')
