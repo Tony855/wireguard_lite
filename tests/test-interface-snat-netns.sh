@@ -22,8 +22,8 @@ CLIENT0_NS="wglt-c0-$suffix"
 CLIENT1_NS="wglt-c1-$suffix"
 WAN_NS="wglt-w-$suffix"
 cleanup() {
-  wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 wan0 2>/dev/null || true
-  wg_iface_snat_remove wg1 10.21.0.0/24 203.0.113.11 wan0 2>/dev/null || true
+  ip netns exec "$ROUTER_NS" nft delete table inet "$(wg_nft_table_name wg0)" 2>/dev/null || true
+  ip netns exec "$ROUTER_NS" nft delete table inet "$(wg_nft_table_name wg1)" 2>/dev/null || true
   ip netns del "$CLIENT0_NS" 2>/dev/null || true
   ip netns del "$CLIENT1_NS" 2>/dev/null || true
   ip netns del "$ROUTER_NS" 2>/dev/null || true
