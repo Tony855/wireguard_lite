@@ -63,6 +63,15 @@ EGRESS_GW=""
 EGRESS_ADDRS=("2001:db8::10")
 write_egress_script 1
 grep -Fq 'ip -6 rule add fwmark 4096 table 4096 priority 1000' "$EGRESS_SCRIPT"
+# Legacy generated scripts without MANAGED_MARK comments are still recognized
+# through their explicit rule-deletion lines during upgrade and cleanup.
+printf '%s\\n' '#!/usr/bin/env bash' \
+  'ip -6 rule del fwmark 4096 table 4096 2>/dev/null || true' \
+  'ip -6 route flush table 4096 2>/dev/null || true' > "$EGRESS_SCRIPT"
+EGRESS_ADDRS=("2001:db8::10")
+write_egress_script 1
+grep -Fq 'ip -6 rule del fwmark 4096 table 4096' "$EGRESS_SCRIPT"
+grep -Fq '# MANAGED_MARK: 4096' "$EGRESS_SCRIPT"
 # Cleanup only touches marks extracted from this script, never sweeps 1000 arbitrary marks.
 cleanup_calls="$tmp/cleanup-calls"
 ip(){ printf '%s\\n' "$*" >> "$cleanup_calls"; }
