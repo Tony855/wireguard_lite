@@ -5,12 +5,16 @@ if [[ "$EUID" -ne 0 ]]; then
   echo "run as root" >&2
   exit 77
 fi
-for command_name in ip iptables conntrack ping; do
+for command_name in ip nft conntrack ping; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "missing required command: $command_name" >&2
     exit 77
   }
 done
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/lib/public-ip-pool.sh"
+source "$ROOT/lib/interface-snat.sh"
 
 suffix="$$"
 ROUTER_NS="wglt-r-$suffix"
@@ -18,6 +22,8 @@ CLIENT0_NS="wglt-c0-$suffix"
 CLIENT1_NS="wglt-c1-$suffix"
 WAN_NS="wglt-w-$suffix"
 cleanup() {
+  wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 wan0 2>/dev/null || true
+  wg_iface_snat_remove wg1 10.21.0.0/24 203.0.113.11 wan0 2>/dev/null || true
   ip netns del "$CLIENT0_NS" 2>/dev/null || true
   ip netns del "$CLIENT1_NS" 2>/dev/null || true
   ip netns del "$ROUTER_NS" 2>/dev/null || true
@@ -63,12 +69,9 @@ ip -n "$WAN_NS" route add 203.0.113.10/32 via 198.51.100.2
 ip -n "$WAN_NS" route add 203.0.113.11/32 via 198.51.100.2
 ip netns exec "$ROUTER_NS" sysctl -qw net.ipv4.ip_forward=1
 ip netns exec "$ROUTER_NS" sysctl -qw net.ipv4.conf.all.rp_filter=0
-ip netns exec "$ROUTER_NS" iptables -P FORWARD DROP
 
-source "$(cd "$(dirname "$0")/.." && pwd)/lib/public-ip-pool.sh"
-source "$(cd "$(dirname "$0")/.." && pwd)/lib/interface-snat.sh"
-iptables() { ip netns exec "$ROUTER_NS" iptables "$@"; }
-conntrack() { ip netns exec "$ROUTER_NS" conntrack "$@"; }
+nft() { ip netns exec "$ROUTER_NS" command nft "$@"; }
+conntrack() { ip netns exec "$ROUTER_NS" command conntrack "$@"; }
 
 wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 wan0
 wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 wan0
@@ -86,11 +89,11 @@ entries="$(conntrack -L -p icmp 2>/dev/null)"
 ! grep -q 'src=10.20.0.2' <<< "$entries"
 grep -q 'dst=203.0.113.11' <<< "$entries"
 
-# Removing one interface must preserve the other interface's SNAT rule and traffic.
-wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 wan0
-rules="$(iptables -t nat -S POSTROUTING)"
-! grep -q -- '--to-source 203.0.113.10' <<< "$rules"
-grep -q -- '--to-source 203.0.113.11' <<< "$rules"
+# Removing one interface must preserve the other interface's SNAT table and traffic.
+wg_iface_snat_remove wg0
+rules="$(nft list ruleset)"
+! grep -q 'snat to 203.0.113.10' <<< "$rules"
+grep -q 'snat to 203.0.113.11' <<< "$rules"
 ip netns exec "$CLIENT1_NS" ping -c 2 -W 2 198.51.100.1 >/dev/null
 
-echo "interface SNAT + conntrack network namespace tests passed"
+echo "native nftables interface SNAT + conntrack network namespace tests passed"
