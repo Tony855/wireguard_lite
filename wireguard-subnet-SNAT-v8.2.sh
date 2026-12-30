@@ -1584,7 +1584,6 @@ restart_interface_impl() {
     fi
 
     enabled_before=$(systemctl is-enabled "wg-quick@${iface}" 2>/dev/null || true)
-    [ "$active_before" = active ] || active_before=inactive
     [ "$enabled_before" = enabled ] && enabled_before_flag=1
 
     info "重启接口 $iface..."
