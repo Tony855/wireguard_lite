@@ -94,7 +94,13 @@ grep -q 'dst=203.0.113.11' <<< "$entries"
 wg_iface_snat_remove wg0
 rules="$(nft list ruleset)"
 ! grep -q 'snat to 203.0.113.10' <<< "$rules"
-grep -q 'snat to 203.0.113.11' <<< "$rules"
+grep -q 'snat to 203.0.113.11' <<< "$rules" || {
+  echo "DEBUG nft tables after removing wg0:" >&2
+  nft list tables >&2 || true
+  echo "DEBUG nft ruleset:" >&2
+  printf '%s\\n' "$rules" >&2
+  exit 1
+}
 ip netns exec "$CLIENT1_NS" ping -c 2 -W 2 198.51.100.1 >/dev/null
 
 echo "native nftables interface SNAT + conntrack network namespace tests passed"
