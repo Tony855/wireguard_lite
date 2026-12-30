@@ -25,6 +25,7 @@ WAN_NS="wglt-w-$suffix"
 cleanup() {
   ip netns exec "$ROUTER_NS" nft delete table inet "$(wg_nft_table_name wg0)" 2>/dev/null || true
   ip netns exec "$ROUTER_NS" nft delete table inet "$(wg_nft_table_name wg1)" 2>/dev/null || true
+  ip netns exec "$ROUTER_NS" nft delete table inet firewall_test 2>/dev/null || true
   ip netns del "$CLIENT0_NS" 2>/dev/null || true
   ip netns del "$CLIENT1_NS" 2>/dev/null || true
   ip netns del "$ROUTER_NS" 2>/dev/null || true
@@ -76,6 +77,20 @@ conntrack() { ip netns exec "$ROUTER_NS" conntrack "$@"; }
 
 wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 wan0
 wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 wan0
+
+# A later third-party base chain with policy drop overrides this manager's
+# accept verdict. This models UFW/firewalld/custom authoritative firewall policy.
+nft add table inet firewall_test
+nft add chain inet firewall_test forward '{ type filter hook forward priority filter + 10; policy drop; }'
+if ip netns exec "$CLIENT0_NS" ping -c 1 -W 1 198.51.100.1 >/dev/null 2>&1; then
+  echo "expected later default-drop base chain to block forwarding" >&2
+  exit 1
+fi
+# Explicitly permit WireGuard flows in the authoritative firewall chain.
+nft add rule inet firewall_test forward iifname "wg0" oifname "wan0" ip saddr 10.20.0.0/24 ct state new,established,related accept
+nft add rule inet firewall_test forward iifname "wan0" oifname "wg0" ip daddr 10.20.0.0/24 ct state established,related accept
+nft add rule inet firewall_test forward iifname "wg1" oifname "wan0" ip saddr 10.21.0.0/24 ct state new,established,related accept
+nft add rule inet firewall_test forward iifname "wan0" oifname "wg1" ip daddr 10.21.0.0/24 ct state established,related accept
 
 ip netns exec "$CLIENT0_NS" ping -c 2 -W 2 198.51.100.1 >/dev/null
 ip netns exec "$CLIENT1_NS" ping -c 2 -W 2 198.51.100.1 >/dev/null
