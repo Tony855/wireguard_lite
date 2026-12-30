@@ -675,67 +675,79 @@ generate_singbox_config() {
         log_error "Sing-box JSON 配置生成失败，保留现有配置"
         return 1
     fi
-    # Merge generated protocol/port objects into the existing live config.
-    # Existing ports and unrelated settings survive; only matching inbound tags
-    # and their corresponding route rules are replaced.
+    # Merge by stable port identity. Preserve unrelated inbound/outbound/DNS/route
+    # objects, replace only ports requested by this run, and rebuild the selector
+    # from all retained + newly generated egresses.
     if [[ -f "$CONFIG_FILE" ]]; then
         local merged_tmp
         merged_tmp=$(mktemp "$CONFIG_DIR/.config-merged.XXXXXX") || { rm -f "$config_tmp"; return 1; }
         if ! jq -s '
           .[0] as $old | .[1] as $new |
-          ($new.inbounds | map(.tag)) as $replace_tags |
+          ($new.inbounds // [] | map(.tag)) as $replace_inbound_tags |
+          ($new.inbounds // [] | map("EGRESS-" + (.listen_port|tostring))) as $replace_egress_tags |
           ([
-            ($old.inbounds // [])[] | select((.tag as $t | $replace_tags | index($t)) == null)
+            ($old.inbounds // [])[] |
+            select((.tag as $tag | $replace_inbound_tags | index($tag)) == null)
           ] + ($new.inbounds // [])) as $inbounds |
           ([
             ($old.outbounds // [])[] |
             select(
-              ((.tag // "") | startswith("EGRESS-") | not) and
+              ((.tag // "") as $tag | $replace_egress_tags | index($tag)) == null and
               ((.tag // "") != "DNS-DIRECT") and
               ((.tag // "") != "PROXY")
             )
-          ] +
-          ([
+          ] + [
             ($new.outbounds // [])[] |
             select((.tag // "") | startswith("EGRESS-"))
-          ]) +
-          ([
+          ] + [
             ($new.outbounds // [])[] |
             select((.tag // "") == "DNS-DIRECT")
-          ]) +
-          [{
+          ]) as $base_outbounds |
+          ([
+            ($old.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .outbounds[]?
+          ] + [
+            ($new.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .outbounds[]?
+          ] | unique) as $selector_members |
+          ([
+            ($old.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .default
+          ][0] // null) as $old_default |
+          ([
+            ($new.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .default
+          ][0] // null) as $new_default |
+          ($base_outbounds + [{
             type:"selector", tag:"PROXY",
-            outbounds:(
-              ([
-                ($old.outbounds // [])[] |
-                select((.tag // "") | startswith("EGRESS-")) | .tag
-              ] + [
-                ($new.outbounds // [])[] |
-                select((.tag // "") | startswith("EGRESS-")) | .tag
-              ] | unique)
-            ),
-            default:(
-              ([
-                ($old.outbounds // [])[] |
-                select((.tag // "") | startswith("EGRESS-")) | .tag
-              ] + [
-                ($new.outbounds // [])[] |
-                select((.tag // "") | startswith("EGRESS-")) | .tag
-              ] | unique | .[0])
+            outbounds:$selector_members,
+            default:(if ($old_default != null and ($selector_members | index($old_default)) != null)
+                     then $old_default
+                     elif ($new_default != null and ($selector_members | index($new_default)) != null)
+                     then $new_default
+                     else $selector_members[0]
+                     end)
+          }] | unique_by(.tag)) as $outbounds |
+          ($old.dns.servers // []) as $old_dns_servers |
+          ($new.dns.servers // []) as $new_dns_servers |
+          ([
+            $old_dns_servers[] |
+            select((.tag as $tag | ($new_dns_servers | map(.tag)) | index($tag)) == null)
+          ] + $new_dns_servers) as $dns_servers |
+          ([
+            ($old.route.rules // [])[] |
+            select(
+              ([.inbound // []] | flatten |
+                any(. as $tag | $replace_inbound_tags | index($tag) != null)) | not
             )
-          }]) as $outbounds |
-          ($old.route.rules // []) as $old_rules |
-          ($new.route.rules // []) as $new_rules |
-          ($old_rules | map(select(
-            ([.inbound // []] | flatten | any(. as $tag | $replace_tags | index($tag) != null)) | not
-          ))) as $kept_rules |
+          ] + ($new.route.rules // []) | unique_by(tojson)) as $route_rules |
           $old + {
-            log: ($new.log // $old.log),
-            dns: ($new.dns // $old.dns),
+            log: ($old.log // {}) + ($new.log // {}),
+            dns: (($old.dns // {}) + ($new.dns // {}) + {servers:$dns_servers}),
             inbounds: $inbounds,
             outbounds: $outbounds,
             route: (($old.route // {}) + ($new.route // {}) + {
-              rules: ($kept_rules + $new_rules),
+              rules: $route_rules,
               final: "PROXY"
             })
           }
@@ -745,6 +757,21 @@ generate_singbox_config() {
             return 1
         fi
         mv -f "$merged_tmp" "$config_tmp" || { rm -f "$config_tmp" "$merged_tmp"; return 1; }
+    fi
+
+    # Reject malformed or internally inconsistent output before the atomic swap.
+    if ! jq -e '
+      (.inbounds // []) as $ins | (.outbounds // []) as $outs |
+      ([ $ins[].tag ] | length == (unique | length)) and
+      ([ $ins[].listen_port ] | length == (unique | length)) and
+      ([ $outs[].tag ] | length == (unique | length)) and
+      ([ $outs[] | select(.tag=="PROXY") | .outbounds[]? ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
+      ([ $outs[] | select(.tag=="PROXY") | .default ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
+      ([ (.route.rules // [])[] | .outbound? // empty ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null))
+    ' "$config_tmp" >/dev/null; then
+        rm -f "$config_tmp"
+        log_error "合并后的配置存在重复标签、重复监听端口或悬空出站引用；未替换现有配置"
+        return 1
     fi
 
     chmod 0640 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
