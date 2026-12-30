@@ -65,8 +65,8 @@ Proxy inbound protocols: SOCKS5, HTTP, VMess, Shadowsocks, VLESS,
 Trojan, AnyTLS, Hysteria2, TUIC. WireGuard is optional compatibility.
 
 Legacy v1 model: one inbound protocol with a port range.
-Services v2 supports structural validation and read-only multi-service preview.
-Formal apply remains disabled until resource ownership and transactions are complete.
+Services v2 supports multi-service validation, read-only preview and transactional apply.
+Formal apply allocates owned routing resources and rolls back config/network/systemd state on failure.
 USAGE
 }
 die(){ log ERROR "$*"; exit 1; }
@@ -1400,10 +1400,20 @@ uninstall(){
  acquire_apply_lock || die "Cannot uninstall while another singbox-H configuration transaction is running."
  # Keep apply.lock and its parent directory: unlinking a locked inode would let
  # another process create a new lock file and bypass this exclusion.
- systemctl disable --now singbox-H.service 2>/dev/null || true
- systemctl disable --now singbox-H-egress.timer 2>/dev/null || true
- systemctl disable --now singbox-H-egress.service 2>/dev/null || true
- [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
+ # Stop all workers before touching owned routes. Preserve the ownership ledger
+ # and cleanup runtime if cleanup cannot be completed; never erase the only
+ # record of routes that may still exist in the kernel.
+ systemctl stop singbox-H-egress.timer 2>/dev/null || true
+ systemctl stop singbox-H-egress.service 2>/dev/null || true
+ systemctl stop singbox-H.service 2>/dev/null || true
+ if [[ -x "$EGRESS_SCRIPT" ]]; then
+   "$EGRESS_SCRIPT" cleanup || die "Egress cleanup failed; preserving the cleanup runtime and ownership ledger for recovery."
+ elif [[ -f "$STATE_DIR/egress-owned.tsv" ]]; then
+   die "Owned egress ledger exists but cleanup runtime is missing; refusing to delete ownership state."
+ fi
+ systemctl disable singbox-H.service 2>/dev/null || true
+ systemctl disable singbox-H-egress.timer 2>/dev/null || true
+ systemctl disable singbox-H-egress.service 2>/dev/null || true
  rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
  rm -rf "$CONFIG_DIR" "$LOG_DIR"
  if [[ -d "$STATE_DIR" ]]; then
