@@ -149,7 +149,7 @@ get_available_port() {
     return 1
 }
 
-create_interface() {
+create_interface() (
     local requested_iface requested_subnet config_file subnet_file existing_subnet existing_address
     local public_ip ext_if port server_private server_public lock_fd owned_file conf_tmp
     exec {lock_fd}>"$CONFIG_DIR/.wireguard-lite-create.lock" || return 1
@@ -212,7 +212,12 @@ EOF
         echo "错误: 无法生成接口 SNAT/Conntrack 配置"
         return 1
     fi
-    chmod 600 "$conf_tmp" || { rm -f "$conf_tmp"; return 1; }
+    chmod 600 "$conf_tmp" || {
+        rm -f "$conf_tmp"
+        wg_iface_snat_release_public_ip "$owned_file" || :
+        rollback_ip_allocation "$public_ip" || :
+        return 1
+    }
     if ! mv "$conf_tmp" "$CONFIG_DIR/$FIXED_IFACE.conf"; then
         rm -f "$conf_tmp"; wg_iface_snat_release_public_ip "$owned_file" || :
         rollback_ip_allocation "$public_ip" || :; return 1
@@ -248,7 +253,7 @@ EOF
 
 # ...（后续函数 add_client、delete_client、delete_interface 等保持不变，请直接参考用户原始代码）
 
-add_client() {
+add_client() (
     local client_name client_ip client_private client_public client_preshared client_dns
     local client_dir client_file client_stage png_stage tmp_conf backup server_private server_public server_port lock_fd
     [[ -f "$CONFIG_DIR/$FIXED_IFACE.conf" ]] || { echo "错误: 接口不存在"; return 1; }
@@ -348,7 +353,7 @@ EOF
 }
 
 # 删除客户端
-delete_client() {
+delete_client() (
     local client_name client_file client_ip tmp_conf backup awk_status lock_fd
     [[ -f "$CONFIG_DIR/$FIXED_IFACE.conf" ]] || { echo "错误: 接口不存在"; return 1; }
     exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
@@ -410,7 +415,7 @@ delete_client() {
 }
 
 # 删除接口
-delete_interface() {
+delete_interface() (
     local confirm public_ip ext_if used_file used_ip lock_fd
     read -r -p "确定删除接口 $FIXED_IFACE 及其专属公网 IP 吗？(y/N) " confirm
     [[ "$confirm" =~ ^[Yy]$ ]] || return 0
@@ -459,7 +464,7 @@ delete_interface() {
 }
 
 # 重启接口（优化版）
-restart_interface() {
+restart_interface() (
     local public_ip ext_if lock_fd
     exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
     flock -x "$lock_fd" || return 1
@@ -482,7 +487,7 @@ restart_interface() {
 }
 
 # 完全卸载
-uninstall_wireguard() {
+uninstall_wireguard() (
     local confirm file iface public_ip ext_if subnet used_file used_ip
     read -r -p "确定卸载 WireGuard Lite 管理的全部接口吗？(y/N) " confirm
     [[ "$confirm" =~ ^[Yy]$ ]] || return 0
