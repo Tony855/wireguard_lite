@@ -13,6 +13,8 @@ for script in "$OLD" "$NEW"; do
   grep -q 'wg_iface_snat_flush_conntrack' "$script"
   grep -q 'nftables' "$script"
   ! grep -Eq '(^|[;&|[:space:]])iptables[[:space:]]+-' "$script"
+  ! grep -Eq 'apt-get install[^[:cntrl:]]*iptables|command -v iptables' "$script"
+  grep -q 'apt-get install -y wireguard-tools nftables' "$script"
   ! grep -Fq "printf '%s\\\\n' \"\$public_ip\"" "$script"
   ! grep -q '保持不变，请直接参考用户原始代码' "$script"
 done
