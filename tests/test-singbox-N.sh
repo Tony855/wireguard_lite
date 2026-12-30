@@ -105,6 +105,8 @@ fi
 grep -Fq 'PREVIOUS_SCRIPT_VERSION=old' "$EGRESS_SCRIPT"
 grep -Fq restored "$ROLLBACK_MARKER"
 unset ROLLBACK_MARKER
+# Return to the original fixture for the cleanup ownership assertions.
+EGRESS_SCRIPT="$tmp/egress.sh"
 
 # Cleanup only touches marks extracted from this script, never sweeps 1000 arbitrary marks.
 cleanup_calls="$tmp/cleanup-calls"
