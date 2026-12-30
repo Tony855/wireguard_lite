@@ -1618,7 +1618,7 @@ restart_interface_impl() {
             err "接口已停止，但 nftables 回滚同步仍失败: $iface"
             return 1
         }
-        err "接口已停止以 fail-closed 处理 nftables 同步失败；原 enable 状态已恢复: $iface"
+        err "接口已启动，但 nftables 规则同步失败；已停止接口并恢复原 enable 状态以 fail-closed: $iface"
         return 1
     fi
     ok "接口 $iface 已重启"
