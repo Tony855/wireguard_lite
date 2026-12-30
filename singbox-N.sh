@@ -39,7 +39,7 @@ require_root() {
 validate_port_range() {
     local start="${1:-}" count="${2:-}"
     [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
-    (( start >= 1 && start <= 65535 && count >= 1 && count <= 1000 )) || return 1
+    (( start >= 1 && start <= 65535 && count >= 1 && count <= 10000 )) || return 1
     (( start + count - 1 <= 65535 ))
 }
 
@@ -210,6 +210,17 @@ collect_egress_candidates() {
         }'
 }
 
+# Read ownership markers from this generated script. Keep a fallback for
+# older generated versions that predate MANAGED_MARK comments.
+read_managed_egress_marks() {
+    local script_path="${1:-$EGRESS_SCRIPT}"
+    [[ -f "$script_path" ]] || return 0
+    {
+        sed -nE 's/^# MANAGED_MARK: ([0-9]+)$/\1/p' "$script_path"
+        sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$script_path"
+    } | sort -nu
+}
+
 # 写入出口策略路由脚本：每个端口一个 fwmark、一张路由表、一条带 src 的 default 路由
 write_egress_script() {
     local count="$1"
@@ -221,27 +232,83 @@ write_egress_script() {
     fi
     # 只清理由上一版本脚本生成的规则，绝不扫描/删除整个编号区间。
     if [[ -f "$EGRESS_SCRIPT" ]]; then
-        mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        mapfile -t old_marks < <(read_managed_egress_marks "$EGRESS_SCRIPT")
+        cp -p "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.previous.tmp" || return 1
+        mv -f "$EGRESS_SCRIPT.previous.tmp" "$EGRESS_SCRIPT.previous" || return 1
+    else
+        rm -f "$EGRESS_SCRIPT.previous" "$EGRESS_SCRIPT.previous.tmp"
     fi
     {
         echo "#!/usr/bin/env bash"
         echo "set -Eeuo pipefail"
         echo "# singbox-N managed policy routes; generated $(date -Iseconds)"
+        printf 'previous_script=%q\n' "$EGRESS_SCRIPT.previous"
+        cat <<'ROLLBACK'
+rollback() {
+    local rc=$?
+    trap - ERR
+    if (( rc != 0 )); then
+        for mark in "${new_marks[@]}"; do
+            ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
+            ip -6 rule del fwmark "$mark" prohibit 2>/dev/null || true
+            ip -6 route flush table "$mark" 2>/dev/null || true
+        done
+        if [[ -x "$previous_script" ]]; then
+            "$previous_script" || logger -t singbox-N-egress "rollback to previous policy failed"
+            # Restore the previous executable as well as its kernel rules.
+            # Otherwise the next service start would replay the failed script.
+            if [[ -f "$previous_script" ]]; then
+                cp -p "$previous_script" "$0.rollback.tmp" &&
+                    mv -f "$0.rollback.tmp" "$0" ||
+                    logger -t singbox-N-egress "could not restore previous egress script"
+            fi
+        fi
+    fi
+    exit "$rc"
+}
+trap rollback ERR
+ROLLBACK
+        printf 'new_marks=('
+        for ((i=0; i<count; i++)); do
+            mark=$((EGRESS_MARK_BASE + i))
+            printf '%q ' "$mark"
+        done
+        echo
+        for ((i=0; i<count; i++)); do
+            mark=$((EGRESS_MARK_BASE + i))
+            echo "# MANAGED_MARK: $mark"
+        done
+        echo ')'
         for old_mark in "${old_marks[@]}"; do
             echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
+            echo "ip -6 rule del fwmark $old_mark prohibit 2>/dev/null || true"
             echo "ip -6 route flush table $old_mark 2>/dev/null || true"
         done
         for ((i=0; i<count; i++)); do
             mark=$((EGRESS_MARK_BASE + i))
             prio=$((EGRESS_PRIORITY_BASE + i))
             addr=${EGRESS_ADDRS[i]}
-            # 登记本实例拥有的 mark，供下一次更新/卸载精确清理。
-            echo "ip -6 rule del fwmark $mark table $mark 2>/dev/null || true"
             echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr ${route_onlink}table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
+            # Prevent marked packets from falling through to the main table.
+            echo "ip -6 rule add fwmark $mark prohibit priority $((EGRESS_PRIORITY_BASE + 10000 + i))"
         done
-    } > "$EGRESS_SCRIPT"
-    chmod 0755 "$EGRESS_SCRIPT"
+        echo 'trap - ERR'
+        # Remove old tables no longer used only after every new rule is installed.
+        for old_mark in "${old_marks[@]}"; do
+            local still_used=false
+            for ((i=0; i<count; i++)); do
+                [[ "$old_mark" == "$((EGRESS_MARK_BASE + i))" ]] && still_used=true
+            done
+            if [[ "$still_used" != true ]]; then
+                echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
+                echo "ip -6 rule del fwmark $old_mark prohibit 2>/dev/null || true"
+                echo "ip -6 route flush table $old_mark 2>/dev/null || true"
+            fi
+        done
+    } > "$EGRESS_SCRIPT.tmp"
+    chmod 0755 "$EGRESS_SCRIPT.tmp" || { rm -f "$EGRESS_SCRIPT.tmp"; return 1; }
+    mv -f "$EGRESS_SCRIPT.tmp" "$EGRESS_SCRIPT" || { rm -f "$EGRESS_SCRIPT.tmp"; return 1; }
 }
 
 write_egress_service() {
@@ -264,8 +331,13 @@ EOF
 
 # 检测出口地址并为每个端口分配一个（轮询），写入策略路由脚本并立即生效
 prepare_egress() {
+    local requested_start="${1:-}" requested_count="${2:-}"
+    if ! validate_port_range "$requested_start" "$requested_count"; then
+        log_error "出口绑定端口范围无效：最多支持 10000 个端口"
+        return 1
+    fi
     local start="$1" count="$2"
-    local candidates=() assigned="" valid=() a i
+    local candidates=() assigned="" valid=() a i rule_snapshot="" route_snapshot=""
 
     if ! detect_egress_dev_gw; then
         log_error "未找到 IPv6 默认路由，无法配置出口绑定"
@@ -275,9 +347,14 @@ prepare_egress() {
     mapfile -t candidates < <(collect_egress_candidates)
     assigned=$(ip -o -6 addr show dev "$EGRESS_DEV" 2>/dev/null | awk '{split($4,a,"/"); print a[1]}')
 
+    # Deduplicate candidates so repeated input cannot masquerade as distinct exits.
+    local -A seen_addresses=()
     for a in "${candidates[@]}"; do
         if grep -qxF "$a" <<< "$assigned"; then
-            valid+=("$a")
+            if [[ -z "${seen_addresses[$a]+x}" ]]; then
+                valid+=("$a")
+                seen_addresses[$a]=1
+            fi
         else
             log_warn "地址 $a 不在接口 $EGRESS_DEV 上，已忽略"
         fi
@@ -287,30 +364,66 @@ prepare_egress() {
         log_error "接口 $EGRESS_DEV 上没有可用的全局 IPv6 出口地址"
         return 1
     fi
+    if (( count > 10000 )); then
+        log_error "单次最多支持 10000 个端口和独立 IPv6 出口"
+        return 1
+    fi
+    # One distinct source address per port is a hard guarantee, not best effort.
+    if (( count > ${#valid[@]} )); then
+        log_error "请求 $count 个独立出口，但接口 $EGRESS_DEV 只有 ${#valid[@]} 个唯一可用 IPv6 地址；拒绝复用出口"
+        return 1
+    fi
 
-    # 新 mark 若已被系统其他规则占用，拒绝覆盖；仅允许复用本脚本旧出口脚本登记的 mark。
-    local old_marks=() old_mark mark_hex
+    # Snapshot policy rules once; test all requested marks in memory.
+    rule_snapshot=$(ip -6 rule show 2>/dev/null) || {
+        log_error "无法读取 IPv6 策略路由规则，拒绝继续配置"
+        return 1
+    }
+    # Read all IPv6 routes once. A non-empty table outside our previous
+    # generated script belongs to another service and must never be reused.
+    route_snapshot=$(ip -6 route show table all 2>/dev/null) || {
+        log_error "无法读取 IPv6 路由表，拒绝继续配置"
+        return 1
+    }
+    local old_marks=() old_mark mark_hex candidate_priority
     if [[ -f "$EGRESS_SCRIPT" ]]; then
-        mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        mapfile -t old_marks < <(read_managed_egress_marks "$EGRESS_SCRIPT")
     fi
     for ((i=0; i<count; i++)); do
         local candidate_mark=$((EGRESS_MARK_BASE + i))
+        candidate_priority=$((EGRESS_PRIORITY_BASE + i))
+        local fail_closed_priority=$((EGRESS_PRIORITY_BASE + 10000 + i))
         mark_hex=$(printf '0x%x' "$candidate_mark")
-        if ip -6 rule show 2>/dev/null | grep -Eq "fwmark ($candidate_mark|$mark_hex)(/|[[:space:]])"; then
-            local is_owned=false
-            for old_mark in "${old_marks[@]}"; do
-                [[ "$old_mark" == "$candidate_mark" ]] && is_owned=true
-            done
-            if [[ "$is_owned" != true ]]; then
-                log_error "fwmark $candidate_mark 已被其他服务占用，拒绝覆盖"
-                return 1
-            fi
+        local is_owned=false
+        for old_mark in "${old_marks[@]}"; do
+            [[ "$old_mark" == "$candidate_mark" ]] && is_owned=true
+        done
+        if [[ "$rule_snapshot" =~ fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]]) ]] && [[ "$is_owned" != true ]]; then
+            log_error "fwmark $candidate_mark 已被其他服务占用，拒绝覆盖"
+            return 1
+        fi
+        # A different rule at the priority we need would make ip rule add fail
+        # (or reorder traffic unexpectedly); only the exact managed rule is reusable.
+        if grep -Eq "(^|[[:space:]])${candidate_priority}:" <<< "$rule_snapshot" &&
+           ! grep -Eq "^${candidate_priority}:[[:space:]].*fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]])" <<< "$rule_snapshot"; then
+            log_error "IPv6 策略路由优先级 $candidate_priority 已被其他规则占用，拒绝覆盖"
+            return 1
+        fi
+        if [[ "$is_owned" != true ]] &&
+           grep -Eq "(^|[[:space:]])table[[:space:]]+$candidate_mark([[:space:]]|$)" <<< "$route_snapshot"; then
+            log_error "IPv6 路由表 $candidate_mark 已包含其他服务的路由，拒绝复用"
+            return 1
+        fi
+        if grep -Eq "(^|[[:space:]])${fail_closed_priority}:" <<< "$rule_snapshot" &&
+           ! grep -Eq "^${fail_closed_priority}:[[:space:]].*fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]]).*prohibit" <<< "$rule_snapshot"; then
+            log_error "IPv6 fail-closed 优先级 $fail_closed_priority 已被其他规则占用，拒绝覆盖"
+            return 1
         fi
     done
 
     EGRESS_ADDRS=()
     for ((i=0; i<count; i++)); do
-        EGRESS_ADDRS[i]="${valid[$(( i % ${#valid[@]} ))]}"
+        EGRESS_ADDRS[i]="${valid[i]}"
     done
 
     echo ""
@@ -320,9 +433,6 @@ prepare_egress() {
     for ((i=0; i<count; i++)); do
         echo "  端口 $((start + i)) -> 出口 ${EGRESS_ADDRS[i]}"
     done
-    if (( count > ${#valid[@]} )); then
-        log_warn "端口数 ($count) 多于可用出口地址数 (${#valid[@]})，部分端口将共享出口地址"
-    fi
 
     write_egress_script "$count"
     write_egress_service
@@ -341,10 +451,11 @@ cleanup_egress() {
     local owned_marks=()
     # 只从本脚本生成的出口脚本读取已登记的 mark；不再删除固定编号段。
     if [[ -f "$EGRESS_SCRIPT" ]]; then
-        mapfile -t owned_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        mapfile -t owned_marks < <(read_managed_egress_marks "$EGRESS_SCRIPT")
     fi
     for mark in "${owned_marks[@]}"; do
         ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
+        ip -6 rule del fwmark "$mark" prohibit 2>/dev/null || true
         ip -6 route flush table "$mark" 2>/dev/null || true
     done
     systemctl stop singbox-N-egress.service 2>/dev/null || true
@@ -357,23 +468,33 @@ cleanup_egress() {
 # 3. 环境与安装
 # ==========================================
 check_port_conflicts() {
-    local start="${1:-}" count="${2:-}" i port line local_addr
+    local start="${1:-}" count="${2:-}" end ss_output conflicts line
     if ! command -v ss >/dev/null 2>&1; then
         log_error "缺少 ss，无法安全检查监听端口冲突"
         return 1
     fi
-    for ((i=0; i<count; i++)); do
-        port=$((start+i))
-        while IFS= read -r line; do
-            [[ -n "$line" ]] || continue
-            local_addr=$(awk '{print $5}' <<< "$line")
-            [[ "$local_addr" == *":$port" ]] || continue
-            if [[ "$line" != *'"sing-box"'* ]]; then
-                log_error "端口 $port 已被其他进程占用：$line"
-                return 1
-            fi
-        done < <(ss -H -lntup 2>/dev/null || true)
-    done
+    end=$((start + count - 1))
+    # Snapshot the socket table once instead of rescanning it for every port.
+    ss_output=$(ss -H -lntup 2>/dev/null) || {
+        log_error "无法读取监听端口状态，拒绝继续配置"
+        return 1
+    }
+    conflicts=$(awk -v start="$start" -v end="$end" '
+        {
+            local_addr = $5
+            port = local_addr
+            sub(/^.*:/, "", port)
+            if (port ~ /^[0-9]+$/ && port + 0 >= start && port + 0 <= end &&
+                $0 !~ /"sing-box"/) {
+                print "端口 " (port + 0) " 已被其他进程占用：" $0
+            }
+        }
+    ' <<< "$ss_output")
+    if [[ -n "$conflicts" ]]; then
+        while IFS= read -r line; do log_error "$line"; done <<< "$conflicts"
+        return 1
+    fi
+    return 0
 }
 
 # 写入 singbox-N 服务单元。CAP_NET_ADMIN 用于 routing-mark（SO_MARK）；非 root 运行时必须授予
@@ -481,16 +602,28 @@ install_singbox() {
 generate_singbox_config() {
     local config_type="$1" start_port="$2" port_count="$3"
     local uuid="${4:-}" ws_path="${5:-}" proxy_user="${6:-}" proxy_pass="${7:-}"
-    local timestamp i port tag inbound item strategy singbox_log_level
-    local inbounds='[]' outbounds='[]' route_rules='[]' selector_tags='[]' dns_servers='[]'
+    local timestamp strategy singbox_log_level config_tmp backup_tmp
     timestamp=$(date +%Y%m%d_%H%M%S)
     [[ "$config_type" == vmess || "$config_type" == socks || "$config_type" == http ]] || {
         log_error "不支持的入站协议: $config_type"; return 1;
     }
     CONFIG_BACKUP_FILE=""
     if [[ -f "$CONFIG_FILE" ]]; then
-        CONFIG_BACKUP_FILE="${CONFIG_FILE}.bak.${timestamp}"
-        cp -p "$CONFIG_FILE" "$CONFIG_BACKUP_FILE" || return 1
+        mkdir -p "$CONFIG_DIR" || return 1
+        backup_tmp=$(mktemp "$CONFIG_DIR/.config-backup.XXXXXX") || return 1
+        CONFIG_BACKUP_FILE=$(mktemp "${CONFIG_FILE}.bak.${timestamp}.XXXXXX") || {
+            rm -f "$backup_tmp"
+            return 1
+        }
+        rm -f "$CONFIG_BACKUP_FILE"
+        if ! cp -p "$CONFIG_FILE" "$backup_tmp" ||
+           ! cmp -s "$CONFIG_FILE" "$backup_tmp" ||
+           ! mv -f "$backup_tmp" "$CONFIG_BACKUP_FILE"; then
+            rm -f "$backup_tmp" "$CONFIG_BACKUP_FILE"
+            CONFIG_BACKUP_FILE=""
+            log_error "现有配置备份校验失败，拒绝继续生成"
+            return 1
+        fi
     fi
 
     strategy="ipv6_only"
@@ -498,63 +631,184 @@ generate_singbox_config() {
     singbox_log_level="$LOG_LEVEL"
     [[ "$singbox_log_level" != "warning" ]] || singbox_log_level="warn"
 
-    for ((i=0; i<port_count; i++)); do
-        port=$((start_port+i))
-        tag="${config_type}-${port}"
-        if [[ "$config_type" == vmess ]]; then
-            inbound=$(jq -n --arg tag "$tag" --arg uuid "$uuid" --arg path "$ws_path" --argjson port "$port" \
-                '{type:"vmess",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{name:("user-"+($tag|split("-")[-1])),uuid:$uuid,alterId:0}],transport:{type:"ws",path:$path}}')
-        elif [[ "$config_type" == socks ]]; then
-            if [[ -n "$proxy_user" ]]; then
-                inbound=$(jq -n --arg tag "$tag" --arg user "$proxy_user" --arg pass "$proxy_pass" --argjson port "$port" \
-                    '{type:"socks",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{username:$user,password:$pass}]}')
-            else
-                inbound=$(jq -n --arg tag "$tag" --argjson port "$port" \
-                    '{type:"socks",tag:$tag,listen:"0.0.0.0",listen_port:$port}')
-            fi
-        else
-            if [[ -n "$proxy_user" ]]; then
-                inbound=$(jq -n --arg tag "$tag" --arg user "$proxy_user" --arg pass "$proxy_pass" --argjson port "$port" \
-                    '{type:"http",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{username:$user,password:$pass}]}')
-            else
-                inbound=$(jq -n --arg tag "$tag" --argjson port "$port" \
-                    '{type:"http",tag:$tag,listen:"0.0.0.0",listen_port:$port}')
-            fi
-        fi
-        inbounds=$(jq -c --argjson item "$inbound" '. + [$item]' <<<"$inbounds")
-        item="EGRESS-$port"
-        outbounds=$(jq -c --arg tag "$item" --arg strategy "$strategy" --argjson mark "$((EGRESS_MARK_BASE+i))" \
-            '. + [{type:"direct",tag:$tag,routing_mark:$mark,domain_resolver:{server:"upstream",strategy:$strategy}}]' <<<"$outbounds")
-        selector_tags=$(jq -c --arg tag "$item" '. + [$tag]' <<<"$selector_tags")
-        route_rules=$(jq -c --arg inbound "$tag" --arg outbound "$item" \
-            '. + [{inbound:[$inbound],action:"route",outbound:$outbound}]' <<<"$route_rules")
-    done
-
-    outbounds=$(jq -c --arg iface "$EGRESS_DEV" '. + [{type:"direct",tag:"DNS-DIRECT",bind_interface:$iface,routing_mark:4095}]' <<<"$outbounds")
-    if [[ "$OUTBOUND_IP_VERSION" == ipv6 ]]; then
-        route_rules=$(jq -c '[{ip_version:4,action:"reject"}] + .' <<<"$route_rules")
-        dns_servers=$(jq -n '[{type:"udp",tag:"upstream",server:"2001:4860:4860::8888",server_port:53,detour:"DNS-DIRECT"},{type:"udp",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:53,detour:"DNS-DIRECT"}]')
-    else
-        dns_servers=$(jq -n '[{type:"udp",tag:"upstream",server:"8.8.8.8",server_port:53,detour:"DNS-DIRECT"},{type:"udp",tag:"cloudflare",server:"1.1.1.1",server_port:53,detour:"DNS-DIRECT"}]')
-    fi
-
-    mkdir -p "$CONFIG_DIR" "$LOG_DIR"
-    local config_tmp
+    mkdir -p "$CONFIG_DIR" "$LOG_DIR" || return 1
     config_tmp=$(mktemp "$CONFIG_DIR/.config.json.XXXXXX") || return 1
-    if ! jq -n --arg level "$singbox_log_level" --arg output "$LOG_FILE" --arg strategy "$strategy" \
-        --argjson inbounds "$inbounds" --argjson outbounds "$outbounds" \
-        --argjson rules "$route_rules" --argjson dns_servers "$dns_servers" --argjson selector_tags "$selector_tags" \
+
+    # Build all port objects in one jq process. The previous implementation
+    # launched jq repeatedly and recopied growing JSON arrays for every port,
+    # causing quadratic work and thousands of process launches at large port counts.
+    if ! jq -n \
+        --arg config_type "$config_type" \
+        --arg uuid "$uuid" \
+        --arg ws_path "$ws_path" \
+        --arg proxy_user "$proxy_user" \
+        --arg proxy_pass "$proxy_pass" \
+        --arg strategy "$strategy" \
+        --arg iface "$EGRESS_DEV" \
+        --arg level "$singbox_log_level" \
+        --arg output "$LOG_FILE" \
+        --argjson start_port "$start_port" \
+        --argjson port_count "$port_count" \
+        --argjson mark_base "$EGRESS_MARK_BASE" \
+        --argjson ipv6_only "$([[ "$OUTBOUND_IP_VERSION" == ipv6 ]] && echo true || echo false)" \
         '{
+          ports: [range(0; $port_count) as $i |
+            ($start_port + $i) as $port |
+            ($config_type + "-" + ($port|tostring)) as $tag |
+            if $config_type == "vmess" then
+              {type:"vmess",tag:$tag,listen:"0.0.0.0",listen_port:$port,
+               users:[{name:("user-"+($port|tostring)),uuid:$uuid,alterId:0}],
+               transport:{type:"ws",path:$ws_path}}
+            elif $config_type == "socks" then
+              {type:"socks",tag:$tag,listen:"0.0.0.0",listen_port:$port} +
+              (if $proxy_user != "" then {users:[{username:$proxy_user,password:$proxy_pass}]} else {} end)
+            else
+              {type:"http",tag:$tag,listen:"0.0.0.0",listen_port:$port} +
+              (if $proxy_user != "" then {users:[{username:$proxy_user,password:$proxy_pass}]} else {} end)
+            end
+          ],
+          exits: [range(0; $port_count) as $i |
+            {type:"direct",tag:("EGRESS-"+(($start_port+$i)|tostring)),
+             routing_mark:($mark_base+$i),
+             domain_resolver:{server:"upstream",strategy:$strategy}}],
+          selector_tags: [range(0; $port_count) as $i |
+            "EGRESS-"+(($start_port+$i)|tostring)],
+          rules: [range(0; $port_count) as $i |
+            {inbound:[($config_type+"-"+(($start_port+$i)|tostring))],
+             action:"route",outbound:("EGRESS-"+(($start_port+$i)|tostring))}]
+        } |
+        {
           log:{level:$level,output:$output,timestamp:true},
-          dns:{servers:$dns_servers,final:"upstream",strategy:$strategy},
-          inbounds:$inbounds,
-          outbounds:($outbounds + [{type:"selector",tag:"PROXY",outbounds:$selector_tags,default:$selector_tags[0]}]),
-          route:{rules:$rules,final:"PROXY",auto_detect_interface:true,default_domain_resolver:{server:"upstream",strategy:$strategy}}
+          dns:{
+            servers:(
+              if $ipv6_only then
+                [{type:"udp",tag:"upstream",server:"2001:4860:4860::8888",server_port:53,detour:"DNS-DIRECT"},
+                 {type:"udp",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:53,detour:"DNS-DIRECT"}]
+              else
+                [{type:"udp",tag:"upstream",server:"8.8.8.8",server_port:53,detour:"DNS-DIRECT"},
+                 {type:"udp",tag:"cloudflare",server:"1.1.1.1",server_port:53,detour:"DNS-DIRECT"}]
+              end
+            ),
+            final:"upstream",strategy:$strategy
+          },
+          inbounds:.ports,
+          outbounds:(.exits + [
+            {type:"direct",tag:"DNS-DIRECT",bind_interface:$iface,routing_mark:4095},
+            {type:"selector",tag:"PROXY",outbounds:.selector_tags,default:.selector_tags[0]}
+          ]),
+          route:{
+            rules:((if $ipv6_only then [{ip_version:4,action:"reject"}] else [] end) + .rules),
+            final:"PROXY",auto_detect_interface:true,
+            default_domain_resolver:{server:"upstream",strategy:$strategy}
+          }
         }' > "$config_tmp"; then
         rm -f "$config_tmp"
         log_error "Sing-box JSON 配置生成失败，保留现有配置"
         return 1
     fi
+    # Merge by stable port identity. Preserve unrelated inbound/outbound/DNS/route
+    # objects, replace only ports requested by this run, and rebuild the selector
+    # from all retained + newly generated egresses.
+    if [[ -f "$CONFIG_FILE" ]]; then
+        local merged_tmp
+        merged_tmp=$(mktemp "$CONFIG_DIR/.config-merged.XXXXXX") || { rm -f "$config_tmp"; return 1; }
+        if ! jq -s '
+          .[0] as $old | .[1] as $new |
+          ($new.inbounds // [] | map(.listen_port) | unique) as $replace_ports |
+          ([
+            ($old.inbounds // [])[] |
+            select(.listen_port as $port | $replace_ports | index($port) != null) | .tag
+          ] + ($new.inbounds // [] | map(.tag))) as $replace_inbound_tags |
+          ($new.inbounds // [] | map("EGRESS-" + (.listen_port|tostring))) as $replace_egress_tags |
+          ([
+            ($old.inbounds // [])[] |
+            select((.listen_port as $port | $replace_ports | index($port)) == null)
+          ] + ($new.inbounds // [])) as $inbounds |
+          ([
+            ($old.outbounds // [])[] |
+            select(
+              ((.tag // "") as $tag | $replace_egress_tags | index($tag)) == null and
+              ((.tag // "") != "DNS-DIRECT") and
+              ((.tag // "") != "PROXY")
+            )
+          ] + [
+            ($new.outbounds // [])[] |
+            select((.tag // "") | startswith("EGRESS-"))
+          ] + [
+            ($new.outbounds // [])[] |
+            select((.tag // "") == "DNS-DIRECT")
+          ]) as $base_outbounds |
+          ([
+            ($old.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .outbounds[]?
+          ] + [
+            ($new.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .outbounds[]?
+          ] | unique) as $selector_members |
+          ([
+            ($old.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .default
+          ][0] // null) as $old_default |
+          ([
+            ($new.outbounds // [])[] |
+            select((.tag // "") == "PROXY") | .default
+          ][0] // null) as $new_default |
+          ($base_outbounds + [{
+            type:"selector", tag:"PROXY",
+            outbounds:$selector_members,
+            default:(if ($old_default != null and ($selector_members | index($old_default)) != null)
+                     then $old_default
+                     elif ($new_default != null and ($selector_members | index($new_default)) != null)
+                     then $new_default
+                     else $selector_members[0]
+                     end)
+          }] | unique_by(.tag)) as $outbounds |
+          ($old.dns.servers // []) as $old_dns_servers |
+          ($new.dns.servers // []) as $new_dns_servers |
+          ([
+            $old_dns_servers[] |
+            select((.tag as $tag | ($new_dns_servers | map(.tag)) | index($tag)) == null)
+          ] + $new_dns_servers) as $dns_servers |
+          ([
+            ($old.route.rules // [])[] |
+            select(
+              ([.inbound // []] | flatten |
+                any(. as $tag | $replace_inbound_tags | index($tag) != null)) | not
+            )
+          ] + ($new.route.rules // []) | unique_by(tojson)) as $route_rules |
+          $old + {
+            log: ($old.log // {}) + ($new.log // {}),
+            dns: (($old.dns // {}) + ($new.dns // {}) + {servers:$dns_servers}),
+            inbounds: $inbounds,
+            outbounds: $outbounds,
+            route: (($old.route // {}) + ($new.route // {}) + {
+              rules: $route_rules,
+              final: "PROXY"
+            })
+          }
+        ' "$CONFIG_FILE" "$config_tmp" > "$merged_tmp"; then
+            rm -f "$config_tmp" "$merged_tmp"
+            log_error "现有配置增量合并失败，保留当前生效配置"
+            return 1
+        fi
+        mv -f "$merged_tmp" "$config_tmp" || { rm -f "$config_tmp" "$merged_tmp"; return 1; }
+    fi
+
+    # Reject malformed or internally inconsistent output before the atomic swap.
+    if ! jq -e '
+      (.inbounds // []) as $ins | (.outbounds // []) as $outs |
+      ([ $ins[].tag ] | length == (unique | length)) and
+      ([ $ins[].listen_port ] | length == (unique | length)) and
+      ([ $outs[].tag ] | length == (unique | length)) and
+      ([ $outs[] | select(.tag=="PROXY") | .outbounds[]? ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
+      ([ $outs[] | select(.tag=="PROXY") | .default ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
+      ([ (.route.rules // [])[] | .outbound? // empty ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null))
+    ' "$config_tmp" >/dev/null; then
+        rm -f "$config_tmp"
+        log_error "合并后的配置存在重复标签、重复监听端口或悬空出站引用；未替换现有配置"
+        return 1
+    fi
+
     chmod 0640 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
     chown nobody:"$(detect_group)" "$config_tmp" 2>/dev/null || true
     mv -f "$config_tmp" "$CONFIG_FILE" || { rm -f "$config_tmp"; return 1; }
@@ -568,6 +822,7 @@ generate_config_files() {
     local config_type="$1" start_port="$2" port_count="$3"
     local uuid="$4" ws_path="$5" proxy_user="$6" proxy_pass="$7"
     local timestamp share_dir share_file
+    local vmess_links=()
     timestamp=$(date +%Y%m%d_%H%M%S)
     share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
     mkdir -p "$share_dir"/{json,clients,qrcodes,import}
@@ -598,6 +853,24 @@ generate_config_files() {
         echo
     } > "$share_file"
 
+    # VMess links are generated in one jq process rather than one process
+    # per port; keep the export loop focused on writing the client files.
+    if [[ "$config_type" == "vmess" ]]; then
+        mapfile -t vmess_links < <(
+            jq -nr --arg uuid "$uuid" --arg host "$PUBLIC_IPV4" --arg path "$ws_path" \
+                --argjson start "$start_port" --argjson count "$port_count" \
+                'range(0; $count) as $i |
+                 {v:"2",ps:("Sing-box-IPv6-"+(($start+$i)|tostring)),add:$host,
+                  port:(($start+$i)|tostring),id:$uuid,aid:"0",scy:"auto",
+                  net:"ws",type:"none",host:"",path:$path,tls:""} |
+                 @base64 | "vmess://"+.'
+        )
+        if (( ${#vmess_links[@]} != port_count )); then
+            log_error "VMess 批量分享链接生成数量不正确"
+            return 1
+        fi
+    fi
+
     if [[ "$config_type" == "http" ]]; then
         {
             echo "v2rayN 不提供通用 HTTP 分享链接导入；请在 v2rayN 中选择“添加 [HTTP]”并按下列信息逐个添加。"
@@ -612,7 +885,7 @@ generate_config_files() {
     fi
 
     for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i)) link="" vmess_json="" vmess_base64=""
+        local port=$((start_port + i)) link=""
         local remarks="Sing-box-IPv6-$port"
         {
             echo "=== 配置 $((i + 1)) ==="
@@ -626,10 +899,7 @@ generate_config_files() {
                 echo "协议: VMess + WebSocket" >> "$share_file"
                 echo "UUID: $uuid" >> "$share_file"
                 echo "WebSocket路径: $ws_path" >> "$share_file"
-                vmess_json=$(jq -cn --arg port "$port" --arg uuid "$uuid" --arg host "$PUBLIC_IPV4" --arg path "$ws_path" --arg remarks "$remarks" \
-                    '{v:"2",ps:$remarks,add:$host,port:$port,id:$uuid,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}')
-                vmess_base64=$(printf '%s' "$vmess_json" | base64 | tr -d '\r\n')
-                link="vmess://$vmess_base64"
+                link="${vmess_links[i]}"
                 printf '%s\n' "$link" >> "$v2rayn_file"
                 printf '%s\n' "$link" >> "$shadowrocket_file"
                 ;;
@@ -699,6 +969,21 @@ generate_config_files() {
     echo "  - 二维码目录: $share_dir/qrcodes/"
 }
 
+# Restore the last known-good config through a same-directory atomic rename.
+restore_config_backup() {
+    local backup="${1:-}" restore_tmp
+    if [[ -n "$backup" && -f "$backup" ]]; then
+        restore_tmp=$(mktemp "$CONFIG_DIR/.config-restore.XXXXXX") || return 1
+        if ! cp -p "$backup" "$restore_tmp" || ! mv -f "$restore_tmp" "$CONFIG_FILE"; then
+            rm -f "$restore_tmp"
+            log_error "旧配置原子恢复失败：$CONFIG_FILE"
+            return 1
+        fi
+        return 0
+    fi
+    rm -f "$CONFIG_FILE"
+}
+
 # ==========================================
 # 6. 主配置逻辑
 # ==========================================
@@ -751,22 +1036,17 @@ config_singbox() {
     echo -e "\n测试配置..."
     if ! "$BIN_PATH" check -c "$CONFIG_FILE"; then
         log_error "配置校验失败，恢复上一次有效配置"
-        if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
-            cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
-        else
-            rm -f "$CONFIG_FILE"
-        fi
+        restore_config_backup "$CONFIG_BACKUP_FILE" || log_error "旧配置恢复失败，请勿再次生成配置";
         return 1
     fi
 
     write_service_unit
     if ! systemctl restart singbox-N.service; then
         log_error "Sing-box 重启失败，恢复上一次有效配置"
-        if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
-            cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
+        if restore_config_backup "$CONFIG_BACKUP_FILE"; then
             systemctl restart singbox-N.service || log_error "旧配置恢复后服务仍未启动，请检查 systemd 日志"
         else
-            rm -f "$CONFIG_FILE"
+            log_error "旧配置恢复失败，请勿再次生成配置"
         fi
         return 1
     fi
