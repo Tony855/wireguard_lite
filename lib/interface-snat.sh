@@ -81,7 +81,7 @@ wg_iface_snat_configure_config() {
     wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
     [[ -f "$config" ]] || return 1
     rules_file="${rules_file:-${config%.conf}.nft}"
-    helper_file="$(printf '%s' "$rules_file" | sed 's/\.nft$//')-up.sh"
+    helper_file="$(printf '%s' "$rules_file" | sed 's/\.nft$//')-nft-up.sh"
     table="$(wg_nft_table_name "$iface")" || return 1
     wg_nft_write_rules_file "$rules_file" "$iface" "$subnet" "$public_ip" "$ext_if" || return 1
     wg_nft_write_up_helper "$helper_file" "$rules_file" "$iface" "$subnet" "$public_ip" "$ext_if" || return 1
