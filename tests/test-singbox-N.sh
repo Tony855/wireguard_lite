@@ -219,15 +219,15 @@ for protocol in vmess socks http; do
 done
 
 
-# Exercise full 1000-port JSON generation and verify every per-port object.
+# Exercise full 10000-port JSON generation and verify every per-port object.
 rm -f "$CONFIG_FILE"
-generate_singbox_config socks 30000 1000 "" "" "" ""
+generate_singbox_config socks 30000 10000 "" "" "" ""
 jq -e '
-  (.inbounds|length)==1000 and
-  ([.outbounds[]|select(.type=="direct" and (.tag|startswith("EGRESS-")))]|length)==1000 and
-  ([.route.rules[]|select(.inbound!=null)]|length)==1000 and
-  ([.outbounds[]|select(.type=="direct" and (.tag|startswith("EGRESS-")))|.routing_mark]|unique|length)==1000 and
-  ([.inbounds[].listen_port]|unique|length)==1000
+  (.inbounds|length)==10000 and
+  ([.outbounds[]|select(.type=="direct" and (.tag|startswith("EGRESS-")))]|length)==10000 and
+  ([.route.rules[]|select(.inbound!=null)]|length)==10000 and
+  ([.outbounds[]|select(.type=="direct" and (.tag|startswith("EGRESS-")))|.routing_mark]|unique|length)==10000 and
+  ([.inbounds[].listen_port]|unique|length)==10000
 ' "$CONFIG_FILE" >/dev/null
 
 # Verify 1000-port client export creates all VMess links using the batch path.
@@ -239,10 +239,10 @@ vmess_export="$(find "$CONFIG_BASE_DIR" -maxdepth 1 -type d -name 'vmess_config_
 [[ "$(wc -l < "$vmess_export/import/import_links.txt")" -eq 1000 ]]
 head -n1 "$vmess_export/clients/v2rayN_import.txt" | grep -q '^vmess://'
 
-# Scale guardrails: 1000 ports are accepted, but more are rejected.
-validate_port_range 21080 1000
-if validate_port_range 21080 1001; then
-  echo "port range above 1000 was unexpectedly accepted" >&2
+# Scale guardrails: 10000 ports are accepted, but more are rejected.
+validate_port_range 21080 10000
+if validate_port_range 21080 10001; then
+  echo "port range above 10000 was unexpectedly accepted" >&2
   exit 1
 fi
 
