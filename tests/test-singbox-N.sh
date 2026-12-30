@@ -63,7 +63,7 @@ ip(){ printf '%s\n' "$*" >> "$cleanup_calls"; }
 systemctl(){ :; }
 cleanup_egress
 grep -Fq -- '-6 rule del fwmark 4096 table 4096' "$cleanup_calls"
-if grep -Fq -- 'fwmark 4097' "$cleanup_calls"; then echo "cleanup unexpectedly touched stale mark not in current manifest" >&2; exit 1; fi
+grep -Fq -- '-6 rule del fwmark 4097 table 4097' "$cleanup_calls"
 if grep -Fq 'for ((i=0; i<1000; i++))' "$ROOT/singbox-N.sh"; then echo "unsafe broad route cleanup remains" >&2; exit 1; fi
 if grep -Fq -- '--no-check-certificate' "$ROOT/singbox-N.sh"; then echo "insecure BBR download remains" >&2; exit 1; fi
 grep -Fq 'net.ipv4.tcp_congestion_control=bbr' "$ROOT/singbox-N.sh"
