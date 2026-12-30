@@ -12,15 +12,16 @@ LOG="$TMP/log"
 export STATE LOG
 cat > "$MOCK/iptables" <<'MOCK_IPT'
 #!/usr/bin/env bash
-if [[ "\${1:-}" == "-t" ]]; then table="$2"; shift 2; else table="filter"; fi
+if [[ "${1:-}" == "-t" ]]; then table="$2"; shift 2; else table="filter"; fi
 op="$1"; chain="$2"; shift 2
-if [[ "$op" == "-I" && "\${1:-}" =~ ^[0-9]+$ ]]; then shift; fi
+if [[ "$op" == "-I" && "${1:-}" =~ ^[0-9]+$ ]]; then shift; fi
 case "$op" in
   -C) grep -qxF "$table $chain $*" "$STATE" && exit 0; exit 1 ;;
-  -I) printf '%s\n' "$table $chain $*" >> "$LOG"; [[ "\${MOCK_FAIL_INSERT:-0}" == 1 ]] && exit 2; printf '%s\n' "$table $chain $*" >> "$STATE"; exit 0 ;;
+  -I) printf '%s\n' "$table $chain $*" >> "$LOG"; [[ "${MOCK_FAIL_INSERT:-0}" == 1 ]] && exit 2; printf '%s\n' "$table $chain $*" >> "$STATE"; exit 0 ;;
   -D) printf '%s\n' "$table $chain $*" >> "$LOG"; grep -vxF "$table $chain $*" "$STATE" > "$STATE.tmp" || :; mv "$STATE.tmp" "$STATE"; exit 0 ;;
 esac
 exit 2
+MOCK_IPT
 
 chmod +x "$MOCK/iptables"
 : > "$STATE"; : > "$LOG"
