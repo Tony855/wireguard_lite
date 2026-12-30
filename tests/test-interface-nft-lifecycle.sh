@@ -7,7 +7,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 MOCK="$TMP/bin"
 mkdir -p "$MOCK"
-export NFT_STATE="$TMP/state" NFT_CHAINS="$TMP/chains" NFT_BATCHES="$TMP/batches" NFT_FAIL_BATCH=0
+export NFT_STATE="$TMP/state" NFT_CHAINS="$TMP/chains" NFT_BATCHES="$TMP/batches" NFT_FAIL_BATCH=0 WG_NFT_LOCK_DIR="$TMP/locks"
 : > "$NFT_STATE"; : > "$NFT_CHAINS"; : > "$NFT_BATCHES"
 cat > "$MOCK/nft" <<'MOCK_NFT'
 #!/usr/bin/env bash
@@ -63,6 +63,7 @@ bash -n "$HELPER"
 
 # First PostUp bootstraps table/chains and installs rules.
 bash "$HELPER"
+grep -qxF "$TABLE.lock" < <(find "$WG_NFT_LOCK_DIR" -maxdepth 1 -type f -printf "%f\\n")
 grep -qxF "$TABLE" "$NFT_STATE"
 grep -qxF "$TABLE/forward" "$NFT_CHAINS"
 grep -qxF "$TABLE/postrouting" "$NFT_CHAINS"
