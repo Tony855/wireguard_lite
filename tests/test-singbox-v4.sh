@@ -115,7 +115,7 @@ write_egress_script 1
 grep -Fq 'ip -4 rule add fwmark 4096 table 4096 priority 1000' "$EGRESS_SCRIPT"
 # Legacy generated scripts without MANAGED_MARK comments are still recognized
 # through their explicit rule-deletion lines during upgrade and cleanup.
-printf '%s\\n' '#!/usr/bin/env bash' \
+printf '%s\n' '#!/usr/bin/env bash' \
   'ip -4 rule del fwmark 4096 table 4096 2>/dev/null || true' \
   'ip -4 route flush table 4096 2>/dev/null || true' > "$EGRESS_SCRIPT"
 EGRESS_ADDRS=("198.51.100.10")
@@ -134,7 +134,7 @@ EGRESS_ADDRS=("198.51.100.10")
 cat > "$EGRESS_SCRIPT" <<'PREVIOUS'
 #!/usr/bin/env bash
 PREVIOUS_SCRIPT_VERSION=old
-printf '%s\\n' restored > "$ROLLBACK_MARKER"
+printf '%s\n' restored > "$ROLLBACK_MARKER"
 PREVIOUS
 chmod 0755 "$EGRESS_SCRIPT"
 ROLLBACK_MARKER="$rollback_dir/restored"
@@ -160,7 +160,7 @@ EGRESS_SCRIPT="$tmp/egress.sh"
 
 # Cleanup only touches marks extracted from this script, never sweeps 1000 arbitrary marks.
 cleanup_calls="$tmp/cleanup-calls"
-ip(){ printf '%s\\n' "$*" >> "$cleanup_calls"; }
+ip(){ printf '%s\n' "$*" >> "$cleanup_calls"; }
 systemctl(){ :; }
 cleanup_egress
 grep -Fq -- '-4 rule del fwmark 4096 table 4096' "$cleanup_calls"
@@ -276,11 +276,11 @@ EGRESS_SCRIPT="$tmp/egress-two-addresses.sh"
 EGRESS_SERVICE="$tmp/egress-two-addresses.service"
 ip() {
   case "$*" in
-    "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\\n' ;;
+    "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
     "-o -4 addr show dev eth0 scope global")
-      printf '2: eth0 inet 198.51.100.10/24 scope global\\n3: eth0 inet 198.51.100.11/24 brd 198.51.100.255 scope global secondary\\n' ;;
+      printf '2: eth0 inet 198.51.100.10/24 scope global\n3: eth0 inet 198.51.100.11/24 brd 198.51.100.255 scope global secondary\n' ;;
     "-o -4 addr show dev eth0")
-      printf '2: eth0 inet 198.51.100.10/24 scope global\\n3: eth0 inet 198.51.100.11/24 brd 198.51.100.255 scope global secondary\\n' ;;
+      printf '2: eth0 inet 198.51.100.10/24 scope global\n3: eth0 inet 198.51.100.11/24 brd 198.51.100.255 scope global secondary\n' ;;
     "-4 rule show"|"-4 route show table all") : ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
   esac
