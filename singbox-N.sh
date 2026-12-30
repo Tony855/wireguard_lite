@@ -210,6 +210,17 @@ collect_egress_candidates() {
         }'
 }
 
+# Read ownership markers from this generated script. Keep a fallback for
+# older generated versions that predate MANAGED_MARK comments.
+read_managed_egress_marks() {
+    local script_path="${1:-$EGRESS_SCRIPT}"
+    [[ -f "$script_path" ]] || return 0
+    {
+        sed -nE 's/^# MANAGED_MARK: ([0-9]+)$/\1/p' "$script_path"
+        sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$script_path"
+    } | sort -nu
+}
+
 # 写入出口策略路由脚本：每个端口一个 fwmark、一张路由表、一条带 src 的 default 路由
 write_egress_script() {
     local count="$1"
@@ -355,7 +366,7 @@ prepare_egress() {
     }
     local old_marks=() old_mark mark_hex candidate_priority
     if [[ -f "$EGRESS_SCRIPT" ]]; then
-        mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        mapfile -t old_marks < <(read_managed_egress_marks "$EGRESS_SCRIPT")
     fi
     for ((i=0; i<count; i++)); do
         local candidate_mark=$((EGRESS_MARK_BASE + i))
@@ -416,7 +427,7 @@ cleanup_egress() {
     local owned_marks=()
     # 只从本脚本生成的出口脚本读取已登记的 mark；不再删除固定编号段。
     if [[ -f "$EGRESS_SCRIPT" ]]; then
-        mapfile -t owned_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        mapfile -t owned_marks < <(read_managed_egress_marks "$EGRESS_SCRIPT")
     fi
     for mark in "${owned_marks[@]}"; do
         ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
