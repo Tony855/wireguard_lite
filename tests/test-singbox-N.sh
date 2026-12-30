@@ -72,6 +72,40 @@ EGRESS_ADDRS=("2001:db8::10")
 write_egress_script 1
 grep -Fq 'ip -6 rule del fwmark 4096 table 4096' "$EGRESS_SCRIPT"
 grep -Fq '# MANAGED_MARK: 4096' "$EGRESS_SCRIPT"
+
+# Execute a generated policy script with an injected mid-apply failure.
+# The previous script must be replayed and restored as the executable.
+rollback_dir="$tmp/rollback"
+mkdir -p "$rollback_dir/bin"
+EGRESS_SCRIPT="$rollback_dir/egress.sh"
+EGRESS_GW=""
+EGRESS_DEV=eth0
+EGRESS_ADDRS=("2001:db8::10")
+cat > "$EGRESS_SCRIPT" <<'PREVIOUS'
+#!/usr/bin/env bash
+PREVIOUS_SCRIPT_VERSION=old
+printf '%s\\n' restored > "$ROLLBACK_MARKER"
+PREVIOUS
+chmod 0755 "$EGRESS_SCRIPT"
+ROLLBACK_MARKER="$rollback_dir/restored"
+export ROLLBACK_MARKER
+write_egress_script 1
+cat > "$rollback_dir/bin/ip" <<'MOCK_IP'
+#!/usr/bin/env bash
+case "$*" in
+  *" rule add "*) exit 42 ;;
+  *) exit 0 ;;
+esac
+MOCK_IP
+chmod 0755 "$rollback_dir/bin/ip"
+if PATH="$rollback_dir/bin:$PATH" "$EGRESS_SCRIPT"; then
+  echo "injected egress rule failure unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -Fq 'PREVIOUS_SCRIPT_VERSION=old' "$EGRESS_SCRIPT"
+grep -Fq restored "$ROLLBACK_MARKER"
+unset ROLLBACK_MARKER
+
 # Cleanup only touches marks extracted from this script, never sweeps 1000 arbitrary marks.
 cleanup_calls="$tmp/cleanup-calls"
 ip(){ printf '%s\\n' "$*" >> "$cleanup_calls"; }
