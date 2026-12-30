@@ -3,7 +3,6 @@
 umask 077
 
 # WireGuard-only_wg.sh：独立公网 IPv4 / nftables / Conntrack 管理器
-
 # 定义配置目录和IP池文件
 CONFIG_DIR="/etc/wireguard"
 CLIENT_DIR="$CONFIG_DIR/clients"
