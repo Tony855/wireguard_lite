@@ -976,42 +976,30 @@ iface_link_exists() { ip link show "$1" >/dev/null 2>&1; }
 pass "interface stop refuses active services and propagates link deletion failures"
 
 delete_order=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
-stop_line=$(grep -n 'stop_managed_interface' <<< "$delete_order" | cut -d: -f1)
-disable_line=$(grep -n 'systemctl disable "wg-quick@\${iface}"' <<< "$delete_order" | cut -d: -f1)
-stage_config_line=$(grep -n 'mv "${CONFIG_DIR}/${iface}.conf" "$staged_config"' <<< "$delete_order" | cut -d: -f1)
+stop_line=$(grep -n 'stop_managed_interface "$iface"' <<< "$delete_order" | cut -d: -f1)
+disable_line=$(grep -n 'systemctl disable "wg-quick@$iface"' <<< "$delete_order" | cut -d: -f1)
+stage_config_line=$(grep -n 'mv "$CONFIG_DIR/$iface.conf" "$staged_config"' <<< "$delete_order" | cut -d: -f1)
+forget_line=$(grep -n 'forget_managed_interface "$iface"' <<< "$delete_order" | cut -d: -f1)
 reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut -d: -f1)
-remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | tail -n1 | cut -d: -f1)
-[[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
-(( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile or autostart disable"
-grep -Fq '无法禁用接口自启动，按删除前状态恢复接口' <<< "$delete_order" || fail "autostart disable failure does not restore original interface state"
-grep -Fq 'restore_deleted_interface_state "$iface" "$active_before" "$enabled_before"' <<< "$delete_order" || fail "autostart disable failure does not restore original service state"
-delete_restore_body=$(sed -n '/^restore_deleted_interface_files() {/,/^}/p' "$script")
-delete_state_body=$(sed -n '/^restore_deleted_interface_state() {/,/^}/p' "$script")
-[[ -n "$delete_state_body" ]] || fail "interface deletion state restore helper missing"
-grep -Fq 'systemctl enable "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot restore previously enabled interface"
-grep -Fq 'systemctl disable "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot preserve previously disabled interface"
-grep -Fq 'systemctl start "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot restore previously active interface"
-grep -Fq 'systemctl stop "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot preserve previously inactive interface"
-grep -Fq 'systemctl is-active "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback does not verify active state"
-grep -Fq 'systemctl is-enabled "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback does not verify enabled state"
-grep -Fq 'active_before=$(systemctl is-active "wg-quick@${iface}"' <<< "$delete_order" || fail "delete does not snapshot pre-operation active state"
-grep -Fq 'enabled_before=$(systemctl is-enabled "wg-quick@${iface}"' <<< "$delete_order" || fail "delete does not snapshot pre-operation enabled state"
-grep -Fq 'restore_deleted_interface_state "$iface" "$active_before" "$enabled_before"' <<< "$delete_order" || fail "delete abort paths do not restore exact original service state"
-pass "interface deletion rollback restores and verifies original active/enabled state"
-grep -Fq '恢复接口配置失败' <<< "$delete_restore_body" || fail "failed nftables reconcile does not restore staged interface config"
-[[ -n "$delete_restore_body" ]] || fail "transactional interface deletion restore helper missing"
-grep -Fq 'mv -- "$staged_mapping" "$mapping_file_path"' <<< "$delete_restore_body" || fail "rollback does not restore staged mapping with checked rename"
-grep -Fq 'mv -- "$staged_config" "${CONFIG_DIR}/${iface}.conf"' <<< "$delete_restore_body" || fail "rollback does not restore staged interface config with checked rename"
-grep -Fq 'restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"' <<< "$delete_order" || fail "failed reconcile does not use checked file restoration"
-grep -Fq 'forget_managed_interface "$iface"' <<< "$delete_order" || fail "interface deletion does not clear manifest ownership before reconcile"
-grep -Fq 'record_managed_interface "$iface"' <<< "$delete_order" || fail "interface deletion rollback does not restore manifest ownership"
-delete_forget_line=$(grep -n 'if ! forget_managed_interface "$iface"' <<< "$delete_order" | cut -d: -f1)
-delete_reconcile_line=$(grep -n 'if ! reconcile_impl 1' <<< "$delete_order" | tail -n1 | cut -d: -f1)
-[[ -n "$delete_forget_line" && -n "$delete_reconcile_line" ]] || fail "interface deletion ownership/reconcile transaction stages missing"
-(( delete_forget_line < delete_reconcile_line )) || fail "interface deletion reconciles before removing stale manifest ownership"
-grep -Fq '接口保持停止' <<< "$delete_order" || fail "rollback failure may start an interface without restored config"
-if grep -Fq 'mv "$staged_mapping" "$mf" || true' <<< "$delete_order"; then fail "mapping restoration failure is still suppressed"; fi
-pass "interface deletion rollback checks both staged-file restores and fails closed before interface restart"
+commit_line=$(grep -n 'interface_txn_phase "$txn_root" "$iface" committed' <<< "$delete_order" | cut -d: -f1)
+cleanup_line=$(grep -n 'rm -rf -- "$CLIENT_DIR/$iface" "$txn_dir"' <<< "$delete_order" | cut -d: -f1)
+[[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$forget_line" && -n "$reconcile_line" && -n "$commit_line" && -n "$cleanup_line" ]] || fail "safe interface deletion stages missing"
+(( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < forget_line && forget_line < reconcile_line && reconcile_line < commit_line && commit_line < cleanup_line )) || fail "interface deletion commit/cleanup order is unsafe"
+grep -Fq 'interface_txn_write "$txn_root" "$iface" delete prepared' <<< "$delete_order" || fail "delete intent is not durably journaled before interface changes"
+grep -Fq 'active_before=$(systemctl is-active "wg-quick@$iface"' <<< "$delete_order" || fail "delete does not snapshot pre-operation active state"
+grep -Fq 'enabled_before=$(systemctl is-enabled "wg-quick@$iface"' <<< "$delete_order" || fail "delete does not snapshot pre-operation enabled state"
+grep -Fq 'interface_txn_phase "$txn_root" "$iface" staged' <<< "$delete_order" || fail "delete does not persist staged-file phase"
+grep -Fq 'interface_txn_phase "$txn_root" "$iface" ownership_removed' <<< "$delete_order" || fail "delete does not persist ownership-removal phase"
+grep -Fq 'nftables 规则同步失败' <<< "$delete_order" || fail "interface deletion hides nftables reconcile failure"
+recovery_body=$(sed -n '/^recover_interface_transactions() {/,/^}/p' "$script")
+grep -Fq 'mv -- "$staged_config" "$config_file"' <<< "$recovery_body" || fail "delete recovery does not restore staged interface config"
+grep -Fq 'mv -- "$staged_mapping" "$mapping_path"' <<< "$recovery_body" || fail "delete recovery does not restore staged mapping"
+grep -Fq 'record_managed_interface "$iface" "$state_root"' <<< "$recovery_body" || fail "delete recovery does not restore ownership"
+grep -Fq 'restore_deleted_interface_state "$iface" "$active" "$enabled"' <<< "$recovery_body" || fail "delete recovery does not restore active/enabled state"
+grep -Fq 'reconcile_impl 1' <<< "$recovery_body" || fail "delete recovery does not reconcile restored firewall state"
+grep -Fq '[ "$phase" = committed ]' <<< "$recovery_body" || fail "committed transaction cleanup boundary missing"
+grep -Fq '目标配置已存在，拒绝覆盖' <<< "$recovery_body" || fail "delete recovery may overwrite a conflicting config"
+pass "interface deletion journal, atomic staging, rollback recovery and commit boundary"
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 create_body=$(sed -n '/^create_interface_impl() {/,/^}/p' "$script")
 grep -Fq 'while true; do' <<< "$create_body" || fail "server tunnel IP prompt does not allow retry after invalid input"
