@@ -21,6 +21,7 @@ wg_ip_pool_release wg0 203.0.113.10
 # there are no cross-interface duplicate reservations.
 printf 'shared\n' > "$WG_IP_POOL_DIR/allocation_mode.conf"
 wg_ip_pool_init
+wg_ip_pool_migrate_exclusive
 [[ "$(wg_ip_pool_current_mode)" == exclusive ]]
 if wg_ip_pool_set_mode shared 2>/dev/null; then
   echo "shared mode was incorrectly re-enabled" >&2; exit 1
