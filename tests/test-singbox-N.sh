@@ -169,7 +169,7 @@ fi
 unset -f ip
 unset EGRESS_IPV6
 
-# A foreign IPv6 policy rule using our first priority must fail closed.
+# A foreign route occupying the first managed table must fail closed.
 EGRESS_IPV6=2001:db8::10
 ip() {
   case "$*" in
