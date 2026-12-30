@@ -130,6 +130,15 @@ jq -e '
   ([.inbounds[].listen_port]|unique|length)==1000
 ' "$CONFIG_FILE" >/dev/null
 
+# Verify 1000-port client export creates all VMess links using the batch path.
+CONFIG_BASE_DIR="$tmp/exports-1000"
+generate_config_files vmess 30000 1000 "11111111-1111-4111-8111-111111111111" "/ws" "" ""
+vmess_export="$(find "$CONFIG_BASE_DIR" -maxdepth 1 -type d -name 'vmess_config_*' | sort | tail -n1)"
+[[ "$(wc -l < "$vmess_export/clients/v2rayN_import.txt")" -eq 1000 ]]
+[[ "$(wc -l < "$vmess_export/clients/Shadowrocket_import.txt")" -eq 1000 ]]
+[[ "$(wc -l < "$vmess_export/import/import_links.txt")" -eq 1000 ]]
+head -n1 "$vmess_export/clients/v2rayN_import.txt" | grep -q '^vmess://'
+
 # Scale guardrails: 1000 ports are accepted, but more are rejected.
 validate_port_range 21080 1000
 if validate_port_range 21080 1001; then
