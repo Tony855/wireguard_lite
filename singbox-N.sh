@@ -584,15 +584,24 @@ install_singbox() {
 generate_singbox_config() {
     local config_type="$1" start_port="$2" port_count="$3"
     local uuid="${4:-}" ws_path="${5:-}" proxy_user="${6:-}" proxy_pass="${7:-}"
-    local timestamp strategy singbox_log_level config_tmp
+    local timestamp strategy singbox_log_level config_tmp backup_tmp
     timestamp=$(date +%Y%m%d_%H%M%S)
     [[ "$config_type" == vmess || "$config_type" == socks || "$config_type" == http ]] || {
         log_error "不支持的入站协议: $config_type"; return 1;
     }
     CONFIG_BACKUP_FILE=""
     if [[ -f "$CONFIG_FILE" ]]; then
-        CONFIG_BACKUP_FILE="${CONFIG_FILE}.bak.${timestamp}"
-        cp -p "$CONFIG_FILE" "$CONFIG_BACKUP_FILE" || return 1
+        mkdir -p "$CONFIG_DIR" || return 1
+        CONFIG_BACKUP_FILE="${CONFIG_FILE}.bak.${timestamp}.$"
+        backup_tmp=$(mktemp "$CONFIG_DIR/.config-backup.XXXXXX") || return 1
+        if ! cp -p "$CONFIG_FILE" "$backup_tmp" ||
+           ! cmp -s "$CONFIG_FILE" "$backup_tmp" ||
+           ! mv -f "$backup_tmp" "$CONFIG_BACKUP_FILE"; then
+            rm -f "$backup_tmp"
+            CONFIG_BACKUP_FILE=""
+            log_error "现有配置备份校验失败，拒绝继续生成"
+            return 1
+        fi
     fi
 
     strategy="ipv6_only"
