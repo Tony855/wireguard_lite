@@ -16,19 +16,34 @@ if wg_ip_pool_reserve wg1 203.0.113.10 2>/dev/null; then
 fi
 [[ "$(wg_ip_pool_allocate wg1)" == 203.0.113.11 ]]
 wg_ip_pool_release wg0 203.0.113.10
+wg_ip_pool_release wg1 203.0.113.11
 [[ "$(wg_ip_pool_allocate wg1)" == 203.0.113.10 ]]
-wg_ip_pool_set_mode shared
+# Shared mode is no longer permitted. Legacy shared pools migrate only when
+# there are no cross-interface duplicate reservations.
+printf 'shared\n' > "$WG_IP_POOL_DIR/allocation_mode.conf"
+wg_ip_pool_init
+wg_ip_pool_migrate_exclusive
+[[ "$(wg_ip_pool_current_mode)" == exclusive ]]
+if wg_ip_pool_set_mode shared 2>/dev/null; then
+  echo "shared mode was incorrectly re-enabled" >&2; exit 1
+fi
+wg_ip_pool_release wg1 203.0.113.10
 wg_ip_pool_reserve wg0 203.0.113.10
 if wg_ip_pool_reserve wg0 203.0.113.10 2>/dev/null; then
-  echo "shared mode allowed duplicate within same interface" >&2; exit 1
+  echo "duplicate reservation within one interface was accepted" >&2; exit 1
 fi
-[[ "$(wg_ip_pool_allocate wg2)" == 203.0.113.10 ]]
-if wg_ip_pool_set_mode exclusive 2>/dev/null; then
-  echo "exclusive mode enabled despite existing cross-interface duplicate" >&2; exit 1
+wg_ip_pool_release wg1 203.0.113.11
+[[ "$(wg_ip_pool_allocate wg2)" == 203.0.113.11 ]]
+# A legacy shared-mode file with cross-interface duplicates must fail closed.
+printf '%s\n' '203.0.113.10' >> "$WG_IP_POOL_DIR/wg2/used_ips.txt"
+printf 'shared\n' > "$WG_IP_POOL_DIR/allocation_mode.conf"
+if wg_ip_pool_allocate wg3 2>/dev/null; then
+  echo "allocation continued while shared mode contained duplicate owners" >&2; exit 1
 fi
+# Release remains available during recovery, even while allocation is blocked.
 wg_ip_pool_release wg0 203.0.113.10
 wg_ip_pool_release wg2 203.0.113.10
-wg_ip_pool_set_mode exclusive
+[[ "$(wg_ip_pool_allocate wg3)" == 203.0.113.10 ]]
 [[ "$(wg_ip_pool_current_mode)" == exclusive ]]
 if wg_ip_pool_reserve wg0 999.999.999.999 2>/dev/null; then
   echo "invalid IPv4 address accepted" >&2; exit 1
