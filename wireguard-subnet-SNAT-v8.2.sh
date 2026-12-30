@@ -1354,26 +1354,20 @@ start_interface_impl() {
 
     started=$SECONDS
     info "启动阶段: systemd start ($iface)"
-    if systemctl start "wg-quick@${iface}" 2>/dev/null; then
-        info "阶段完成: systemd start 命令返回，耗时 $((SECONDS - started)) 秒"
-        for i in 1 2 3 4 5; do
-            systemctl is-active "wg-quick@${iface}" >/dev/null 2>&1 && {
-                info "阶段完成: 接口进入 active，累计耗时 $((SECONDS - started)) 秒"
-                return 0
-            }
-            sleep 1
-        done
-    else
-        warn "阶段失败: systemd start，耗时 $((SECONDS - started)) 秒"
+    if ! systemctl start "wg-quick@${iface}" 2>/dev/null; then
+        warn "systemd start 返回失败，仍将核验 unit 与接口的实际状态"
     fi
 
-    started=$SECONDS
-    warn "启动阶段: systemd 未确认接口 active，尝试 wg-quick up"
-    if wg-quick up "$iface" >/dev/null 2>&1; then
-        info "阶段完成: wg-quick up，耗时 $((SECONDS - started)) 秒"
-        return 0
-    fi
-    err "阶段失败: wg-quick up，耗时 $((SECONDS - started)) 秒"
+    for i in 1 2 3 4 5; do
+        if systemctl is-active --quiet "wg-quick@${iface}" 2>/dev/null &&
+           iface_link_exists "$iface"; then
+            info "阶段完成: systemd unit active 且接口设备存在，耗时 $((SECONDS - started)) 秒"
+            return 0
+        fi
+        sleep 1
+    done
+
+    err "阶段失败: systemd 未能同时确认 unit active 与接口设备存在 ($iface)"
     return 1
 }
 
@@ -1581,29 +1575,53 @@ EOF
 }
 
 restart_interface_impl() {
-    local iface; iface=$(select_interface) || return $?
+    local iface active_before enabled_before enabled_before_flag=0
+    iface=$(select_interface) || return $?
     conf_exists "$iface" || { err "配置不存在"; return 1; }
 
-    # 先校验语法, 再停止服务 (避免停在坏配置上)
     if ! wg-quick strip "$iface" >/dev/null 2>&1; then
         err "配置语法错误, 拒绝重启以免中断服务"
         return 1
     fi
 
+    active_before=$(systemctl is-active "wg-quick@${iface}" 2>/dev/null || true)
+    enabled_before=$(systemctl is-enabled "wg-quick@${iface}" 2>/dev/null || true)
+    [ "$active_before" = active ] || active_before=inactive
+    [ "$enabled_before" = enabled ] && enabled_before_flag=1
+
     info "重启接口 $iface..."
-    # Do not hide a failed systemd stop or delete a live link behind a
-    # best-effort fallback. Verify the service and device are both down first.
     stop_managed_interface "$iface" || {
         err "接口未能安全停止，取消重启并保留现有配置: $iface"
         return 1
     }
 
-    start_interface_impl "$iface" || {
-        err "接口启动失败；配置和所有权记录保持不变，需检查 systemd/journal: $iface"
+    if ! start_interface_impl "$iface"; then
+        stop_managed_interface "$iface" || {
+            err "重启失败后接口未能安全停止，保留配置并要求人工检查: $iface"
+            return 1
+        }
+        restore_new_interface_enable_state "$iface" "$enabled_before_flag" || {
+            err "重启失败且无法恢复原 systemd enable 状态: $iface"
+            return 1
+        }
+        err "接口启动失败；已清理未受 systemd 管理的残留设备并恢复原 enable 状态: $iface"
         return 1
-    }
-    reconcile_impl 1 || {
-        err "接口已启动，但 nftables 规则同步失败"
+    fi
+
+    if ! reconcile_impl 1; then
+        stop_managed_interface "$iface" || {
+            err "nftables 同步失败且接口未能安全停止: $iface"
+            return 1
+        }
+        restore_new_interface_enable_state "$iface" "$enabled_before_flag" || {
+            err "nftables 同步失败且 systemd enable 状态恢复失败: $iface"
+            return 1
+        }
+        reconcile_impl 1 || {
+            err "接口已停止，但 nftables 回滚同步仍失败: $iface"
+            return 1
+        }
+        err "接口已停止以 fail-closed 处理 nftables 同步失败；原 enable 状态已恢复: $iface"
         return 1
     }
     ok "接口 $iface 已重启"
