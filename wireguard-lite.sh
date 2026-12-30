@@ -167,19 +167,11 @@ create_interface() {
     if [[ ! "$SUBNET" =~ ^([0-9]{1,3}\.){3}0/24$ ]] || ! wg_ip_pool_validate_ipv4 "${SUBNET%/*}"; then
         echo "错误: 子网格式无效，目前仅支持有效 IPv4 /24"; return 1
     fi
-    for config_file in "$CONFIG_DIR"/*.conf; do
-        [[ -f "$config_file" ]] || continue
-        subnet_file="${config_file%.conf}.subnet"
-        if [[ -s "$subnet_file" ]]; then
-            existing_subnet=$(cat "$subnet_file")
-        else
-            existing_address=$(awk -F'[[:space:]]*=[[:space:]]*' '/^[[:space:]]*Address[[:space:]]*=/ {print $2; exit}' "$config_file")
-            if [[ "$existing_address" == */24 ]]; then existing_subnet="${existing_address%.*}.0/24"; else existing_subnet=""; fi
-        fi
-        [[ "$existing_subnet" != "$SUBNET" ]] || {
-            echo "错误: 子网 $SUBNET 已被其他接口使用"; return 1;
-        }
-    done
+    validate_subnet "$SUBNET" || return 1
+    subnet_conflicts_with_existing || {
+        echo "错误: 接口子网与现有 WireGuard 地址或 Peer 网段冲突"
+        return 1
+    }
     init_ip_pool || return 1
     ext_if=$(ip route show default | awk '/^default/ {print $5; exit}')
     [[ -n "$ext_if" ]] || { echo "错误: 未找到默认出口接口"; return 1; }
