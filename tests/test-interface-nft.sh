@@ -16,8 +16,8 @@ case "${1:-}" in
     cat > "$NFT_CAPTURE"
     grep -q '^add table inet ' "$NFT_CAPTURE" || exit 2
     grep -q '^flush chain inet ' "$NFT_CAPTURE" || exit 2
-    grep -q 'snat to 203.0.113.10' "$NFT_CAPTURE" || exit 2
-    printf '%s\n' applied >> "$NFT_STATE"
+    grep -q 'snat to ' "$NFT_CAPTURE" || exit 2
+    awk '/^add table inet / {print $4}' "$NFT_CAPTURE" >> "$NFT_STATE"
     ;;
   list)
     [[ "${2:-}" == "table" && "${3:-}" == "inet" ]] || exit 2
@@ -44,7 +44,8 @@ grep -q 'ct state established,related accept' "$NFT_CAPTURE"
 grep -q 'ip saddr 10.20.0.0/24 oifname "eth0" snat to 203.0.113.10' "$NFT_CAPTURE"
 
 # A second interface has a separate table and distinct public SNAT address.
-sed -i 's/wg0/wg1/g; s/10.20.0.0/10.21.0.0/g; s/203.0.113.10/203.0.113.11/g' "$NFT_CAPTURE"
+wg_nft_apply wg1 10.21.0.0/24 203.0.113.11 eth0
+grep -q 'add table inet wglt_wg1' "$NFT_CAPTURE"
 grep -q 'snat to 203.0.113.11' "$NFT_CAPTURE"
 
 # The generated rules file is atomically persisted and private.
@@ -54,8 +55,7 @@ wg_nft_write_rules_file "$RULES" wg0 10.20.0.0/24 203.0.113.10 eth0
 grep -q 'snat to 203.0.113.10' "$RULES"
 
 # Removing wg0 addresses only its own table, never wg1.
-printf '%s\n' wglt_wg0 wglt_wg1 > "$NFT_STATE"
-wg_nft_remove wglt_wg0
+wg_nft_remove wg0
 grep -qxF wglt_wg0 "$NFT_DELETE_LOG"
 ! grep -qxF wglt_wg1 "$NFT_DELETE_LOG"
 echo "nftables interface SNAT tests passed"
