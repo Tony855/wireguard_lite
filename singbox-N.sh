@@ -221,7 +221,11 @@ write_egress_script() {
     fi
     # 只清理由上一版本脚本生成的规则，绝不扫描/删除整个编号区间。
     if [[ -f "$EGRESS_SCRIPT" ]]; then
-        mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        cp -p "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.previous.tmp" || return 1
+        mv -f "$EGRESS_SCRIPT.previous.tmp" "$EGRESS_SCRIPT.previous" || return 1
+    else
+        rm -f "$EGRESS_SCRIPT.previous" "$EGRESS_SCRIPT.previous.tmp"
     fi
     {
         echo "#!/usr/bin/env bash"
@@ -274,12 +278,9 @@ ROLLBACK
                 echo "ip -6 route flush table $old_mark 2>/dev/null || true"
             fi
         done
-    } > "$EGRESS_SCRIPT"
-    chmod 0755 "$EGRESS_SCRIPT"
-    if [[ -f "$EGRESS_SCRIPT" ]]; then
-        : # the generated script is installed atomically below
-    fi
-    chmod 0755 "$EGRESS_SCRIPT"
+    } > "$EGRESS_SCRIPT.tmp"
+    chmod 0755 "$EGRESS_SCRIPT.tmp" || { rm -f "$EGRESS_SCRIPT.tmp"; return 1; }
+    mv -f "$EGRESS_SCRIPT.tmp" "$EGRESS_SCRIPT" || { rm -f "$EGRESS_SCRIPT.tmp"; return 1; }
 }
 
 write_egress_service() {
