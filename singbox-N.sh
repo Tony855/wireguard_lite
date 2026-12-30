@@ -39,7 +39,7 @@ require_root() {
 validate_port_range() {
     local start="${1:-}" count="${2:-}"
     [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
-    (( start >= 1 && start <= 65535 && count >= 1 && count <= 1000 )) || return 1
+    (( start >= 1 && start <= 65535 && count >= 1 && count <= 10000 )) || return 1
     (( start + count - 1 <= 65535 ))
 }
 
@@ -354,6 +354,10 @@ prepare_egress() {
         log_error "接口 $EGRESS_DEV 上没有可用的全局 IPv6 出口地址"
         return 1
     fi
+    if (( count > 10000 )); then
+        log_error "单次最多支持 10000 个端口和独立 IPv6 出口"
+        return 1
+    fi
     # One distinct source address per port is a hard guarantee, not best effort.
     if (( count > ${#valid[@]} )); then
         log_error "请求 $count 个独立出口，但接口 $EGRESS_DEV 只有 ${#valid[@]} 个唯一可用 IPv6 地址；拒绝复用出口"
@@ -413,9 +417,6 @@ prepare_egress() {
     for ((i=0; i<count; i++)); do
         echo "  端口 $((start + i)) -> 出口 ${EGRESS_ADDRS[i]}"
     done
-    if (( count > ${#valid[@]} )); then
-        log_warn "端口数 ($count) 多于可用出口地址数 (${#valid[@]})，部分端口将共享出口地址"
-    fi
 
     write_egress_script "$count"
     write_egress_service
