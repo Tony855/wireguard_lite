@@ -361,12 +361,13 @@ sudo bash ./singbox-H.sh --socks-release-v2 socks-main
 
 ### 14.8 最新自动化验收与剩余边界
 
-最新已验证功能 HEAD `5d2cf5c1494e3f6f3ece0380da0b3897bd0c610a`：
-- singbox-H Push run `52098379537`：completed / success。
-- singbox-H PR run `52098385000`：completed / success。
-- WireGuard Lite shell validation run `52098384931`：completed / success。
-- Bash validation、Debian 12、Debian 13、Ubuntu 22.04、Ubuntu 24.04 compatibility jobs：全部 success。
-- 本手册后续记录的卸载失败关闭修复将产生新 HEAD；需以该新 HEAD 的 CI 结果作为最终验证。
+最新验收 HEAD `276370e7453b3632f65e084cf9a1c22b7654516c`：
+- singbox-H Push run `52669218943`：completed / success。
+- singbox-H PR run `52669210551`：completed / success。
+- WireGuard Lite shell validation run `52669218905`：completed / success。
+- Bash validation、ShellCheck、Debian 12、Debian 13、Ubuntu 22.04、Ubuntu 24.04 compatibility jobs：全部 success。
+- 新增卸载 fail-closed 负向测试覆盖 cleanup runtime 缺失和 cleanup 执行失败，两个场景均保留 ownership ledger 并通过。
+- Linux network namespace IPv4/IPv6 egress failure/blackhole/recovery integration test 通过；不等同真实 Debian 13 主机 systemd 验收。
 - 专项测试覆盖 v1 多端口迁移、auto egress 无源地址拒绝、SOCKS5 多 service provision/export/inventory/release、最后一个 SOCKS5 service 释放后的空 manifest 与资源清理。
 - 同一专项测试覆盖 services v2 正式 apply 成功和模拟主服务重启失败时 config、ownership ledger、runtime、units、IPv4/IPv6 routes/rules 全量回滚。
 - CI 下载真实 sing-box 二进制验证 config；主机变更测试在隔离 test root 和 fake systemctl/ip 中运行，不等同真实 Debian 13 服务器验收。
