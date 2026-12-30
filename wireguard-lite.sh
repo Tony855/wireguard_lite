@@ -526,6 +526,22 @@ migrate_interface_snat() {
             echo "错误: 无法释放旧客户端公网 IP 占用: $nat_ip"; return 1;
         }
     done < <(grep '^# WG_CLIENT_SNAT ' "$config" 2>/dev/null || :)
+    # Collapse legacy per-client reservations so this interface owns exactly one public IP.
+    local used_file used_ip
+    used_file="$IP_POOL_DIR/$FIXED_IFACE/used_ips.txt"
+    if [[ -f "$used_file" ]]; then
+        while IFS= read -r used_ip; do
+            [[ -n "$used_ip" && "$used_ip" != "$public_ip" ]] || continue
+            wg_ip_pool_release "$FIXED_IFACE" "$used_ip" || {
+                echo "错误: 无法释放历史客户端公网 IP 占用: $used_ip"; return 1;
+            }
+        done < "$used_file"
+    fi
+    if ! grep -qxF "$public_ip" "$used_file" 2>/dev/null; then
+        wg_ip_pool_reserve "$FIXED_IFACE" "$public_ip" || {
+            echo "错误: 无法确保接口唯一公网 IP 已登记在 IP 池"; return 1;
+        }
+    fi
     # Remove the old interface MASQUERADE rule, without touching unrelated NAT rules.
     if iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE 2>/dev/null; then
         while iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE 2>/dev/null; do
