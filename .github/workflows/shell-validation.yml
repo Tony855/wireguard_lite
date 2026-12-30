@@ -29,7 +29,7 @@ jobs:
       - name: Install validation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck jq openssl curl
+          sudo apt-get install -y shellcheck jq openssl curl iproute2 iptables conntrack iputils-ping
 
       - name: Bash syntax validation
         run: |
@@ -48,6 +48,7 @@ jobs:
           bash -n lib/client-snat.sh
           bash -n lib/interface-snat.sh
           bash -n tests/test-interface-snat.sh
+          bash -n tests/test-interface-snat-netns.sh
           bash -n tests/test-client-snat.sh
           bash -n tests/test-network-validation.sh
           bash -n tests/test-public-ip-pool.sh
@@ -56,7 +57,7 @@ jobs:
 
       - name: ShellCheck critical diagnostics
         run: |
-          shellcheck --severity=error mihomoH-ipv6.sh tests/test-mihomo-ipv6-egress-cleanup.sh tests/test-mihomo-ipv6-egress-cleanup-netns.sh tests/test-mihomo-ipv6-transaction-lock.sh tests/test-mihomo-ipv6-config-generation.sh wireguard-lite.sh WireGuard-only_wg.sh tests/check-wireguard-only-wg.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh lib/interface-snat.sh tests/test-interface-snat.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
+          shellcheck --severity=error mihomoH-ipv6.sh tests/test-mihomo-ipv6-egress-cleanup.sh tests/test-mihomo-ipv6-egress-cleanup-netns.sh tests/test-mihomo-ipv6-transaction-lock.sh tests/test-mihomo-ipv6-config-generation.sh wireguard-lite.sh WireGuard-only_wg.sh tests/check-wireguard-only-wg.sh wireguard-subnet-SNAT.sh wireguard-subnet-SNAT-v8.1.sh lib/network-validation.sh lib/public-ip-pool.sh lib/client-snat.sh lib/interface-snat.sh tests/test-interface-snat.sh tests/test-interface-snat-netns.sh tests/test-client-snat.sh tests/test-network-validation.sh tests/test-public-ip-pool.sh tests/check-wireguard-subnet-main.sh tests/check-wireguard-subnet-v8.1.sh
 
       - name: Mihomo IPv6 exact egress ownership cleanup tests
         run: bash tests/test-mihomo-ipv6-egress-cleanup.sh
@@ -99,6 +100,9 @@ jobs:
 
       - name: Standalone WireGuard-only script parity checks
         run: bash tests/check-wireguard-only-wg.sh
+
+      - name: Interface SNAT + Conntrack network namespace tests
+        run: sudo bash tests/test-interface-snat-netns.sh
 
       - name: Main entry point routing regression tests
         run: bash tests/check-wireguard-subnet-main.sh wireguard-subnet-SNAT.sh
