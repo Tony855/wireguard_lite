@@ -440,7 +440,7 @@ generate_singbox_config() {
         tag="${config_type}-${port}"
         if [[ "$config_type" == vmess ]]; then
             inbound=$(jq -n --arg tag "$tag" --arg uuid "$uuid" --arg path "$ws_path" --argjson port "$port" \
-                '{type:"vmess",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{name:("user-"+($tag|split("-")[-1])),uuid:$uuid}],transport:{type:"ws",path:$path}}')
+                '{type:"vmess",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{name:("user-"+($tag|split("-")[-1])),uuid:$uuid,alterId:0}],transport:{type:"ws",path:$path}}')
         elif [[ "$config_type" == socks ]]; then
             if [[ -n "$proxy_user" ]]; then
                 inbound=$(jq -n --arg tag "$tag" --arg user "$proxy_user" --arg pass "$proxy_pass" --argjson port "$port" \
