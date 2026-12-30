@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/public-ip-pool.sh"
 source "$SCRIPT_DIR/lib/client-snat.sh" # legacy cleanup and safe client-name validation
 source "$SCRIPT_DIR/lib/interface-snat.sh"
+source "$SCRIPT_DIR/lib/network-validation.sh"
 WG_IP_POOL_DIR="$IP_POOL_DIR"
 FIXED_IFACE="wg0"  # 固定接口名称
 SUBNET="10.199.199.0/24"  # 固定子网
@@ -82,6 +83,11 @@ init_ip_pool() {
         log "公网IP池为空"
         return 1
     fi
+    validate_public_ip_pool "$PUBLIC_IP_FILE" || {
+        echo "错误: 公网 IP 池包含非公网、无效或重复地址"
+        log "公网 IP 池校验失败"
+        return 1
+    }
 }
 
 get_available_public_ip() {
