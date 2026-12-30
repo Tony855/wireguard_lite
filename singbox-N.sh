@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sing-box Server Configuration Utility
-# Version: 3.2.3
+# Version: 1.0.0
 # Features: Auto-install Sing-box, Export configs, IPv6-only/IPv6-prefer outbound,
 #           Per-port IPv6 egress binding (policy routing), Stats, BBR.
 #
@@ -420,138 +420,75 @@ install_singbox() {
 # 4. 配置生成
 # ==========================================
 generate_singbox_config() {
-    local config_type="$1"
-    local start_port="$2"
-    local port_count="$3"
-    local uuid="${4:-}"
-    local ws_path="${5:-}"
-    local proxy_user="${6:-}"
-    local proxy_pass="${7:-}"
-    local timestamp
+    local config_type="$1" start_port="$2" port_count="$3"
+    local uuid="${4:-}" ws_path="${5:-}" proxy_user="${6:-}" proxy_pass="${7:-}"
+    local timestamp i port tag inbound item strategy singbox_log_level
+    local inbounds='[]' outbounds='[]' route_rules='[]' selector_tags='[]' dns_servers='[]'
     timestamp=$(date +%Y%m%d_%H%M%S)
-    local i
+    [[ "$config_type" == vmess || "$config_type" == socks || "$config_type" == http ]] || {
+        log_error "不支持的入站协议: $config_type"; return 1;
+    }
+    if [[ -f "$CONFIG_FILE" ]]; then cp "$CONFIG_FILE" "${CONFIG_FILE}.bak.${timestamp}"; fi
 
-    if [[ -f "$CONFIG_FILE" ]]; then
-        cp "$CONFIG_FILE" "${CONFIG_FILE}.bak.${timestamp}"
-    fi
-
-    cat <<EOF > "$CONFIG_FILE"
-# Sing-box 服务端配置 - 出站策略: $OUTBOUND_IP_VERSION
-# 生成时间: $(date -Iseconds)
-allow-lan: true
-bind-address: '*'
-mode: rule
-log-level: $LOG_LEVEL
-log-file: $LOG_FILE
-ipv6: true
-ip-version: $OUTBOUND_IP_VERSION
-external-controller: 127.0.0.1:9090
-
-dns:
-  enable: true
-  ipv6: true
-  enhanced-mode: normal
-  nameserver:
-EOF
-    for dns in "${DNS_SERVERS[@]}"; do
-        echo "    - $dns" >> "$CONFIG_FILE"
-    done
-
-    cat <<EOF >> "$CONFIG_FILE"
-
-listeners:
-EOF
+    strategy="ipv6_only"
+    [[ "$OUTBOUND_IP_VERSION" != "ipv6-prefer" ]] || strategy="prefer_ipv6"
+    singbox_log_level="$LOG_LEVEL"
+    [[ "$singbox_log_level" != "warning" ]] || singbox_log_level="warn"
 
     for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i))
-        if [[ "$config_type" == "vmess" ]]; then
-            # singbox-N 入站 VMess 的 WebSocket 路径字段是 ws-path
-            cat <<EOF >> "$CONFIG_FILE"
-  - name: vmess-$port
-    type: vmess
-    port: $port
-    listen: 0.0.0.0
-    users:
-      - username: user-$port
-        uuid: $uuid
-        alterId: 0
-    ws-path: "$ws_path"
-EOF
-        elif [[ "$config_type" == "socks" ]]; then
-            cat <<EOF >> "$CONFIG_FILE"
-  - name: socks-$port
-    type: socks
-    port: $port
-    listen: 0.0.0.0
-EOF
+        port=$((start_port+i))
+        tag="${config_type}-${port}"
+        if [[ "$config_type" == vmess ]]; then
+            inbound=$(jq -n --arg tag "$tag" --arg uuid "$uuid" --arg path "$ws_path" --argjson port "$port" \
+                '{type:"vmess",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{name:("user-"+($tag|split("-")[-1])),uuid:$uuid,alter_id:0}],transport:{type:"ws",path:$path}}')
+        elif [[ "$config_type" == socks ]]; then
             if [[ -n "$proxy_user" ]]; then
-                cat <<EOF >> "$CONFIG_FILE"
-    users:
-      - username: "$proxy_user"
-        password: "$proxy_pass"
-EOF
+                inbound=$(jq -n --arg tag "$tag" --arg user "$proxy_user" --arg pass "$proxy_pass" --argjson port "$port" \
+                    '{type:"socks",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{username:$user,password:$pass}]}')
+            else
+                inbound=$(jq -n --arg tag "$tag" --argjson port "$port" \
+                    '{type:"socks",tag:$tag,listen:"0.0.0.0",listen_port:$port}')
             fi
-        elif [[ "$config_type" == "http" ]]; then
-            cat <<EOF >> "$CONFIG_FILE"
-  - name: http-$port
-    type: http
-    port: $port
-    listen: 0.0.0.0
-EOF
+        else
             if [[ -n "$proxy_user" ]]; then
-                cat <<EOF >> "$CONFIG_FILE"
-    users:
-      - username: "$proxy_user"
-        password: "$proxy_pass"
-EOF
+                inbound=$(jq -n --arg tag "$tag" --arg user "$proxy_user" --arg pass "$proxy_pass" --argjson port "$port" \
+                    '{type:"http",tag:$tag,listen:"0.0.0.0",listen_port:$port,users:[{username:$user,password:$pass}]}')
+            else
+                inbound=$(jq -n --arg tag "$tag" --argjson port "$port" \
+                    '{type:"http",tag:$tag,listen:"0.0.0.0",listen_port:$port}')
             fi
         fi
+        inbounds=$(jq -c --argjson item "$inbound" '. + [$item]' <<<"$inbounds")
+        item="EGRESS-$port"
+        outbounds=$(jq -c --arg tag "$item" --arg strategy "$strategy" --argjson mark "$((EGRESS_MARK_BASE+i))" \
+            '. + [{type:"direct",tag:$tag,routing_mark:$mark,domain_resolver:{server:"upstream",strategy:$strategy}}]' <<<"$outbounds")
+        selector_tags=$(jq -c --arg tag "$item" '. + [$tag]' <<<"$selector_tags")
+        route_rules=$(jq -c --arg inbound "$tag" --arg outbound "$item" \
+            '. + [{inbound:[$inbound],action:"route",outbound:$outbound}]' <<<"$route_rules")
     done
 
-    # 每个端口一个带 routing-mark 的 direct 出站，绑定到对应的出口 IPv6
-    cat <<EOF >> "$CONFIG_FILE"
-
-proxies:
-EOF
-    for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i))
-        cat <<EOF >> "$CONFIG_FILE"
-  - name: EGRESS-$port
-    type: direct
-    udp: true
-    ip-version: $OUTBOUND_IP_VERSION
-    routing-mark: $((EGRESS_MARK_BASE + i))
-EOF
-    done
-
-    cat <<EOF >> "$CONFIG_FILE"
-
-proxy-groups:
-  - name: PROXY
-    type: select
-    proxies:
-EOF
-    for ((i=0; i<port_count; i++)); do
-        echo "      - EGRESS-$((start_port + i))" >> "$CONFIG_FILE"
-    done
-
-    cat <<EOF >> "$CONFIG_FILE"
-
-rules:
-EOF
-    # 按入站端口分流到对应出口
-    for ((i=0; i<port_count; i++)); do
-        echo "  - IN-PORT,$((start_port + i)),EGRESS-$((start_port + i))" >> "$CONFIG_FILE"
-    done
-
-    # 纯 IPv6 策略下拒绝 IPv4 字面量目标
-    if [[ "$OUTBOUND_IP_VERSION" == "ipv6" ]]; then
-        echo "  - IP-CIDR,0.0.0.0/0,REJECT,no-resolve" >> "$CONFIG_FILE"
+    outbounds=$(jq -c '. + [{type:"direct",tag:"DNS-DIRECT"}]' <<<"$outbounds")
+    if [[ "$OUTBOUND_IP_VERSION" == ipv6 ]]; then
+        route_rules=$(jq -c '[{ip_version:4,action:"reject"}] + .' <<<"$route_rules")
+        dns_servers=$(jq -n '[{type:"udp",tag:"upstream",server:"2001:4860:4860::8888",server_port:53,detour:"DNS-DIRECT"},{type:"udp",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:53,detour:"DNS-DIRECT"}]')
+    else
+        dns_servers=$(jq -n '[{type:"udp",tag:"upstream",server:"8.8.8.8",server_port:53,detour:"DNS-DIRECT"},{type:"udp",tag:"cloudflare",server:"1.1.1.1",server_port:53,detour:"DNS-DIRECT"}]')
     fi
-    echo "  - MATCH,PROXY" >> "$CONFIG_FILE"
 
+    mkdir -p "$CONFIG_DIR" "$LOG_DIR"
+    jq -n --arg level "$singbox_log_level" --arg output "$LOG_FILE" --arg strategy "$strategy" \
+        --argjson inbounds "$inbounds" --argjson outbounds "$outbounds" \
+        --argjson rules "$route_rules" --argjson dns_servers "$dns_servers" --argjson selector_tags "$selector_tags" \
+        '{
+          log:{level:$level,output:$output,timestamp:true},
+          dns:{servers:$dns_servers,final:"upstream",strategy:$strategy},
+          inbounds:$inbounds,
+          outbounds:($outbounds + [{type:"selector",tag:"PROXY",outbounds:$selector_tags,default:$selector_tags[0]}]),
+          route:{rules:$rules,final:"PROXY",auto_detect_interface:true}
+        }' > "$CONFIG_FILE" || { log_error "Sing-box JSON 配置生成失败"; return 1; }
+    chmod 0640 "$CONFIG_FILE"
     chown nobody:"$(detect_group)" "$CONFIG_FILE" 2>/dev/null || true
-    echo "配置文件已生成: $CONFIG_FILE"
+    echo "Sing-box 配置文件已生成: $CONFIG_FILE"
 }
 
 # ==========================================
@@ -749,7 +686,7 @@ config_singbox() {
     generate_singbox_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
 
     echo -e "\n测试配置..."
-    if ! "$BIN_PATH" -t -d "$CONFIG_DIR"; then
+    if ! "$BIN_PATH" check -c "$CONFIG_FILE"; then
         log_error "配置校验失败，请检查日志"
         return 1
     fi
