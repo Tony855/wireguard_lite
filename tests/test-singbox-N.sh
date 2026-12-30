@@ -164,6 +164,7 @@ ip(){ printf '%s\\n' "$*" >> "$cleanup_calls"; }
 systemctl(){ :; }
 cleanup_egress
 grep -Fq -- '-6 rule del fwmark 4096 table 4096' "$cleanup_calls"
+grep -Fq -- '-6 rule del fwmark 4096 prohibit' "$cleanup_calls"
 if grep -Fq -- '-6 rule del fwmark 4097 table 4097' "$cleanup_calls"; then
   echo "cleanup attempted to delete a stale mark no longer owned by the current script" >&2
   exit 1
@@ -350,6 +351,9 @@ write_egress_script 2
 grep -Fq 'ip -6 route replace default via 2001:db8::1 dev eth0 src 2001:db8::10 onlink table 4096' "$EGRESS_SCRIPT"
 grep -Fq 'ip -6 route replace default via 2001:db8::1 dev eth0 src 2001:db8::11 onlink table 4097' "$EGRESS_SCRIPT"
 [[ "$(grep -c 'ip -6 rule add fwmark' "$EGRESS_SCRIPT")" -eq 2 ]]
+[[ "$(grep -c 'ip -6 rule add fwmark .* prohibit' "$EGRESS_SCRIPT")" -eq 2 ]]
+grep -Fq 'ip -6 rule add fwmark 4096 prohibit priority 11000' "$EGRESS_SCRIPT"
+grep -Fq 'ip -6 rule add fwmark 4097 prohibit priority 11001' "$EGRESS_SCRIPT"
 ! grep -Eq 'ip -6 rule add .*from|ip -6 rule add .*iif|reverse|return' "$EGRESS_SCRIPT"
 
 # A failed route application must not silently fall back to another port's
