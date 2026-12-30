@@ -59,6 +59,8 @@ wg_iface_snat_ensure_public_ip() {
                 echo "Public IP $public_ip is already assigned without a matching ownership record" >&2
                 exit 1
             fi
+            ip address add "$public_ip/32" dev "$ext_if" || exit 1
+            added=1
         elif [[ "$found" != 1 ]]; then
             if ip -o -4 addr show 2>/dev/null |
                 awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
