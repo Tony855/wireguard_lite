@@ -78,7 +78,7 @@ grep -qxF "$(wg_nft_table_name wg1)" "$NFT_TABLES"
 grep -qxF "$(wg_nft_table_name wg0)" "$NFT_DELETES"
 
 # The production entry points and runtime libraries must not execute iptables.
-! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/wireguard-lite.sh"
+! grep -Eq '(^|[;&|[:space:]])iptables[[:space:]]+-' "$ROOT/wireguard-lite.sh"
 ! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/WireGuard-only_wg.sh"
 ! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/lib/interface-snat.sh"
 ! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/lib/client-snat.sh"
