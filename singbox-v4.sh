@@ -189,7 +189,7 @@ detect_egress_dev_gw() {
     [[ -n "$EGRESS_DEV" ]]
 }
 
-# 收集候选出口地址：手动指定优先；否则取出口网卡上的全局单播 IPv4（2000::/3），
+# 收集候选出口地址：手动指定优先；否则取出口网卡上的全局单播 IPv4，
 # 排除 deprecated / tentative / temporary（隐私扩展临时地址）
 collect_egress_candidates() {
     if [[ -n "${EGRESS_IPV4:-}" ]]; then
@@ -341,7 +341,7 @@ prepare_egress() {
     fi
 
     mapfile -t candidates < <(collect_egress_candidates)
-    assigned=$(ip -o -6 addr show dev "$EGRESS_DEV" 2>/dev/null | awk '{split($4,a,"/"); print a[1]}')
+    assigned=$(ip -o -4 addr show dev "$EGRESS_DEV" 2>/dev/null | awk '{split($4,a,"/"); print a[1]}')
 
     # Deduplicate candidates so repeated input cannot masquerade as distinct exits.
     local -A seen_addresses=()
