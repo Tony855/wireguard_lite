@@ -2951,6 +2951,7 @@ restore_uninstall_services() {
 }
 
 uninstall_all_impl() {
+    recover_interface_transactions || return 1
     read -rp "确认完全卸载？将删除本脚本登记的 WireGuard 接口、配置和 nftables 专属规则 (y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
 
@@ -3152,6 +3153,7 @@ uninstall_all_impl() {
 # 菜单
 #-------------------------------------------------------------------------------
 main_menu() {
+    with_lock "$LOCK_TIMEOUT_RECONCILE" recover_interface_transactions || die "接口事务恢复失败，拒绝进入交互菜单"
     while true; do
         printf '\n%s===== WireGuard Subnet v%s =====%s\n' \
             "$C_BLU" "$SCRIPT_VERSION" "$C_RST"
@@ -3195,7 +3197,7 @@ EOF
             9)  check_dependencies && \
                 with_lock "$LOCK_TIMEOUT_INTERACTIVE" delete_interface_impl ;;
             10) check_dependencies && \
-                with_lock "$LOCK_TIMEOUT_INTERACTIVE" reconcile_impl ;;
+                with_lock "$LOCK_TIMEOUT_INTERACTIVE" reconcile_recovery_impl ;;
             11) check_dependencies && health_check_impl ;;
             12) show_firewall_status ;;
             13) check_dependencies && diagnose_impl ;;
