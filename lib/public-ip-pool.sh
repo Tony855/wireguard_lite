@@ -39,8 +39,8 @@ wg_ip_pool_migrate_exclusive() (
         [[ -f "$file" ]] || continue
         while IFS= read -r ip; do
             [[ -n "$ip" ]] || continue
-            if [[ -n "\${owners[$ip]+x}" && "\${owners[$ip]}" != "$file" ]]; then
-                printf 'Cannot migrate shared pool: %s is assigned to multiple interfaces (%s, %s).\\n' "$ip" "\${owners[$ip]}" "$file" >&2
+            if [[ -n "${owners[$ip]+x}" && "${owners[$ip]}" != "$file" ]]; then
+                printf 'Cannot migrate shared pool: %s is assigned to multiple interfaces (%s, %s).\\n' "$ip" "${owners[$ip]}" "$file" >&2
                 duplicate=1
                 break
             fi
@@ -49,15 +49,15 @@ wg_ip_pool_migrate_exclusive() (
         (( duplicate )) && break
     done < <(find "$WG_IP_POOL_DIR" -mindepth 2 -maxdepth 2 -type f -name used_ips.txt -print)
     (( duplicate )) && return 1
-    tmp="$(mktemp "\${WG_IP_POOL_MODE_FILE}.XXXXXX")" || return 1
+    tmp="$(mktemp "${WG_IP_POOL_MODE_FILE}.XXXXXX")" || return 1
     printf 'exclusive\n' > "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 600 "$tmp" && mv -f "$tmp" "$WG_IP_POOL_MODE_FILE"
 )
 wg_ip_pool_contains() {
-    local target="\${1:-}" line
+    local target="${1:-}" line
     while IFS= read -r line || [[ -n "$line" ]]; do
-        line="\${line%%#*}"
-        line="\${line//[[:space:]]/}"
+        line="${line%%#*}"
+        line="${line//[[:space:]]/}"
         [[ "$line" == "$target" ]] && return 0
     done < "$WG_IP_POOL_FILE"
     return 1
