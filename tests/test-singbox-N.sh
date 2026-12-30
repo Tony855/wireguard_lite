@@ -166,12 +166,13 @@ ip() {
   case "$*" in
     "-6 route show default") printf 'default via 2001:db8::1 dev eth0 metric 100\\n' ;;
     "-o -6 addr show dev eth0") printf '2: eth0 inet6 2001:db8::10/64 scope global\\n' ;;
-    "-6 rule show") printf '1000: from all fwmark 0x2000 lookup 8192\\n' ;;
+    "-6 rule show") : ;;
+    "-6 route show table all") printf 'default via 2001:db8::1 dev eth0 table 4096\\n' ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
   esac
 }
 if prepare_egress 22080 1; then
-  echo "prepare_egress accepted a foreign rule using its priority" >&2
+  echo "prepare_egress accepted a foreign route table" >&2
   exit 1
 fi
 unset -f ip
