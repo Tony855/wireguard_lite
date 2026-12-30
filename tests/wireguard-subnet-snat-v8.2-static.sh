@@ -47,6 +47,15 @@ recover_interface_transactions "$txn_config" "$txn_state" || fail "interrupted c
 if grep -qx wgtest "$txn_state/managed_interfaces" 2>/dev/null; then fail "create recovery left ownership recorded"; fi
 [[ ! -e "$txn_config/.wg-subnet-interface-transactions/wgtest" ]] || fail "create recovery left a completed journal"
 recover_interface_transactions "$txn_config" "$txn_state" || fail "repeated create recovery was not idempotent"
+# Crash after the config rename but before its phase update must also roll back.
+mkdir -p "$txn_config/.wg-subnet-interface-transactions/wgstage"
+printf '%s\n' '# Managed-By: wg-subnet' '[Interface]' > "$txn_config/wgstage.conf"
+printf '%s\n' temporary > "$txn_config/.wg-subnet-interface-transactions/wgstage/interface.conf.tmp.partial"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgstage create config_installing inactive disabled 0 0 || fail "config-installing journal fixture failed"
+recover_interface_transactions "$txn_config" "$txn_state" || fail "config-installing recovery failed"
+[[ ! -e "$txn_config/wgstage.conf" ]] || fail "config-installing recovery left its config"
+[[ ! -e "$txn_config/.wg-subnet-interface-transactions/wgstage" ]] || fail "config-installing recovery left temp files or journal"
+[[ "$mock_reconcile_calls" -eq 2 ]] || fail "config-installing rollback did not reconcile firewall state"
 
 # A delete interrupted after both atomic renames must restore original files
 # without overwriting any conflicting destination.
@@ -993,6 +1002,8 @@ grep -Fq 'interface_txn_phase "$txn_root" "$iface" ownership_removed' <<< "$dele
 grep -Fq 'nftables 规则同步失败' <<< "$delete_order" || fail "interface deletion hides nftables reconcile failure"
 recovery_body=$(sed -n '/^recover_interface_transactions() {/,/^}/p' "$script")
 grep -Fq 'mv -- "$staged_config" "$config_file"' <<< "$recovery_body" || fail "delete recovery does not restore staged interface config"
+grep -Fq 'config_installing' <<< "$recovery_body" || fail "create recovery omits config-installing crash window"
+grep -Fq 'mapping_installing' <<< "$recovery_body" || fail "create recovery omits mapping-installing crash window"
 grep -Fq 'mv -- "$staged_mapping" "$mapping_path"' <<< "$recovery_body" || fail "delete recovery does not restore staged mapping"
 grep -Fq 'record_managed_interface "$iface" "$state_root"' <<< "$recovery_body" || fail "delete recovery does not restore ownership"
 grep -Fq 'restore_deleted_interface_state "$iface" "$active" "$enabled"' <<< "$recovery_body" || fail "delete recovery does not restore active/enabled state"
