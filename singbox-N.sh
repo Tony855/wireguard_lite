@@ -213,9 +213,12 @@ collect_egress_candidates() {
 # 写入出口策略路由脚本：每个端口一个 fwmark、一张路由表、一条带 src 的 default 路由
 write_egress_script() {
     local count="$1"
-    local i mark prio addr gw_part="" old_mark
+    local i mark prio addr gw_part="" route_onlink="" old_mark
     local old_marks=()
-    [[ -n "$EGRESS_GW" ]] && gw_part="via $EGRESS_GW "
+    if [[ -n "$EGRESS_GW" ]]; then
+        gw_part="via $EGRESS_GW "
+        route_onlink="onlink "
+    fi
     # 只清理由上一版本脚本生成的规则，绝不扫描/删除整个编号区间。
     if [[ -f "$EGRESS_SCRIPT" ]]; then
         mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
@@ -234,7 +237,7 @@ write_egress_script() {
             addr=${EGRESS_ADDRS[i]}
             # 登记本实例拥有的 mark，供下一次更新/卸载精确清理。
             echo "ip -6 rule del fwmark $mark table $mark 2>/dev/null || true"
-            echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr table $mark"
+            echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr ${route_onlink}table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
         done
     } > "$EGRESS_SCRIPT"
@@ -527,7 +530,7 @@ generate_singbox_config() {
             '. + [{inbound:[$inbound],action:"route",outbound:$outbound}]' <<<"$route_rules")
     done
 
-    outbounds=$(jq -c --arg iface "$EGRESS_DEV" '. + [{type:"direct",tag:"DNS-DIRECT",bind_interface:$iface}]' <<<"$outbounds")
+    outbounds=$(jq -c --arg iface "$EGRESS_DEV" '. + [{type:"direct",tag:"DNS-DIRECT",bind_interface:$iface,routing_mark:4095}]' <<<"$outbounds")
     if [[ "$OUTBOUND_IP_VERSION" == ipv6 ]]; then
         route_rules=$(jq -c '[{ip_version:4,action:"reject"}] + .' <<<"$route_rules")
         dns_servers=$(jq -n '[{type:"udp",tag:"upstream",server:"2001:4860:4860::8888",server_port:53,detour:"DNS-DIRECT"},{type:"udp",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:53,detour:"DNS-DIRECT"}]')
@@ -767,9 +770,33 @@ config_singbox() {
         fi
         return 1
     fi
-    sleep 1
-    if ! systemctl is-active --quiet singbox-N.service; then
-        log_error "Sing-box 启动失败，恢复上一次有效配置"
+    # systemd 在进程刚启动时可能短暂显示 active，随后才因 DNS/transport 初始化失败退出。
+    # 要求主进程连续稳定运行 5 秒，避免把短暂 active 误报为成功。
+    local stable_pid="" current_pid="" stable_seconds=0
+    for ((i=0; i<10; i++)); do
+        if systemctl is-active --quiet singbox-N.service; then
+            current_pid=$(systemctl show -p MainPID --value singbox-N.service 2>/dev/null || true)
+            if [[ "$current_pid" =~ ^[1-9][0-9]*$ ]]; then
+                if [[ "$current_pid" == "$stable_pid" ]]; then
+                    ((stable_seconds+=1))
+                else
+                    stable_pid="$current_pid"
+                    stable_seconds=1
+                fi
+                (( stable_seconds >= 5 )) && break
+            else
+                stable_pid=""
+                stable_seconds=0
+            fi
+        else
+            stable_pid=""
+            stable_seconds=0
+        fi
+        sleep 1
+    done
+    if (( stable_seconds < 5 )) || ! systemctl is-active --quiet singbox-N.service; then
+        log_error "Sing-box 未能连续稳定运行 5 秒，恢复上一次有效配置"
+        journalctl -u singbox-N.service -n 20 --no-pager -o cat >&2 || true
         if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
             cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
             systemctl restart singbox-N.service || log_error "旧配置恢复后服务仍未启动，请检查 systemd 日志"
