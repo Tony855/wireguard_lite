@@ -67,7 +67,7 @@ wg_iface_snat_ensure_public_ip() {
             (( added )) && ip address del "$public_ip/32" dev "$ext_if" >/dev/null 2>&1 || :
             exit 1
         }
-        if ! printf '%s %s\\n' "$ext_if" "$public_ip" > "$tmp"; then
+        if ! printf '%s %s\n' "$ext_if" "$public_ip" > "$tmp"; then
             rm -f "$tmp"
             (( added )) && ip address del "$public_ip/32" dev "$ext_if" >/dev/null 2>&1 || :
             exit 1
