@@ -1477,6 +1477,10 @@ create_interface_impl() {
         err "接口设备或 systemd unit 已存在，拒绝创建同名接口: $iface"
         return 1
     fi
+    if [ -e "$client_dir" ] || [ -L "$client_dir" ]; then
+        err "客户端目录已存在，拒绝覆盖或清理旧文件: $client_dir"
+        return 1
+    fi
     [ -d "$client_dir" ] && client_dir_present=1
     [ ! -e "$txn_dir" ] || { err "接口 $iface 存在未完成事务，拒绝新建"; return 1; }
     interface_txn_write "$txn_root" "$iface" create prepared "$active_before" "$enabled_before" 0 "$client_dir_present" || return 1
@@ -1675,10 +1679,14 @@ recover_interface_transactions() {
                 err "创建事务恢复无法确认接口已停止，保留日志: $iface"; return 1
             fi
             if [ -e "$config_file" ]; then
+                [ "$phase" != prepared ] || { err "创建事务尚未提交配置阶段，但目标配置已出现，拒绝删除: $config_file"; return 1; }
                 grep -qx '# Managed-By: wg-subnet' "$config_file" || { err "创建事务目标配置不属于本工具，拒绝删除: $config_file"; return 1; }
                 rm -f -- "$config_file" || return 1
             fi
-            if [ "$mapping_present" = 0 ]; then rm -f -- "$mapping_path" || return 1; fi
+            if [ "$mapping_present" = 0 ] && [ -e "$mapping_path" ]; then
+                [ "$(cat "$mapping_path" 2>/dev/null)" = "{}" ] || { err "创建事务映射目标存在非事务内容，拒绝删除: $mapping_path"; return 1; }
+                rm -f -- "$mapping_path" || return 1
+            fi
             if [ "$client_dir_present" = 0 ]; then rm -rf -- "$client_dir" || return 1; fi
             forget_managed_interface "$iface" "$state_root" || return 1
         else
@@ -1702,6 +1710,9 @@ recover_interface_transactions() {
             systemctl enable "wg-quick@$iface" >/dev/null 2>&1 || return 1
         else
             systemctl disable "wg-quick@$iface" >/dev/null 2>&1 || return 1
+        fi
+        if [ "$operation" = create ]; then
+            reconcile_impl 1 || { err "创建事务回滚后 nftables reconcile 失败，保留日志: $iface"; return 1; }
         fi
         rm -rf -- "$dir" || return 1
         sync -f "$root" || return 1
