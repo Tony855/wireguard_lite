@@ -30,7 +30,7 @@ wg_iface_snat_flush_conntrack() {
 
 wg_iface_snat_ensure_public_ip() {
     local public_ip="${1:-}" ext_if="${2:-}" ownership_file="${3:-}"
-    local found owner_if owner_ip tmp lock_file added=0 has_record=0
+    local found owner_if owner_ip extra tmp lock_file added=0 has_record=0
 
     wg_ip_pool_validate_ipv4 "$public_ip" || return 2
     [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || return 2
@@ -44,8 +44,8 @@ wg_iface_snat_ensure_public_ip() {
         # Never adopt an address that is already present without our ownership record.
         if [[ -f "$ownership_file" ]]; then
             has_record=1
-            read -r owner_if owner_ip < "$ownership_file" || exit 1
-            [[ "$owner_if" == "$ext_if" && "$owner_ip" == "$public_ip" ]] || {
+            read -r owner_if owner_ip extra < "$ownership_file" || exit 1
+            [[ -z "$extra" && "$owner_if" == "$ext_if" && "$owner_ip" == "$public_ip" ]] || {
                 echo "Public IP ownership record conflicts with requested interface/address" >&2
                 exit 1
             }
