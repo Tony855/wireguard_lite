@@ -160,6 +160,23 @@ fi
 unset -f ip
 unset EGRESS_IPV6
 
+# A foreign IPv6 policy rule using our first priority must fail closed.
+EGRESS_IPV6=2001:db8::10
+ip() {
+  case "$*" in
+    "-6 route show default") printf 'default via 2001:db8::1 dev eth0 metric 100\\n' ;;
+    "-o -6 addr show dev eth0") printf '2: eth0 inet6 2001:db8::10/64 scope global\\n' ;;
+    "-6 rule show") printf '1000: from all fwmark 0x2000 lookup 8192\\n' ;;
+    *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
+  esac
+}
+if prepare_egress 22080 1; then
+  echo "prepare_egress accepted a foreign rule using its priority" >&2
+  exit 1
+fi
+unset -f ip
+unset EGRESS_IPV6
+
 # Guard against reintroducing one socket-table scan per requested port.
 grep -Fq 'ss_output=$(ss -H -lntup' "$ROOT/singbox-N.sh"
 grep -Fq 'rule_snapshot=$(ip -6 rule show' "$ROOT/singbox-N.sh"
