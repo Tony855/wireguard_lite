@@ -154,6 +154,16 @@ if wg_iface_snat_ensure_public_ip 203.0.113.22 eth1 "$TMP/ownership/unowned"; th
   echo "expected unowned existing address to fail" >&2; exit 1
 fi
 [[ ! -e "$TMP/ownership/unowned" ]]
+# If an owned address moves to another NIC, release must preserve ownership.
+ip address del 203.0.113.20/32 dev eth0
+ip address add 203.0.113.20/32 dev eth1
+if wg_iface_snat_release_public_ip "$OWN"; then
+  echo "expected release to reject address moved to another interface" >&2; exit 1
+fi
+[[ -f "$OWN" ]]
+ip address del 203.0.113.20/32 dev eth1
+ip address add 203.0.113.20/32 dev eth0
+
 # Failed kernel deletion preserves the ownership record for safe retry.
 export IP_FAIL_DELETE=1
 if wg_iface_snat_release_public_ip "$OWN"; then
