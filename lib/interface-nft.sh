@@ -107,9 +107,9 @@ wg_nft_write_up_helper() {
 #!/usr/bin/env bash
 set -euo pipefail
 command -v nft >/dev/null 2>&1
-lock_dir="${WG_NFT_LOCK_DIR:-/run/lock}"
-mkdir -p "$lock_dir"
-exec 9>"$lock_dir/$table.lock"
+lock_dir="\${WG_NFT_LOCK_DIR:-/run/lock}"
+mkdir -p "\$lock_dir"
+exec 9>"\$lock_dir/$table.lock"
 flock -x 9
 nft list table inet "$table" >/dev/null 2>&1 || nft add table inet "$table"
 nft list chain inet "$table" forward 2>/dev/null | grep -q 'hook forward' || nft add chain inet "$table" forward '{ type filter hook forward priority filter; policy accept; }'
