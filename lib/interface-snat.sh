@@ -175,9 +175,9 @@ wg_iface_snat_configure_config() {
             print "PostUp = iptables -t nat -C POSTROUTING -s " subnet " -o " ext " -m conntrack --ctstate NEW -m comment --comment wireguard-lite:" iface " -j SNAT --to-source " ip " || iptables -t nat -I POSTROUTING 1 -s " subnet " -o " ext " -m conntrack --ctstate NEW -m comment --comment wireguard-lite:" iface " -j SNAT --to-source " ip
             print "PostUp = iptables -C FORWARD -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT || iptables -I FORWARD 1 -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT"
             print "PostUp = iptables -C FORWARD -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT || iptables -I FORWARD 1 -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT"
-            print "PreDown = iptables -t nat -D POSTROUTING -s " subnet " -o " ext " -m conntrack --ctstate NEW -m comment --comment wireguard-lite:" iface " -j SNAT --to-source " ip " 2>/dev/null || true
-            print "PreDown = iptables -D FORWARD -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT 2>/dev/null || true
-            print "PreDown = iptables -D FORWARD -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT 2>/dev/null || true
+            print "PreDown = iptables -t nat -D POSTROUTING -s " subnet " -o " ext " -m conntrack --ctstate NEW -m comment --comment wireguard-lite:" iface " -j SNAT --to-source " ip " 2>/dev/null || true"
+            print "PreDown = iptables -D FORWARD -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT 2>/dev/null || true"
+            print "PreDown = iptables -D FORWARD -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT 2>/dev/null || true"
             inserted=1
             next
         }
