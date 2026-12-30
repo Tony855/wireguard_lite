@@ -1124,7 +1124,8 @@ grep -Fq '创建阶段: 启动 WireGuard 接口' <<< "$create_body" || fail "int
 grep -Fq '创建阶段: 同步 nftables 规则' <<< "$create_body" || fail "nftables reconcile stage timing marker missing"
 start_impl=$(sed -n '/^start_interface_impl() {/,/^}/p' "$script")
 grep -Fq 'systemd start' <<< "$start_impl" || fail "systemd start timing marker missing"
-grep -Fq 'wg-quick up' <<< "$start_impl" || fail "wg-quick fallback timing marker missing"
+grep -Fq 'active 且接口设备存在' <<< "$start_impl" || fail "systemd startup does not verify active unit and link"
+if grep -Fq 'wg-quick up' <<< "$start_impl"; then fail "systemd startup still falls back to unmanaged wg-quick"; fi
 config_write_line=$(grep -n 'cat > "$config_tmp"' <<< "$create_body" | cut -d: -f1)
 manifest_line=$(grep -n 'record_managed_interface "$iface"' <<< "$create_body" | cut -d: -f1)
 start_line=$(grep -n 'start_interface_impl "$iface"' <<< "$create_body" | cut -d: -f1)
