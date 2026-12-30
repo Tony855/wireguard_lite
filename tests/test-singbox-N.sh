@@ -21,6 +21,7 @@ detect_group(){ printf root; }
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
 
 for protocol in vmess socks http; do
+  rm -f "$CONFIG_FILE"
   if [[ "$protocol" == vmess ]]; then
     generate_singbox_config "$protocol" 21080 2 "11111111-1111-4111-8111-111111111111" "/ws" "" ""
   else
@@ -39,6 +40,16 @@ for protocol in vmess socks http; do
   fi
   if [[ -n "${SINGBOX_TEST_BIN:-}" ]]; then "$SINGBOX_TEST_BIN" check -c "$CONFIG_FILE"; fi
 done
+
+# Incremental merge: adding a different protocol keeps existing ports;
+# reconfiguring the same protocol/port replaces it without duplicate listeners.
+rm -f "$CONFIG_FILE"
+generate_singbox_config socks 22000 2 "" "" "first-user" "first-pass"
+generate_singbox_config http 23000 2 "" "" "second-user" "second-pass"
+jq -e '([.inbounds[] | select(.type=="socks")] | length)==2 and ([.inbounds[] | select(.type=="http")] | length)==2 and ([.inbounds[].listen_port] | unique | length)==4' "$CONFIG_FILE" >/dev/null
+generate_singbox_config socks 22000 2 "" "" "updated-user" "updated-pass"
+jq -e '([.inbounds[] | select(.type=="socks")] | length)==2 and ([.inbounds[] | select(.type=="http")] | length)==2 and ([.inbounds[].listen_port] | unique | length)==4 and ([.inbounds[] | select(.type=="socks" and .users[0].username=="updated-user")] | length)==2' "$CONFIG_FILE" >/dev/null
+
 grep -Fq 'echo "0) 退出"' "$ROOT/singbox-N.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
 grep -Fq '选择 [0-10]: ' "$ROOT/singbox-N.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
 grep -Fq '0) echo "已退出。"; exit 0 ;;' "$ROOT/singbox-N.sh" || { echo "Zero selection does not exit cleanly" >&2; exit 1; }
@@ -170,6 +181,7 @@ done
 
 
 # Exercise full 1000-port JSON generation and verify every per-port object.
+rm -f "$CONFIG_FILE"
 generate_singbox_config socks 30000 1000 "" "" "" ""
 jq -e '
   (.inbounds|length)==1000 and
