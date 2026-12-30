@@ -142,48 +142,20 @@ grep -qxF 'eth0 203.0.113.20' "$IP_STATE"
 [[ "$(cat "$OWN")" == "eth0 203.0.113.20" ]]
 # Repeated ensure is idempotent for the matching owner.
 wg_iface_snat_ensure_public_ip 203.0.113.20 eth0 "$OWN"
-[[ "$(grep -c '^eth0 203.0.113.20
+[[ "$(grep -c '^eth0 203.0.113.20$' "$IP_STATE")" -eq 1 ]]
 # A mismatched ownership record must not move or overwrite the address.
 if wg_iface_snat_ensure_public_ip 203.0.113.21 eth0 "$OWN"; then
   echo "expected ownership mismatch to fail" >&2; exit 1
 fi
 [[ "$(cat "$OWN")" == "eth0 203.0.113.20" ]]
-# An address present without an ownership record must not be adopted.
+# An address present without a matching ownership record must not be adopted.
 printf 'eth1 203.0.113.22\n' >> "$IP_STATE"
 if wg_iface_snat_ensure_public_ip 203.0.113.22 eth1 "$TMP/ownership/unowned"; then
   echo "expected unowned existing address to fail" >&2; exit 1
 fi
 [[ ! -e "$TMP/ownership/unowned" ]]
 # Failed kernel deletion preserves the ownership record for safe retry.
-IP_FAIL_DELETE=1
-export IP_FAIL_DELETE
-if wg_iface_snat_release_public_ip "$OWN"; then
-  echo "expected address deletion failure" >&2; exit 1
-fi
-[[ -f "$OWN" ]]
-unset IP_FAIL_DELETE
-wg_iface_snat_release_public_ip "$OWN"
-[[ ! -e "$OWN" ]]
-! grep -qxF 'eth0 203.0.113.20' "$IP_STATE"
-# Repeated release is harmless.
-wg_iface_snat_release_public_ip "$OWN"
-
-echo "native nftables interface SNAT tests passed"
- "$IP_STATE")" -eq 1 ]]
-# A mismatched ownership record must not move or overwrite the address.
-if wg_iface_snat_ensure_public_ip 203.0.113.21 eth0 "$OWN"; then
-  echo "expected ownership mismatch to fail" >&2; exit 1
-fi
-[[ "$(cat "$OWN")" == "eth0 203.0.113.20" ]]
-# An address present without an ownership record must not be adopted.
-printf 'eth1 203.0.113.22\n' >> "$IP_STATE"
-if wg_iface_snat_ensure_public_ip 203.0.113.22 eth1 "$TMP/ownership/unowned"; then
-  echo "expected unowned existing address to fail" >&2; exit 1
-fi
-[[ ! -e "$TMP/ownership/unowned" ]]
-# Failed kernel deletion preserves the ownership record for safe retry.
-IP_FAIL_DELETE=1
-export IP_FAIL_DELETE
+export IP_FAIL_DELETE=1
 if wg_iface_snat_release_public_ip "$OWN"; then
   echo "expected address deletion failure" >&2; exit 1
 fi
