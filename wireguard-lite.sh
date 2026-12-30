@@ -45,7 +45,7 @@ backup_config() {
 write_metadata_atomic() {
     local target="$1" value="$2" tmp
     tmp="$(mktemp "$CONFIG_DIR/.metadata.XXXXXX")" || return 1
-    printf '%s\\n' "$value" > "$tmp" || { rm -f "$tmp"; return 1; }
+    printf '%s\n' "$value" > "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 600 "$tmp" && mv -f "$tmp" "$target" || {
         rm -f "$tmp"
         return 1
