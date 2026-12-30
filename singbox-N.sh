@@ -626,6 +626,7 @@ generate_config_files() {
     local config_type="$1" start_port="$2" port_count="$3"
     local uuid="$4" ws_path="$5" proxy_user="$6" proxy_pass="$7"
     local timestamp share_dir share_file
+    local vmess_links=()
     timestamp=$(date +%Y%m%d_%H%M%S)
     share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
     mkdir -p "$share_dir"/{json,clients,qrcodes,import}
@@ -656,6 +657,24 @@ generate_config_files() {
         echo
     } > "$share_file"
 
+    # VMess links are generated in one jq process rather than one process
+    # per port; keep the export loop focused on writing the client files.
+    if [[ "$config_type" == "vmess" ]]; then
+        mapfile -t vmess_links < <(
+            jq -nr --arg uuid "$uuid" --arg host "$PUBLIC_IPV4" --arg path "$ws_path" \
+                --argjson start "$start_port" --argjson count "$port_count" \
+                'range(0; $count) as $i |
+                 {v:"2",ps:("Sing-box-IPv6-"+(($start+$i)|tostring)),add:$host,
+                  port:(($start+$i)|tostring),id:$uuid,aid:"0",scy:"auto",
+                  net:"ws",type:"none",host:"",path:$path,tls:""} |
+                 @base64 | "vmess://"+.'
+        )
+        if (( ${#vmess_links[@]} != port_count )); then
+            log_error "VMess 批量分享链接生成数量不正确"
+            return 1
+        fi
+    fi
+
     if [[ "$config_type" == "http" ]]; then
         {
             echo "v2rayN 不提供通用 HTTP 分享链接导入；请在 v2rayN 中选择“添加 [HTTP]”并按下列信息逐个添加。"
@@ -670,7 +689,7 @@ generate_config_files() {
     fi
 
     for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i)) link="" vmess_json="" vmess_base64=""
+        local port=$((start_port + i)) link=""
         local remarks="Sing-box-IPv6-$port"
         {
             echo "=== 配置 $((i + 1)) ==="
@@ -684,10 +703,7 @@ generate_config_files() {
                 echo "协议: VMess + WebSocket" >> "$share_file"
                 echo "UUID: $uuid" >> "$share_file"
                 echo "WebSocket路径: $ws_path" >> "$share_file"
-                vmess_json=$(jq -cn --arg port "$port" --arg uuid "$uuid" --arg host "$PUBLIC_IPV4" --arg path "$ws_path" --arg remarks "$remarks" \
-                    '{v:"2",ps:$remarks,add:$host,port:$port,id:$uuid,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}')
-                vmess_base64=$(printf '%s' "$vmess_json" | base64 | tr -d '\r\n')
-                link="vmess://$vmess_base64"
+                link="${vmess_links[i]}"
                 printf '%s\n' "$link" >> "$v2rayn_file"
                 printf '%s\n' "$link" >> "$shadowrocket_file"
                 ;;
