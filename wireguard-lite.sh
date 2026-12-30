@@ -38,8 +38,18 @@ validate_ip() {
 }
 
 backup_config() {
-    cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak" 2>/dev/null && \
-    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.conf.bak"
+    cp "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.conf.bak" 2>/dev/null &&
+        chmod 600 "$CONFIG_DIR/$FIXED_IFACE.conf.bak"
+}
+
+write_metadata_atomic() {
+    local target="$1" value="$2" tmp
+    tmp="$(mktemp "$CONFIG_DIR/.metadata.XXXXXX")" || return 1
+    printf '%s\\n' "$value" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" && mv -f "$tmp" "$target" || {
+        rm -f "$tmp"
+        return 1
+    }
 }
 
 # ========================
@@ -215,11 +225,16 @@ EOF
         rm -f "$conf_tmp"; wg_iface_snat_release_public_ip "$owned_file" || :
         rollback_ip_allocation "$public_ip" || :; return 1
     fi
-    printf '%s\n' "$SUBNET" > "$CONFIG_DIR/$FIXED_IFACE.subnet"
-    printf '%s\n' "$public_ip" > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
-    printf '%s\n' "$ext_if" > "$CONFIG_DIR/$FIXED_IFACE.ext_if"
-    : > "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
-    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    if ! write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.subnet" "$SUBNET" ||
+       ! write_metadata_atomic "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$public_ip" ||
+       ! write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$ext_if" ||
+       ! write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed" "managed"; then
+        echo "错误: 接口元数据持久化失败，正在回滚"
+        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+        wg_iface_snat_release_public_ip "$owned_file" || :
+        rollback_ip_allocation "$public_ip" || :
+        return 1
+    fi
     if systemctl enable --now "wg-quick@$FIXED_IFACE" && wg_iface_snat_apply "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if"; then
         echo "接口 $FIXED_IFACE 创建成功"
         echo "公网出口 IP: $public_ip"
