@@ -110,6 +110,15 @@ rollback_ip_allocation() {
     wg_ip_pool_release "$FIXED_IFACE" "$1"
 }
 
+rollback_owned_public_ip() {
+    local ownership_file="${1:-}" public_ip="${2:-}"
+    if ! wg_iface_snat_release_public_ip "$ownership_file"; then
+        echo "严重错误: 公网 IP 所有权释放失败，保留 IP 池占用: $public_ip" >&2
+        return 1
+    fi
+    rollback_ip_allocation "$public_ip"
+}
+
 # ========================
 # 核心功能
 # ========================
@@ -180,21 +189,17 @@ create_interface() (
         echo "错误: 公网 IP 无法绑定到出口接口"; return 1
     fi
     port=$(get_available_port) || {
-        wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :
+        rollback_owned_public_ip "$owned_file" "$public_ip" || :
         return 1
     }
     server_private=$(wg genkey) || {
-        wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :; return 1;
+        rollback_owned_public_ip "$owned_file" "$public_ip" || :; return 1;
     }
     server_public=$(printf '%s' "$server_private" | wg pubkey) || {
-        wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :; return 1;
+        rollback_owned_public_ip "$owned_file" "$public_ip" || :; return 1;
     }
     conf_tmp=$(mktemp "$CONFIG_DIR/.$FIXED_IFACE.conf.XXXXXX") || {
-        wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :; return 1;
+        rollback_owned_public_ip "$owned_file" "$public_ip" || :; return 1;
     }
     cat > "$conf_tmp" <<EOF
 [Interface]
@@ -205,20 +210,17 @@ ListenPort = $port
 EOF
     if ! wg_iface_snat_configure_config "$conf_tmp" "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" "$CONFIG_DIR/$FIXED_IFACE.nft" "$CONFIG_DIR/$FIXED_IFACE-nft-up.sh"; then
         rm -f "$conf_tmp" "$CONFIG_DIR/$FIXED_IFACE.nft" "$CONFIG_DIR/$FIXED_IFACE-nft-up.sh"
-        wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :
+        rollback_owned_public_ip "$owned_file" "$public_ip" || :
         echo "错误: 无法生成接口 SNAT/Conntrack 配置"
         return 1
     fi
     chmod 600 "$conf_tmp" || {
         rm -f "$conf_tmp"
-        wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :
+        rollback_owned_public_ip "$owned_file" "$public_ip" || :
         return 1
     }
     if ! mv "$conf_tmp" "$CONFIG_DIR/$FIXED_IFACE.conf"; then
-        rm -f "$conf_tmp"; wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :; return 1
+        rm -f "$conf_tmp"; rollback_owned_public_ip "$owned_file" "$public_ip" || :; return 1
     fi
     if ! write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.subnet" "$SUBNET" ||
        ! write_metadata_atomic "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$public_ip" ||
@@ -226,8 +228,7 @@ EOF
        ! write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed" "managed"; then
         echo "错误: 接口元数据持久化失败，正在回滚"
         rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.nft" "$CONFIG_DIR/$FIXED_IFACE-nft-up.sh" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
-        wg_iface_snat_release_public_ip "$owned_file" || :
-        rollback_ip_allocation "$public_ip" || :
+        rollback_owned_public_ip "$owned_file" "$public_ip" || :
         return 1
     fi
     if systemctl enable --now "wg-quick@$FIXED_IFACE" && wg_iface_snat_apply "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if"; then
@@ -237,14 +238,24 @@ EOF
         log "接口创建成功: $FIXED_IFACE $public_ip $SUBNET $ext_if"
         return 0
     fi
-    systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null || :
-    wg_iface_snat_remove "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || :
-    wg_iface_snat_flush_conntrack "$SUBNET" || :
-    systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null || :
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.nft" "$CONFIG_DIR/$FIXED_IFACE-nft-up.sh" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
-    wg_iface_snat_release_public_ip "$owned_file" || :
-    rollback_ip_allocation "$public_ip" || :
-    echo "错误: 接口启动或 SNAT/Conntrack 初始化失败，已回滚"
+    local rollback_ok=1
+    systemctl stop "wg-quick@$FIXED_IFACE" 2>/dev/null || rollback_ok=0
+    if systemctl is-active --quiet "wg-quick@$FIXED_IFACE"; then rollback_ok=0; fi
+    wg_iface_snat_remove "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || rollback_ok=0
+    wg_iface_snat_flush_conntrack "$SUBNET" || rollback_ok=0
+    if (( rollback_ok )); then
+        systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null || rollback_ok=0
+    fi
+    if (( rollback_ok )); then
+        rollback_owned_public_ip "$owned_file" "$public_ip" || rollback_ok=0
+    fi
+    if (( rollback_ok )); then
+        rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.nft" "$CONFIG_DIR/$FIXED_IFACE-nft-up.sh" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+        echo "错误: 接口启动或 SNAT/Conntrack 初始化失败，资源已安全回滚"
+    else
+        echo "严重错误: 接口创建回滚未完成；保留公网 IP 和配置记录以便恢复: $FIXED_IFACE" >&2
+        log "严重错误: 接口创建回滚未完成，保留资源: $FIXED_IFACE"
+    fi
     log "接口创建回滚: $FIXED_IFACE"
     return 1
 )
