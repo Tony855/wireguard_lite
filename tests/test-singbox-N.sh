@@ -120,6 +120,16 @@ for protocol in vmess socks http; do
 done
 
 
+# Exercise full 1000-port JSON generation and verify every per-port object.
+generate_singbox_config socks 30000 1000 "" "" "" ""
+jq -e '
+  (.inbounds|length)==1000 and
+  ([.outbounds[]|select(.type=="direct" and (.tag|startswith("EGRESS-")))]|length)==1000 and
+  ([.route.rules[]|select(.inbound!=null)]|length)==1000 and
+  ([.outbounds[]|select(.type=="direct" and (.tag|startswith("EGRESS-")))|.routing_mark]|unique|length)==1000 and
+  ([.inbounds[].listen_port]|unique|length)==1000
+' "$CONFIG_FILE" >/dev/null
+
 # Scale guardrails: 1000 ports are accepted, but more are rejected.
 validate_port_range 21080 1000
 if validate_port_range 21080 1001; then
