@@ -514,6 +514,16 @@ validate_public_ip_state "$reserved_fixture/config" "$reserved_fixture/config/pu
 rm -rf "$reserved_fixture"
 pass "runtime SNAT validation requires reserved-IP state while preserving first-install recovery"
 
+# Both runtime reconciliation and the operator health check use strict
+# reserved-IP validation; only initialization/recovery may use the default.
+reconcile_source=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
+health_source=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
+grep -Fq 'validate_public_ip_state "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" 1' <<< "$reconcile_source" ||
+    fail "runtime reconcile does not require persisted reserved-IP state"
+grep -Fq 'validate_public_ip_state "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" 1' <<< "$health_source" ||
+    fail "health check does not report missing reserved-IP state"
+pass "reconcile and health check enforce strict reserved-IP state"
+
 # DNS is configurable but remains ordinary full-tunnel traffic (no DNS NAT).
 validate_dns_servers "8.8.8.8, 1.1.1.1" || fail "valid DNS resolver list rejected"
 [[ "$DNS_SERVERS_NORMALIZED" == "8.8.8.8, 1.1.1.1" ]] || fail "DNS resolver normalization failed"
