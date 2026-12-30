@@ -73,6 +73,7 @@ LOGROTATE_FILE="/etc/logrotate.d/singbox-N"
 EGRESS_DEV=""
 EGRESS_GW=""
 EGRESS_ADDRS=()
+CONFIG_BACKUP_FILE=""
 
 # ==========================================
 # 0. 出站策略与日志级别
@@ -231,7 +232,8 @@ write_egress_script() {
             mark=$((EGRESS_MARK_BASE + i))
             prio=$((EGRESS_PRIORITY_BASE + i))
             addr=${EGRESS_ADDRS[i]}
-            # 删除本脚本的旧实例后再添加；任何新增规则失败都让 oneshot 失败。
+            # 登记本实例拥有的 mark，供下一次更新/卸载精确清理。
+            echo "ip -6 rule del fwmark $mark table $mark 2>/dev/null || true"
             echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
         done
@@ -462,7 +464,11 @@ generate_singbox_config() {
     [[ "$config_type" == vmess || "$config_type" == socks || "$config_type" == http ]] || {
         log_error "不支持的入站协议: $config_type"; return 1;
     }
-    if [[ -f "$CONFIG_FILE" ]]; then cp "$CONFIG_FILE" "${CONFIG_FILE}.bak.${timestamp}"; fi
+    CONFIG_BACKUP_FILE=""
+    if [[ -f "$CONFIG_FILE" ]]; then
+        CONFIG_BACKUP_FILE="${CONFIG_FILE}.bak.${timestamp}"
+        cp -p "$CONFIG_FILE" "$CONFIG_BACKUP_FILE" || return 1
+    fi
 
     strategy="ipv6_only"
     [[ "$OUTBOUND_IP_VERSION" != "ipv6-prefer" ]] || strategy="prefer_ipv6"
@@ -594,10 +600,6 @@ generate_config_files() {
             echo "$link" >> "$tmp_import"
 
             if [ "$i" -gt 0 ]; then echo "," >> "$tmp_v2rayn"; fi
-            jq -n --arg address "$PUBLIC_IPV4" --argjson port "$port" --arg id "$uuid" --arg path "$ws_path" \
-                --arg remarks "Sing-box-IPv6-$port" \
-                '{address:$address,port:$port,id:$id,alterId:0,security:"auto",network:"ws",path:$path,remarks:$remarks}' \
-                | { read -r server_json; printf '%s' "$server_json"; } >/dev/null
             local v2ray_entry
             v2ray_entry=$(jq -n --arg address "$PUBLIC_IPV4" --argjson port "$port" --arg id "$uuid" --arg path "$ws_path" \
                 --arg remarks "Sing-box-IPv6-$port" \
@@ -712,13 +714,24 @@ config_singbox() {
 
     echo -e "\n测试配置..."
     if ! "$BIN_PATH" check -c "$CONFIG_FILE"; then
-        log_error "配置校验失败，请检查日志"
+        log_error "配置校验失败，恢复上一次有效配置"
+        if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
+            cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
+        else
+            rm -f "$CONFIG_FILE"
+        fi
         return 1
     fi
 
     write_service_unit
     if ! systemctl restart singbox-N.service; then
-        log_error "Sing-box 重启命令失败；保留备份供恢复: ${CONFIG_FILE}.bak."
+        log_error "Sing-box 重启失败，恢复上一次有效配置"
+        if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
+            cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
+            systemctl restart singbox-N.service || log_error "旧配置恢复后服务仍未启动，请检查 systemd 日志"
+        else
+            rm -f "$CONFIG_FILE"
+        fi
         return 1
     fi
     sleep 1
