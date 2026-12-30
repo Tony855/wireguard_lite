@@ -1473,6 +1473,10 @@ create_interface_impl() {
     enabled_before=$(systemctl is-enabled "wg-quick@$iface" 2>/dev/null || true)
     [ "$active_before" = active ] || active_before=inactive
     [ "$enabled_before" = enabled ] || enabled_before=disabled
+    if [ "$active_before" = active ] || iface_link_exists "$iface"; then
+        err "接口设备或 systemd unit 已存在，拒绝创建同名接口: $iface"
+        return 1
+    fi
     [ -d "$client_dir" ] && client_dir_present=1
     [ ! -e "$txn_dir" ] || { err "接口 $iface 存在未完成事务，拒绝新建"; return 1; }
     interface_txn_write "$txn_root" "$iface" create prepared "$active_before" "$enabled_before" 0 "$client_dir_present" || return 1
@@ -1747,9 +1751,9 @@ restore_deleted_interface_files() {
 delete_interface_impl() {
     recover_interface_transactions || return 1
     local iface mf wan active_before enabled_before mapping_present=0
-    local txn_root="$STATE_DIR/interface-transactions" txn_dir="$STATE_DIR/interface-transactions/$iface"
-    local staged_config staged_mapping=""
+    local txn_root="$STATE_DIR/interface-transactions" txn_dir staged_config staged_mapping=""
     iface=$(select_interface) || return $?
+    txn_dir="$txn_root/$iface"
     is_managed_interface "$iface" || {
         err "接口 $iface 不属于本脚本管理，拒绝删除其配置和网络设备"
         return 1
@@ -1764,8 +1768,9 @@ delete_interface_impl() {
     [ "$active_before" = active ] || active_before=inactive
     [ "$enabled_before" = enabled ] || enabled_before=disabled
     [ -f "$mf" ] && mapping_present=1
+    [ -d "$CLIENT_DIR/$iface" ] && client_dir_present=1
     [ ! -e "$txn_dir" ] || { err "接口 $iface 存在未完成事务，拒绝删除"; return 1; }
-    interface_txn_write "$txn_root" "$iface" delete prepared "$active_before" "$enabled_before" "$mapping_present" 1 || return 1
+    interface_txn_write "$txn_root" "$iface" delete prepared "$active_before" "$enabled_before" "$mapping_present" "$client_dir_present" || return 1
     stop_managed_interface "$iface" || return 1
     if ! systemctl disable "wg-quick@$iface" >/dev/null 2>&1; then
         err "无法禁用接口自启动，删除事务保留并将在下次恢复时回滚: $iface"
