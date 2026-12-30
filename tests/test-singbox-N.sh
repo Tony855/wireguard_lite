@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=../singbox-N.sh
-source "$ROOT/singbox-N.sh"
+# shellcheck source=../singbox-v6.sh
+source "$ROOT/singbox-v6.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 trap 'rc=$?; echo "TEST FAILURE: line $LINENO: $BASH_COMMAND (exit $rc)" >&2' ERR
@@ -40,6 +40,49 @@ for protocol in vmess socks http; do
   fi
   if [[ -n "${SINGBOX_TEST_BIN:-}" ]]; then "$SINGBOX_TEST_BIN" check -c "$CONFIG_FILE"; fi
 done
+
+# Mode-transition regression: old global reject, DNS tags and every retained
+# EGRESS resolver must follow the selected policy, even when only one new port
+# is generated in the second batch. User-owned DNS/routes/outbounds survive.
+rm -f "$CONFIG_FILE"
+OUTBOUND_IP_VERSION=ipv6
+generate_singbox_config socks 21500 2 "" "" "mode-user" "mode-pass"
+jq '.dns.servers += [{type:"udp",tag:"custom-dns",server:"192.0.2.53",server_port:53,detour:"DNS-DIRECT"}]
+    | .outbounds += [{type:"direct",tag:"CUSTOM-DIRECT"}]
+    | .route.rules += [{domain_suffix:["example.org"],outbound:"CUSTOM-DIRECT"}]' "$CONFIG_FILE" > "$tmp/mode-custom.json"
+mv "$tmp/mode-custom.json" "$CONFIG_FILE"
+
+OUTBOUND_IP_VERSION=ipv6-prefer
+generate_singbox_config http 21600 1 "" "" "mode-user" "mode-pass"
+jq -e '
+  ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==0 and
+  ([.outbounds[] | select((.tag // "") | startswith("EGRESS-")) |
+    .domain_resolver.strategy] | length==3 and all(.=="prefer_ipv6")) and
+  .dns.strategy=="prefer_ipv6" and
+  .route.default_domain_resolver.strategy=="prefer_ipv6" and
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] |
+    all(.server=="8.8.8.8" or .server=="1.1.1.1")) and
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
+  ([.dns.servers[] | select(.tag=="custom-dns")] | length)==1 and
+  ([.outbounds[] | select(.tag=="CUSTOM-DIRECT")] | length)==1 and
+  ([.route.rules[] | select(.domain_suffix==["example.org"] and .outbound=="CUSTOM-DIRECT")] | length)==1
+' "$CONFIG_FILE" >/dev/null
+
+OUTBOUND_IP_VERSION=ipv6
+generate_singbox_config socks 21700 1 "" "" "mode-user" "mode-pass"
+jq -e '
+  ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==1 and
+  ([.outbounds[] | select((.tag // "") | startswith("EGRESS-")) |
+    .domain_resolver.strategy] | length==4 and all(.=="ipv6_only")) and
+  .dns.strategy=="ipv6_only" and
+  .route.default_domain_resolver.strategy=="ipv6_only" and
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] |
+    all(.server=="2001:4860:4860::8888" or .server=="2606:4700:4700::1111")) and
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
+  ([.dns.servers[] | select(.tag=="custom-dns")] | length)==1 and
+  ([.outbounds[] | select(.tag=="CUSTOM-DIRECT")] | length)==1 and
+  ([.route.rules[] | select(.domain_suffix==["example.org"] and .outbound=="CUSTOM-DIRECT")] | length)==1
+' "$CONFIG_FILE" >/dev/null
 
 # Incremental lifecycle: two consecutive batches with mixed protocols,
 # then an idempotent replacement of the first batch. All old exits/rules survive.
@@ -89,10 +132,10 @@ cmp -s "$CONFIG_FILE" "$tmp/config-malformed.json"
 restore_config_backup "$tmp/config-known-good.json"
 cmp -s "$CONFIG_FILE" "$tmp/config-known-good.json"
 
-grep -Fq 'echo "0) 退出"' "$ROOT/singbox-N.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
-grep -Fq '选择 [0-10]: ' "$ROOT/singbox-N.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
-grep -Fq '0) echo "已退出。"; exit 0 ;;' "$ROOT/singbox-N.sh" || { echo "Zero selection does not exit cleanly" >&2; exit 1; }
-if grep -qi mihomo "$ROOT/singbox-N.sh"; then echo "Unexpected Mihomo reference remains" >&2; exit 1; fi
+grep -Fq 'echo "0) 退出"' "$ROOT/singbox-v6.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
+grep -Fq '选择 [0-10]: ' "$ROOT/singbox-v6.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
+grep -Fq '0) echo "已退出。"; exit 0 ;;' "$ROOT/singbox-v6.sh" || { echo "Zero selection does not exit cleanly" >&2; exit 1; }
+if grep -qi mihomo "$ROOT/singbox-v6.sh"; then echo "Unexpected Mihomo reference remains" >&2; exit 1; fi
 # Egress script must run fail-fast and only remove marks recorded by its prior generated version.
 EGRESS_SCRIPT="$tmp/egress.sh"
 EGRESS_MARK_BASE=4096
@@ -169,9 +212,9 @@ if grep -Fq -- '-6 rule del fwmark 4097 table 4097' "$cleanup_calls"; then
   echo "cleanup attempted to delete a stale mark no longer owned by the current script" >&2
   exit 1
 fi
-if grep -Fq 'for ((i=0; i<1000; i++))' "$ROOT/singbox-N.sh"; then echo "unsafe broad route cleanup remains" >&2; exit 1; fi
-if grep -Fq -- '--no-check-certificate' "$ROOT/singbox-N.sh"; then echo "insecure BBR download remains" >&2; exit 1; fi
-grep -Fq 'net.ipv4.tcp_congestion_control=bbr' "$ROOT/singbox-N.sh"
+if grep -Fq 'for ((i=0; i<1000; i++))' "$ROOT/singbox-v6.sh"; then echo "unsafe broad route cleanup remains" >&2; exit 1; fi
+if grep -Fq -- '--no-check-certificate' "$ROOT/singbox-v6.sh"; then echo "insecure BBR download remains" >&2; exit 1; fi
+grep -Fq 'net.ipv4.tcp_congestion_control=bbr' "$ROOT/singbox-v6.sh"
 
 # Client export artifacts: verify each supported client receives a usable protocol-specific output.
 CONFIG_BASE_DIR="$tmp/exports"
@@ -310,9 +353,9 @@ unset -f ip
 unset EGRESS_IPV6
 
 # Guard against reintroducing one socket-table scan per requested port.
-grep -Fq 'ss_output=$(ss -H -lntup' "$ROOT/singbox-N.sh"
-grep -Fq 'rule_snapshot=$(ip -6 rule show' "$ROOT/singbox-N.sh"
-grep -Fq '拒绝复用出口' "$ROOT/singbox-N.sh"
+grep -Fq 'ss_output=$(ss -H -lntup' "$ROOT/singbox-v6.sh"
+grep -Fq 'rule_snapshot=$(ip -6 rule show' "$ROOT/singbox-v6.sh"
+grep -Fq '拒绝复用出口' "$ROOT/singbox-v6.sh"
 
 
 # Return-path contract: sing-box terminates each client flow and owns a separate
@@ -360,4 +403,4 @@ grep -Fq 'ip -6 rule add fwmark 4097 prohibit priority 11001' "$EGRESS_SCRIPT"
 # source address; the existing generated-script rollback test above covers
 # restoration of the previous policy script after an injected apply failure.
 
-echo "singbox-N config generation, client exports, and hardening tests passed."
+echo "singbox-v6 config generation, client exports, and hardening tests passed."
