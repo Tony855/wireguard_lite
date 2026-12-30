@@ -29,7 +29,7 @@ jobs:
       - name: Install validation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck jq openssl curl iproute2 iptables nftables conntrack iputils-ping
+          sudo apt-get install -y shellcheck jq openssl curl iproute2 nftables conntrack iputils-ping
 
       - name: Bash syntax validation
         run: |
