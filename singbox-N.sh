@@ -934,6 +934,21 @@ generate_config_files() {
     echo "  - 二维码目录: $share_dir/qrcodes/"
 }
 
+# Restore the last known-good config through a same-directory atomic rename.
+restore_config_backup() {
+    local backup="${1:-}" restore_tmp
+    if [[ -n "$backup" && -f "$backup" ]]; then
+        restore_tmp=$(mktemp "$CONFIG_DIR/.config-restore.XXXXXX") || return 1
+        if ! cp -p "$backup" "$restore_tmp" || ! mv -f "$restore_tmp" "$CONFIG_FILE"; then
+            rm -f "$restore_tmp"
+            log_error "旧配置原子恢复失败：$CONFIG_FILE"
+            return 1
+        fi
+        return 0
+    fi
+    rm -f "$CONFIG_FILE"
+}
+
 # ==========================================
 # 6. 主配置逻辑
 # ==========================================
@@ -986,22 +1001,17 @@ config_singbox() {
     echo -e "\n测试配置..."
     if ! "$BIN_PATH" check -c "$CONFIG_FILE"; then
         log_error "配置校验失败，恢复上一次有效配置"
-        if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
-            cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
-        else
-            rm -f "$CONFIG_FILE"
-        fi
+        restore_config_backup "$CONFIG_BACKUP_FILE" || log_error "旧配置恢复失败，请勿再次生成配置";
         return 1
     fi
 
     write_service_unit
     if ! systemctl restart singbox-N.service; then
         log_error "Sing-box 重启失败，恢复上一次有效配置"
-        if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
-            cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
+        if restore_config_backup "$CONFIG_BACKUP_FILE"; then
             systemctl restart singbox-N.service || log_error "旧配置恢复后服务仍未启动，请检查 systemd 日志"
         else
-            rm -f "$CONFIG_FILE"
+            log_error "旧配置恢复失败，请勿再次生成配置"
         fi
         return 1
     fi
