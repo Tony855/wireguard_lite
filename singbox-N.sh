@@ -881,7 +881,7 @@ uninstall_singbox() {
     cleanup_egress
     systemctl stop singbox-N.service 2>/dev/null || true
     systemctl disable singbox-N.service 2>/dev/null || true
-    rm -f "$SERVICE_FILE" "$LOGROTATE_FILE" /etc/sysctl.d/99-singbox-N-bbr.conf
+    rm -f "$SERVICE_FILE" "$LOGROTATE_FILE"
     systemctl daemon-reload
     rm -f "$BIN_PATH"
     rm -rf "$CONFIG_DIR" "$LOG_DIR"
