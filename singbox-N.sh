@@ -797,7 +797,7 @@ reinstall_singbox() {
     if [[ ! "$keep" =~ ^[Yy]$ ]]; then
         rm -rf "$CONFIG_DIR" "$LOG_DIR"
     fi
-    install_singbox
+    install_singbox || return 1
     if [[ -f "$CONFIG_FILE" ]]; then
         systemctl restart singbox-N.service
         echo "服务已重启，使用原配置。"
