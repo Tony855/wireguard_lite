@@ -4,7 +4,7 @@
 wg_iface_snat_validate() {
     local iface="${1:-}" subnet="${2:-}" public_ip="${3:-}" ext_if="${4:-}"
     wg_ip_pool_validate_interface "$iface" &&
-        [[ "$subnet" =~ ^([0-9]{1,3}\\.){3}0/24$ ]] &&
+        [[ "$subnet" =~ ^([0-9]{1,3}\.){3}0/24$ ]] &&
         wg_ip_pool_validate_ipv4 "${subnet%/*}" &&
         wg_ip_pool_validate_ipv4 "$public_ip" &&
         [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]]
@@ -136,7 +136,7 @@ wg_iface_snat_ensure_public_ip() {
         ip address del "$public_ip/32" dev "$ext_if" || :
         return 1
     }
-    printf '%s %s\\n' "$ext_if" "$public_ip" > "$tmp" || {
+    printf '%s %s\n' "$ext_if" "$public_ip" > "$tmp" || {
         rm -f "$tmp"
         ip address del "$public_ip/32" dev "$ext_if" || :
         return 1
