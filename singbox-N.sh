@@ -232,7 +232,7 @@ write_egress_script() {
     fi
     # 只清理由上一版本脚本生成的规则，绝不扫描/删除整个编号区间。
     if [[ -f "$EGRESS_SCRIPT" ]]; then
-        mapfile -t old_marks < <(sed -nE 's/^# MANAGED_MARK: ([0-9]+)$/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+        mapfile -t old_marks < <(read_managed_egress_marks "$EGRESS_SCRIPT")
         cp -p "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.previous.tmp" || return 1
         mv -f "$EGRESS_SCRIPT.previous.tmp" "$EGRESS_SCRIPT.previous" || return 1
     else
