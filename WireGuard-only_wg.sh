@@ -227,8 +227,11 @@ EOF
        ! write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$ext_if" ||
        ! write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed" "managed"; then
         echo "错误: 接口元数据持久化失败，正在回滚"
+        if ! rollback_owned_public_ip "$owned_file" "$public_ip"; then
+            echo "严重错误: 公网 IP 回滚失败，保留接口配置与所有权记录用于恢复" >&2
+            return 1
+        fi
         rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.nft" "$CONFIG_DIR/$FIXED_IFACE-nft-up.sh" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
-        rollback_owned_public_ip "$owned_file" "$public_ip" || :
         return 1
     fi
     if systemctl enable --now "wg-quick@$FIXED_IFACE" && wg_iface_snat_apply "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if"; then
