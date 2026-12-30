@@ -5,6 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/singbox-N.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+trap 'rc=$?; echo "TEST FAILURE: line $LINENO: $BASH_COMMAND (exit $rc)" >&2' ERR
 CONFIG_DIR="$tmp/etc"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 LOG_DIR="$tmp/log"
