@@ -592,12 +592,16 @@ generate_singbox_config() {
     CONFIG_BACKUP_FILE=""
     if [[ -f "$CONFIG_FILE" ]]; then
         mkdir -p "$CONFIG_DIR" || return 1
-        CONFIG_BACKUP_FILE="${CONFIG_FILE}.bak.${timestamp}.$"
         backup_tmp=$(mktemp "$CONFIG_DIR/.config-backup.XXXXXX") || return 1
+        CONFIG_BACKUP_FILE=$(mktemp "${CONFIG_FILE}.bak.${timestamp}.XXXXXX") || {
+            rm -f "$backup_tmp"
+            return 1
+        }
+        rm -f "$CONFIG_BACKUP_FILE"
         if ! cp -p "$CONFIG_FILE" "$backup_tmp" ||
            ! cmp -s "$CONFIG_FILE" "$backup_tmp" ||
            ! mv -f "$backup_tmp" "$CONFIG_BACKUP_FILE"; then
-            rm -f "$backup_tmp"
+            rm -f "$backup_tmp" "$CONFIG_BACKUP_FILE"
             CONFIG_BACKUP_FILE=""
             log_error "现有配置备份校验失败，拒绝继续生成"
             return 1
