@@ -167,4 +167,26 @@ wg_iface_snat_release_public_ip "$OWN"
 # Repeated release is harmless.
 wg_iface_snat_release_public_ip "$OWN"
 
+# Concurrent ensure operations serialize on the ownership lock and add once.
+CONCURRENT_OWN="$TMP/ownership/concurrent.public-ip"
+wg_iface_snat_ensure_public_ip 203.0.113.23 eth0 "$CONCURRENT_OWN" &
+pid1=$!
+wg_iface_snat_ensure_public_ip 203.0.113.23 eth0 "$CONCURRENT_OWN" &
+pid2=$!
+wait "$pid1"
+wait "$pid2"
+[[ "$(grep -c '^eth0 203.0.113.23
+ "$IP_STATE")" -eq 1 ]]
+[[ "$(cat "$CONCURRENT_OWN")" == "eth0 203.0.113.23" ]]
+
+# Concurrent release is idempotent and leaves neither ownership nor address.
+wg_iface_snat_release_public_ip "$CONCURRENT_OWN" &
+pid1=$!
+wg_iface_snat_release_public_ip "$CONCURRENT_OWN" &
+pid2=$!
+wait "$pid1"
+wait "$pid2"
+[[ ! -e "$CONCURRENT_OWN" ]]
+! grep -qxF 'eth0 203.0.113.23' "$IP_STATE"
+
 echo "native nftables interface SNAT tests passed"
