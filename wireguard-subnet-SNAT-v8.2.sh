@@ -1465,7 +1465,6 @@ create_interface_impl() {
     local active_before enabled_before client_dir_present=0
     active_before=$(systemctl is-active "wg-quick@$iface" 2>/dev/null || true)
     enabled_before=$(systemctl is-enabled "wg-quick@${iface}" 2>/dev/null || true)
-    [ "$active_before" = active ] || active_before=inactive
     [ "$enabled_before" = enabled ] || enabled_before=disabled
     if [ "$active_before" = active ] || iface_link_exists "$iface"; then
         err "接口设备或 systemd unit 已存在，拒绝创建同名接口: $iface"
@@ -1575,7 +1574,7 @@ EOF
 }
 
 restart_interface_impl() {
-    local iface active_before enabled_before enabled_before_flag=0
+    local iface enabled_before enabled_before_flag=0
     iface=$(select_interface) || return $?
     conf_exists "$iface" || { err "配置不存在"; return 1; }
 
@@ -1584,7 +1583,6 @@ restart_interface_impl() {
         return 1
     fi
 
-    active_before=$(systemctl is-active "wg-quick@${iface}" 2>/dev/null || true)
     enabled_before=$(systemctl is-enabled "wg-quick@${iface}" 2>/dev/null || true)
     [ "$active_before" = active ] || active_before=inactive
     [ "$enabled_before" = enabled ] && enabled_before_flag=1
