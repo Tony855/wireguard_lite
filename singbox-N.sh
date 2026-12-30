@@ -254,6 +254,13 @@ rollback() {
         done
         if [[ -x "$previous_script" ]]; then
             "$previous_script" || logger -t singbox-N-egress "rollback to previous policy failed"
+            # Restore the previous executable as well as its kernel rules.
+            # Otherwise the next service start would replay the failed script.
+            if [[ -f "$previous_script" ]]; then
+                cp -p "$previous_script" "$0.rollback.tmp" &&
+                    mv -f "$0.rollback.tmp" "$0" ||
+                    logger -t singbox-N-egress "could not restore previous egress script"
+            fi
         fi
     fi
     exit "$rc"
