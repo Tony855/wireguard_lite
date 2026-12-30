@@ -157,7 +157,7 @@ EGRESS_IPV6=2001:db8::10
 ip() {
   case "$*" in
     "-6 route show default") printf 'default via 2001:db8::1 dev eth0 metric 100\n' ;;
-    "-o -6 addr show dev eth0") printf '2: eth0 inet6 2001:db8::10/64 scope global\n' ;;
+    "-o -6 addr show dev eth0"*) printf '2: eth0 inet6 2001:db8::10/64 scope global\n' ;;
     "-6 rule show") : ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
   esac
