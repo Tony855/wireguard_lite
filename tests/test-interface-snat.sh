@@ -83,7 +83,7 @@ wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0 "$RULE
 [[ "$(grep -c '^PreDown = ' "$CONF")" -eq 1 ]]
 grep -q '^PostUp = /bin/bash ' "$CONF"
 grep -q '^PreDown = flock -x /run/lock/' "$CONF"
-[[ -x "$TMP/wg0-up.sh" ]]
+[[ -x "$TMP/wg0-nft-up.sh" ]]
 bash -n "$TMP/wg0-up.sh"
 grep -q 'nft add table inet' "$TMP/wg0-up.sh"
 grep -q 'nft -f ' "$TMP/wg0-up.sh"
