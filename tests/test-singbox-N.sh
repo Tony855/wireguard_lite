@@ -42,4 +42,30 @@ grep -Fq 'echo "0) 退出"' "$ROOT/singbox-N.sh" || { echo "Missing zero exit me
 grep -Fq '选择 [0-10]: ' "$ROOT/singbox-N.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
 grep -Fq '0) echo "已退出。"; exit 0 ;;' "$ROOT/singbox-N.sh" || { echo "Zero selection does not exit cleanly" >&2; exit 1; }
 if grep -qi mihomo "$ROOT/singbox-N.sh"; then echo "Unexpected Mihomo reference remains" >&2; exit 1; fi
-echo "singbox-N config generation tests passed."
+# Egress script must run fail-fast and only remove marks recorded by its prior generated version.
+EGRESS_SCRIPT="$tmp/egress.sh"
+EGRESS_MARK_BASE=4096
+EGRESS_PRIORITY_BASE=1000
+EGRESS_GW=""
+EGRESS_DEV=eth0
+EGRESS_ADDRS=("2001:db8::10" "2001:db8::11")
+write_egress_script 2
+grep -Fq 'set -Eeuo pipefail' "$EGRESS_SCRIPT"
+grep -Fq 'ip -6 route replace default dev eth0 src 2001:db8::10 table 4096' "$EGRESS_SCRIPT"
+# A second, smaller generation must emit cleanup for both previous marks, including the stale one.
+EGRESS_ADDRS=("2001:db8::10")
+write_egress_script 1
+grep -Fq 'ip -6 rule del fwmark 4097 table 4097' "$EGRESS_SCRIPT"
+grep -Fq 'ip -6 rule add fwmark 4096 table 4096 priority 1000' "$EGRESS_SCRIPT"
+# Cleanup only touches marks extracted from this script, never sweeps 1000 arbitrary marks.
+cleanup_calls="$tmp/cleanup-calls"
+ip(){ printf '%s\n' "$*" >> "$cleanup_calls"; }
+systemctl(){ :; }
+cleanup_egress
+grep -Fq -- '-6 rule del fwmark 4096 table 4096' "$cleanup_calls"
+if grep -Fq -- 'fwmark 4097' "$cleanup_calls"; then echo "cleanup unexpectedly touched stale mark not in current manifest" >&2; exit 1; fi
+if grep -Fq -- 'fwmark 4097' "$cleanup_calls"; then exit 1; fi
+if grep -Fq 'for ((i=0; i<1000; i++))' "$ROOT/singbox-N.sh"; then echo "unsafe broad route cleanup remains" >&2; exit 1; fi
+if grep -Fq -- '--no-check-certificate' "$ROOT/singbox-N.sh"; then echo "insecure BBR download remains" >&2; exit 1; fi
+grep -Fq 'net.ipv4.tcp_congestion_control=bbr' "$ROOT/singbox-N.sh"
+echo "singbox-N config generation and hardening tests passed."
