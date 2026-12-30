@@ -756,7 +756,13 @@ config_singbox() {
     fi
     sleep 1
     if ! systemctl is-active --quiet singbox-N.service; then
-        log_error "Sing-box 启动失败，请执行 journalctl -u singbox-N -n 20 查看日志"
+        log_error "Sing-box 启动失败，恢复上一次有效配置"
+        if [[ -n "$CONFIG_BACKUP_FILE" && -f "$CONFIG_BACKUP_FILE" ]]; then
+            cp -p "$CONFIG_BACKUP_FILE" "$CONFIG_FILE"
+            systemctl restart singbox-N.service || log_error "旧配置恢复后服务仍未启动，请检查 systemd 日志"
+        else
+            rm -f "$CONFIG_FILE"
+        fi
         return 1
     fi
     echo -e "\033[32mSing-box 服务启动成功\033[0m"
