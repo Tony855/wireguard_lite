@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-set -x
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/lib/public-ip-pool.sh"
 source "$ROOT/lib/interface-snat.sh"
@@ -62,7 +61,7 @@ if [[ "$1" == "-o" && "$2" == "-4" && "$3" == "addr" && "$4" == "show" ]]; then
   exit 0
 fi
 if [[ "$1" == "address" && "$2" == "add" ]]; then
-  ip="${3%/32}"; dev="$5"
+  ip="${3%/32}"; dev="$6"
   grep -qxF "$dev $ip" "$IP_STATE" && exit 2
   printf '%s %s\n' "$dev" "$ip" >> "$IP_STATE"
   exit 0
