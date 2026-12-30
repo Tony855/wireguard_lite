@@ -81,8 +81,12 @@ wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0 "$RULE
 [[ "$(grep -c '^# WG_INTERFACE_NFT ' "$CONF")" -eq 1 ]]
 [[ "$(grep -c '^PostUp = ' "$CONF")" -eq 1 ]]
 [[ "$(grep -c '^PreDown = ' "$CONF")" -eq 1 ]]
-grep -q '^PostUp = nft -exist -f ' "$CONF"
-grep -q '^PreDown = nft delete table inet ' "$CONF"
+grep -q '^PostUp = /bin/bash ' "$CONF"
+grep -q '^PreDown = flock -x /run/lock/' "$CONF"
+[[ -x "$TMP/wg0-up.sh" ]]
+bash -n "$TMP/wg0-up.sh"
+grep -q 'nft add table inet' "$TMP/wg0-up.sh"
+grep -q 'nft -f ' "$TMP/wg0-up.sh"
 ! grep -q 'iptables' "$CONF"
 grep -q 'snat to 203.0.113.10' "$RULES"
 [[ "$(stat -c '%a' "$RULES")" == 600 ]]
