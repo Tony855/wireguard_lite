@@ -17,6 +17,7 @@ client_ns="wg-snat-client-$suffix"
 server_ns="wg-snat-server-$suffix"
 wan_ns="wg-snat-wan-$suffix"
 fixture=$(mktemp -d)
+mkdir -p "$fixture/state"
 batch=$(mktemp)
 server_log="$fixture/udp-server.log"
 server_pid=""
@@ -82,7 +83,7 @@ EOF
 printf '%s\n' '{"192.168.88.2":"198.51.100.20","192.168.88.3":"198.51.100.21"}' > "$fixture/route_mappings_wg0.json"
 
 source "$script"
-build_nft_batch "$batch" eth0 "$fixture" || fail "production nftables batch generation failed"
+build_nft_batch "$batch" eth0 "$fixture" "$fixture/state" || fail "production nftables batch generation failed"
 
 ip netns exec "$server_ns" nft add table ip wg_subnet
 ip netns exec "$server_ns" nft add chain ip wg_subnet forward '{ type filter hook forward priority filter; policy accept; }'
