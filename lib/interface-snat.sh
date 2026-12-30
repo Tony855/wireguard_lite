@@ -30,7 +30,7 @@ wg_iface_snat_flush_conntrack() {
 
 wg_iface_snat_ensure_public_ip() {
     local public_ip="${1:-}" ext_if="${2:-}" ownership_file="${3:-}"
-    local found owner_if owner_ip tmp lock_file added=0
+    local found owner_if owner_ip tmp lock_file added=0 has_record=0
 
     wg_ip_pool_validate_ipv4 "$public_ip" || return 2
     [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || return 2
@@ -43,6 +43,7 @@ wg_iface_snat_ensure_public_ip() {
 
         # Never adopt an address that is already present without our ownership record.
         if [[ -f "$ownership_file" ]]; then
+            has_record=1
             read -r owner_if owner_ip < "$ownership_file" || exit 1
             [[ "$owner_if" == "$ext_if" && "$owner_ip" == "$public_ip" ]] || {
                 echo "Public IP ownership record conflicts with requested interface/address" >&2
@@ -52,10 +53,16 @@ wg_iface_snat_ensure_public_ip() {
 
         found="$(ip -o -4 addr show dev "$ext_if" 2>/dev/null |
             awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{print found+0}')"
-        if [[ "$found" != 1 ]]; then
+        if (( ! has_record )); then
             if ip -o -4 addr show 2>/dev/null |
                 awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
-                echo "Public IP $public_ip is already assigned but is not owned by this interface" >&2
+                echo "Public IP $public_ip is already assigned without a matching ownership record" >&2
+                exit 1
+            fi
+        elif [[ "$found" != 1 ]]; then
+            if ip -o -4 addr show 2>/dev/null |
+                awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+                echo "Public IP $public_ip is assigned to a different interface" >&2
                 exit 1
             fi
             ip address add "$public_ip/32" dev "$ext_if" || exit 1
