@@ -250,7 +250,7 @@ rollback() {
     if (( rc != 0 )); then
         for mark in "${new_marks[@]}"; do
             ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
-            ip -6 rule del fwmark "$mark" prohibit priority "$((EGRESS_PRIORITY_BASE + 10000 + mark - EGRESS_MARK_BASE))" 2>/dev/null || true
+            ip -6 rule del fwmark "$mark" prohibit 2>/dev/null || true
             ip -6 route flush table "$mark" 2>/dev/null || true
         done
         if [[ -x "$previous_script" ]]; then
@@ -280,9 +280,8 @@ ROLLBACK
         done
         echo ')'
         for old_mark in "${old_marks[@]}"; do
-            old_prio=$((EGRESS_PRIORITY_BASE + 10000 + old_mark - EGRESS_MARK_BASE))
             echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
-            echo "ip -6 rule del fwmark $old_mark prohibit priority $old_prio 2>/dev/null || true"
+            echo "ip -6 rule del fwmark $old_mark prohibit 2>/dev/null || true"
             echo "ip -6 route flush table $old_mark 2>/dev/null || true"
         done
         for ((i=0; i<count; i++)); do
@@ -302,9 +301,8 @@ ROLLBACK
                 [[ "$old_mark" == "$((EGRESS_MARK_BASE + i))" ]] && still_used=true
             done
             if [[ "$still_used" != true ]]; then
-                old_prio=$((EGRESS_PRIORITY_BASE + 10000 + old_mark - EGRESS_MARK_BASE))
                 echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
-                echo "ip -6 rule del fwmark $old_mark prohibit priority $old_prio 2>/dev/null || true"
+                echo "ip -6 rule del fwmark $old_mark prohibit 2>/dev/null || true"
                 echo "ip -6 route flush table $old_mark 2>/dev/null || true"
             fi
         done
@@ -457,7 +455,7 @@ cleanup_egress() {
     fi
     for mark in "${owned_marks[@]}"; do
         ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
-        ip -6 rule del fwmark "$mark" prohibit priority "$((EGRESS_PRIORITY_BASE + 10000 + mark - EGRESS_MARK_BASE))" 2>/dev/null || true
+        ip -6 rule del fwmark "$mark" prohibit 2>/dev/null || true
         ip -6 route flush table "$mark" 2>/dev/null || true
     done
     systemctl stop singbox-N-egress.service 2>/dev/null || true
