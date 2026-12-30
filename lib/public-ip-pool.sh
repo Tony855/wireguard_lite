@@ -145,7 +145,7 @@ wg_ip_pool_reserve() (
     wg_ip_pool_contains "$ip" || { echo "IP is not in the global pool: $ip" >&2; return 1; }
     file="$(wg_ip_pool_used_file "$iface")" || return 1
     mkdir -p "${file%/*}" || return 1
-    ! grep -qxF "$ip" "$file" 2>/dev/null || { echo "IP is already assigned to $iface" >&2; return 1; }
+    [[ ! -s "$file" ]] || { echo "Interface already owns a public IP: $iface" >&2; return 1; }
     mode="$(wg_ip_pool_read_mode)" || return 1
     if [[ "$mode" == "exclusive" ]]; then
         while IFS= read -r other; do
@@ -168,6 +168,7 @@ wg_ip_pool_allocate() (
     flock -x 9 || return 1
     file="$(wg_ip_pool_used_file "$iface")" || return 1
     mkdir -p "${file%/*}" || return 1
+    [[ ! -s "$file" ]] || { echo "Interface already owns a public IP: $iface" >&2; return 1; }
     mode="$(wg_ip_pool_read_mode)" || return 1
     while IFS= read -r ip || [[ -n "$ip" ]]; do
         ip="${ip%%#*}"
