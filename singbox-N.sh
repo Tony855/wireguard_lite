@@ -326,6 +326,11 @@ EOF
 
 # 检测出口地址并为每个端口分配一个（轮询），写入策略路由脚本并立即生效
 prepare_egress() {
+    local requested_start="${1:-}" requested_count="${2:-}"
+    if ! validate_port_range "$requested_start" "$requested_count"; then
+        log_error "出口绑定端口范围无效：最多支持 10000 个端口"
+        return 1
+    fi
     local start="$1" count="$2"
     local candidates=() assigned="" valid=() a i rule_snapshot="" route_snapshot=""
 
@@ -619,7 +624,7 @@ generate_singbox_config() {
 
     # Build all port objects in one jq process. The previous implementation
     # launched jq repeatedly and recopied growing JSON arrays for every port,
-    # causing quadratic work and thousands of process launches at 1000 ports.
+    # causing quadratic work and thousands of process launches at large port counts.
     if ! jq -n \
         --arg config_type "$config_type" \
         --arg uuid "$uuid" \
