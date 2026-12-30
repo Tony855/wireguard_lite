@@ -70,8 +70,8 @@ ip -n "$WAN_NS" route add 203.0.113.11/32 via 198.51.100.2
 ip netns exec "$ROUTER_NS" sysctl -qw net.ipv4.ip_forward=1
 ip netns exec "$ROUTER_NS" sysctl -qw net.ipv4.conf.all.rp_filter=0
 
-nft() { ip netns exec "$ROUTER_NS" command nft "$@"; }
-conntrack() { ip netns exec "$ROUTER_NS" command conntrack "$@"; }
+nft() { ip netns exec "$ROUTER_NS" nft "$@"; }
+conntrack() { ip netns exec "$ROUTER_NS" conntrack "$@"; }
 
 wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 wan0
 wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 wan0
