@@ -227,6 +227,30 @@ write_egress_script() {
         echo "#!/usr/bin/env bash"
         echo "set -Eeuo pipefail"
         echo "# singbox-N managed policy routes; generated $(date -Iseconds)"
+        printf 'previous_script=%q\\n' "$EGRESS_SCRIPT.previous"
+        cat <<'ROLLBACK'
+rollback() {
+    local rc=$?
+    trap - ERR
+    if (( rc != 0 )); then
+        for mark in "${new_marks[@]}"; do
+            ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
+            ip -6 route flush table "$mark" 2>/dev/null || true
+        done
+        if [[ -x "$previous_script" ]]; then
+            "$previous_script" || logger -t singbox-N-egress "rollback to previous policy failed"
+        fi
+    fi
+    exit "$rc"
+}
+trap rollback ERR
+ROLLBACK
+        printf 'new_marks=('
+        for ((i=0; i<count; i++)); do
+            mark=$((EGRESS_MARK_BASE + i))
+            printf '%q ' "$mark"
+        done
+        echo ')'
         for old_mark in "${old_marks[@]}"; do
             echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
             echo "ip -6 route flush table $old_mark 2>/dev/null || true"
@@ -235,12 +259,26 @@ write_egress_script() {
             mark=$((EGRESS_MARK_BASE + i))
             prio=$((EGRESS_PRIORITY_BASE + i))
             addr=${EGRESS_ADDRS[i]}
-            # 登记本实例拥有的 mark，供下一次更新/卸载精确清理。
-            echo "ip -6 rule del fwmark $mark table $mark 2>/dev/null || true"
             echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr ${route_onlink}table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
         done
+        echo 'trap - ERR'
+        # Remove old tables no longer used only after every new rule is installed.
+        for old_mark in "${old_marks[@]}"; do
+            local still_used=false
+            for ((i=0; i<count; i++)); do
+                [[ "$old_mark" == "$((EGRESS_MARK_BASE + i))" ]] && still_used=true
+            done
+            if [[ "$still_used" != true ]]; then
+                echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
+                echo "ip -6 route flush table $old_mark 2>/dev/null || true"
+            fi
+        done
     } > "$EGRESS_SCRIPT"
+    chmod 0755 "$EGRESS_SCRIPT"
+    if [[ -f "$EGRESS_SCRIPT" ]]; then
+        : # the generated script is installed atomically below
+    fi
     chmod 0755 "$EGRESS_SCRIPT"
 }
 
