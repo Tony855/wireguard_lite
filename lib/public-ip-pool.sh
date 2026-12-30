@@ -27,12 +27,47 @@ wg_ip_pool_used_file() {
     printf '%s/%s/used_ips.txt\n' "$WG_IP_POOL_DIR" "$1"
 }
 
+wg_ip_pool_migrate_exclusive() (
+    local mode file ip duplicate=0 tmp
+    exec 9>"$WG_IP_POOL_LOCK_FILE"
+    flock -x 9 || return 1
+    IFS= read -r mode < "$WG_IP_POOL_MODE_FILE" || mode="exclusive"
+    [[ "$mode" == "exclusive" ]] && return 0
+    [[ "$mode" == "shared" ]] || return 1
+    declare -A owners=()
+    while IFS= read -r file; do
+        [[ -f "$file" ]] || continue
+        while IFS= read -r ip; do
+            [[ -n "$ip" ]] || continue
+            if [[ -n "\${owners[$ip]+x}" && "\${owners[$ip]}" != "$file" ]]; then
+                printf 'Cannot migrate shared pool: %s is assigned to multiple interfaces (%s, %s).\\n' "$ip" "\${owners[$ip]}" "$file" >&2
+                duplicate=1
+                break
+            fi
+            owners[$ip]="$file"
+        done < "$file"
+        (( duplicate )) && break
+    done < <(find "$WG_IP_POOL_DIR" -mindepth 2 -maxdepth 2 -type f -name used_ips.txt -print)
+    (( duplicate )) && return 1
+    tmp="$(mktemp "\${WG_IP_POOL_MODE_FILE}.XXXXXX")" || return 1
+    printf 'exclusive\n' > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" && mv -f "$tmp" "$WG_IP_POOL_MODE_FILE"
+)
+wg_ip_pool_contains() {
+    local target="\${1:-}" line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="\${line%%#*}"
+        line="\${line//[[:space:]]/}"
+        [[ "$line" == "$target" ]] && return 0
+    done < "$WG_IP_POOL_FILE"
+    return 1
+}
 wg_ip_pool_read_mode() {
     local mode="exclusive"
     if [[ -f "$WG_IP_POOL_MODE_FILE" ]]; then
         IFS= read -r mode < "$WG_IP_POOL_MODE_FILE" || :
     fi
-    [[ "$mode" == "exclusive" || "$mode" == "shared" ]] || return 1
+    [[ "$mode" == "exclusive" ]] || return 1
     printf '%s\n' "$mode"
 }
 
@@ -58,11 +93,15 @@ wg_ip_pool_init() {
     mkdir -p "$WG_IP_POOL_DIR/wg0" || return 1
     touch "$WG_IP_POOL_LOCK_FILE" || return 1
     chmod 600 "$WG_IP_POOL_LOCK_FILE" "$WG_IP_POOL_MODE_FILE" 2>/dev/null || :
+    wg_ip_pool_migrate_exclusive || {
+        echo "公网 IP 池仍存在跨接口重复占用；必须先解决重复 IP，已拒绝 shared 模式迁移" >&2
+        return 1
+    }
 }
 
 wg_ip_pool_set_mode() (
     local new_mode="${1:-}" file ip duplicate=0 tmp
-    [[ "$new_mode" == "exclusive" || "$new_mode" == "shared" ]] || {
+    [[ "$new_mode" == "exclusive" ]] || {
         echo "Invalid allocation mode: $new_mode" >&2
         return 2
     }
@@ -106,7 +145,7 @@ wg_ip_pool_reserve() (
     wg_ip_pool_validate_ipv4 "$ip" || { echo "Invalid IPv4 address: $ip" >&2; return 2; }
     exec 9>"$WG_IP_POOL_LOCK_FILE"
     flock -x 9 || return 1
-    grep -qxF "$ip" "$WG_IP_POOL_FILE" || { echo "IP is not in the global pool: $ip" >&2; return 1; }
+    wg_ip_pool_contains "$ip" || { echo "IP is not in the global pool: $ip" >&2; return 1; }
     file="$(wg_ip_pool_used_file "$iface")" || return 1
     mkdir -p "${file%/*}" || return 1
     ! grep -qxF "$ip" "$file" 2>/dev/null || { echo "IP is already assigned to $iface" >&2; return 1; }
