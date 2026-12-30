@@ -544,7 +544,7 @@ migrate_interface_snat() (
         printf '%s\n' "$ext_if" > "$CONFIG_DIR/$FIXED_IFACE.ext_if"
         chmod 600 "$CONFIG_DIR/$FIXED_IFACE.ext_if"
     }
-    validate_public_ip_pool <(printf '%s\\n' "$public_ip") || { echo "错误: 接口公网 IP 不是有效公网 IPv4"; return 1; }
+    validate_public_ip_pool <(printf '%s\n' "$public_ip") || { echo "错误: 接口公网 IP 不是有效公网 IPv4"; return 1; }
     # Remove legacy per-client SNAT rules and their persisted hooks before switching to interface-wide SNAT.
     while IFS= read -r marker; do
         client_ip=$(sed -n 's/.*client=\([^ ]*\).*/\1/p' <<< "$marker")
