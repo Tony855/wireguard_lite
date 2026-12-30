@@ -68,7 +68,7 @@ if [[ "$1" == "address" && "$2" == "add" ]]; then
 fi
 if [[ "$1" == "address" && "$2" == "del" ]]; then
   [[ "${IP_FAIL_DELETE:-0}" == 0 ]] || exit 1
-  ip="${3%/32}"; dev="$5"
+  ip="${3%/32}"; dev="$6"
   grep -qxF "$dev $ip" "$IP_STATE" || exit 1
   grep -vxF "$dev $ip" "$IP_STATE" > "$IP_STATE.tmp" || true
   mv "$IP_STATE.tmp" "$IP_STATE"
