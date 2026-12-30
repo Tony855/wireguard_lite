@@ -64,6 +64,30 @@ jq -e '
   ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==1 and
   ([.outbounds[] | select(.tag=="PROXY")][0].outbounds | length)==6
 ' "$CONFIG_FILE" >/dev/null
+# Changing the protocol on an existing port range replaces by port identity,
+# rather than leaving a duplicate listener under a different protocol tag.
+generate_singbox_config vmess 22000 2 "11111111-1111-4111-8111-111111111111" "/ws" "" ""
+jq -e '
+  ([.inbounds[]] | length)==6 and
+  ([.inbounds[].listen_port] | unique | length)==6 and
+  ([.inbounds[] | select(.listen_port==22000 and .type=="vmess")] | length)==1 and
+  ([.inbounds[] | select(.listen_port==22000 and .type=="socks")] | length)==0 and
+  ([.outbounds[] | select(.tag|startswith("EGRESS-"))] | length)==6 and
+  ([.route.rules[] | select(.inbound!=null)] | length)==6 and
+  ([.outbounds[] | select(.tag=="PROXY")][0].outbounds | length)==6
+' "$CONFIG_FILE" >/dev/null
+
+# Malformed pre-existing JSON must be left byte-for-byte intact on merge failure.
+cp -p "$CONFIG_FILE" "$tmp/config-known-good.json"
+printf '{broken-json\n' > "$CONFIG_FILE"
+cp -p "$CONFIG_FILE" "$tmp/config-malformed.json"
+if generate_singbox_config http 25000 1 "" "" "bad" "bad"; then
+  echo "malformed existing config unexpectedly merged" >&2
+  exit 1
+fi
+cmp -s "$CONFIG_FILE" "$tmp/config-malformed.json"
+restore_config_backup "$tmp/config-known-good.json"
+cmp -s "$CONFIG_FILE" "$tmp/config-known-good.json"
 
 grep -Fq 'echo "0) 退出"' "$ROOT/singbox-N.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
 grep -Fq '选择 [0-10]: ' "$ROOT/singbox-N.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
