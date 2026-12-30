@@ -1620,7 +1620,7 @@ restart_interface_impl() {
         }
         err "接口已停止以 fail-closed 处理 nftables 同步失败；原 enable 状态已恢复: $iface"
         return 1
-    }
+    fi
     ok "接口 $iface 已重启"
 }
 
