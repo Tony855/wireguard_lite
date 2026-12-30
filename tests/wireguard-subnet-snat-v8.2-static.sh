@@ -22,7 +22,7 @@ mkdir -p "$txn_config/clients/wgtest" "$txn_state"
 printf '%s\n' '# Managed-By: wg-subnet' '[Interface]' > "$txn_config/wgtest.conf"
 printf '%s\n' '{}' > "$txn_config/route_mappings_wgtest.json"
 record_managed_interface wgtest "$txn_state" || fail "create recovery ownership fixture failed"
-interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgtest create mapping_written inactive disabled 0 0 || fail "create recovery journal fixture failed"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgtest create mapping_written inactive disabled 0 1 || fail "create recovery journal fixture failed"
 mock_systemd_state=inactive
 systemctl() {
     case "$1" in
