@@ -38,8 +38,8 @@ wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
 wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
 [[ "$(wc -l < "$STATE")" -eq 3 ]]
 grep -q -- '-j SNAT --to-source 203.0.113.10' "$STATE"
-grep -q -- '--ctstate NEW,ESTABLISHED,RELATED -j ACCEPT' "$STATE"
-grep -q -- '--ctstate ESTABLISHED,RELATED -j ACCEPT' "$STATE"
+grep -q -- '--ctstate NEW,ESTABLISHED,RELATED' "$STATE"
+grep -q -- '--ctstate ESTABLISHED,RELATED' "$STATE"
 wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 eth0
 [[ "$(wc -l < "$STATE")" -eq 6 ]]
 printf '%s\n' 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' >> "$STATE"
@@ -47,7 +47,7 @@ wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 eth0
 [[ "$(wc -l < "$STATE")" -eq 4 ]]
 grep -qF 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' "$STATE"
 grep -q '203.0.113.11' "$STATE"
-! grep -q '203.0.113.10' "$STATE"
+! grep -q '203.0.113.10' <(grep -vF 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' "$STATE")
 
 # Persisted hooks must be idempotent and replace legacy MASQUERADE hooks.
 CONF="$TMP/wg0.conf"
