@@ -108,9 +108,8 @@ wg_iface_snat_configure_config() {
   [[ -f "$config" ]] || return 1
   tmp="$(mktemp "\${config}.XXXXXX")" || return 1
   awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" '
-    /^# WG_INTERFACE_SNAT / { skip=1; next }
-    skip && /PreDown = / { skip=0; next }
-    skip { next }
+    /^# WG_INTERFACE_SNAT / { skip=7; next }
+    skip > 0 { skip--; next }
     /iptables -t nat .*POSTROUTING.*-j MASQUERADE/ { next }
     /^ListenPort[[:space:]]*=/ && !inserted {
       print
