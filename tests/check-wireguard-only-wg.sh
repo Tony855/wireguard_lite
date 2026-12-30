@@ -11,6 +11,7 @@ for script in "$OLD" "$NEW"; do
   grep -q 'source "$SCRIPT_DIR/lib/interface-snat.sh"' "$script"
   grep -q 'wg_iface_snat_apply' "$script"
   grep -q 'wg_iface_snat_flush_conntrack' "$script"
+  ! grep -Fq "printf '%s\\\\n' \"\$public_ip\"" "$script"
   ! grep -q '保持不变，请直接参考用户原始代码' "$script"
 done
 grep -q 'LOG_FILE="/var/log/wireguard-only-wg.log"' "$NEW"
