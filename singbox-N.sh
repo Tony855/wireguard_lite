@@ -285,6 +285,26 @@ prepare_egress() {
         return 1
     fi
 
+    # 新 mark 若已被系统其他规则占用，拒绝覆盖；仅允许复用本脚本旧出口脚本登记的 mark。
+    local old_marks=() old_mark mark_hex
+    if [[ -f "$EGRESS_SCRIPT" ]]; then
+        mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+    fi
+    for ((i=0; i<count; i++)); do
+        local candidate_mark=$((EGRESS_MARK_BASE + i))
+        mark_hex=$(printf '0x%x' "$candidate_mark")
+        if ip -6 rule show 2>/dev/null | grep -Eq "fwmark ($candidate_mark|$mark_hex)(/|[[:space:]])"; then
+            local is_owned=false
+            for old_mark in "${old_marks[@]}"; do
+                [[ "$old_mark" == "$candidate_mark" ]] && is_owned=true
+            done
+            if [[ "$is_owned" != true ]]; then
+                log_error "fwmark $candidate_mark 已被其他服务占用，拒绝覆盖"
+                return 1
+            fi
+        fi
+    done
+
     EGRESS_ADDRS=()
     for ((i=0; i<count; i++)); do
         EGRESS_ADDRS[i]="${valid[$(( i % ${#valid[@]} ))]}"
