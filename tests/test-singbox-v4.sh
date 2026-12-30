@@ -163,9 +163,9 @@ cleanup_calls="$tmp/cleanup-calls"
 ip(){ printf '%s\\n' "$*" >> "$cleanup_calls"; }
 systemctl(){ :; }
 cleanup_egress
-grep -Fq -- '-6 rule del fwmark 4096 table 4096' "$cleanup_calls"
-grep -Fq -- '-6 rule del fwmark 4096 prohibit' "$cleanup_calls"
-if grep -Fq -- '-6 rule del fwmark 4097 table 4097' "$cleanup_calls"; then
+grep -Fq -- '-4 rule del fwmark 4096 table 4096' "$cleanup_calls"
+grep -Fq -- '-4 rule del fwmark 4096 prohibit' "$cleanup_calls"
+if grep -Fq -- '-4 rule del fwmark 4097 table 4097' "$cleanup_calls"; then
   echo "cleanup attempted to delete a stale mark no longer owned by the current script" >&2
   exit 1
 fi
@@ -258,7 +258,7 @@ EGRESS_IPV4=198.51.100.10
 ip() {
   case "$*" in
     "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
-    "-o -6 addr show dev eth0"*) printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
+    "-o -4 addr show dev eth0"*) printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
     "-4 rule show") : ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
   esac
@@ -300,7 +300,7 @@ printf '%s\n' '#!/usr/bin/env bash' '# MANAGED_MARK: 4096' \
 ip() {
   case "$*" in
     "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
-    "-o -6 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
+    "-o -4 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
     "-4 rule show") printf '1000: from all fwmark 0x1000 lookup 4096\n' ;;
     "-4 route show table all") printf 'default via 198.51.100.1 dev eth0 table 4096\n' ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
@@ -317,7 +317,7 @@ EGRESS_IPV4=198.51.100.10
 ip() {
   case "$*" in
     "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
-    "-o -6 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
+    "-o -4 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
     "-4 rule show") : ;;
     "-4 route show table all") printf 'default via 198.51.100.1 dev eth0 table 4096\n' ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
