@@ -531,7 +531,7 @@ uninstall_wireguard() (
 # ========================
 # 主菜单
 # ========================
-migrate_interface_snat() {
+migrate_interface_snat() (
     local config="$CONFIG_DIR/$FIXED_IFACE.conf" public_ip ext_if marker client_ip nat_ip client_iface status lock_fd
     exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
     flock -x "$lock_fd" || return 1
@@ -544,7 +544,7 @@ migrate_interface_snat() {
         printf '%s\n' "$ext_if" > "$CONFIG_DIR/$FIXED_IFACE.ext_if"
         chmod 600 "$CONFIG_DIR/$FIXED_IFACE.ext_if"
     }
-    wg_ip_pool_validate_ipv4 "$public_ip" || { echo "错误: 接口公网 IP 无效"; return 1; }
+    validate_public_ip_pool <(printf '%s\\n' "$public_ip") || { echo "错误: 接口公网 IP 不是有效公网 IPv4"; return 1; }
     # Remove legacy per-client SNAT rules and their persisted hooks before switching to interface-wide SNAT.
     while IFS= read -r marker; do
         client_ip=$(sed -n 's/.*client=\([^ ]*\).*/\1/p' <<< "$marker")
@@ -600,11 +600,12 @@ migrate_interface_snat() {
             echo "错误: 活动接口 SNAT/Conntrack 规则应用失败"; return 1;
         }
     fi
-    : > "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
-    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    write_metadata_atomic "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed" "managed" || {
+        echo "错误: 无法写入接口管理标记"; return 1;
+    }
     flock -u "$lock_fd"
     exec {lock_fd}>&-
-}
+)
 
 select_existing_interface() {
     local -a interfaces=()
@@ -650,7 +651,7 @@ configure_ip_allocation_mode() {
 
 main_menu() {
     PS3='请选择操作: '
-    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "公网IP分配模式" "完全卸载" "退出")
+    options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "公网IP分配模式" "卸载 WireGuard Lite 管理资源" "退出")
     select opt in "${options[@]}"; do
         case "$opt" in
             "安装依赖") install_dependencies ;;
@@ -660,7 +661,7 @@ main_menu() {
             "重启接口") select_existing_interface && restart_interface ;;
             "删除接口") select_existing_interface && delete_interface ;;
             "公网IP分配模式") configure_ip_allocation_mode ;;
-            "完全卸载") uninstall_wireguard ;;
+            "卸载 WireGuard Lite 管理资源") uninstall_wireguard ;;
             "退出") echo "配置已保存，再见！"; log "脚本正常退出"; break ;;
             *) echo "无效选项" ;;
         esac
