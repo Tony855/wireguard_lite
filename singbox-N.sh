@@ -265,7 +265,7 @@ EOF
 # 检测出口地址并为每个端口分配一个（轮询），写入策略路由脚本并立即生效
 prepare_egress() {
     local start="$1" count="$2"
-    local candidates=() assigned="" valid=() a i
+    local candidates=() assigned="" valid=() a i rule_snapshot=""
 
     if ! detect_egress_dev_gw; then
         log_error "未找到 IPv6 默认路由，无法配置出口绑定"
@@ -275,9 +275,14 @@ prepare_egress() {
     mapfile -t candidates < <(collect_egress_candidates)
     assigned=$(ip -o -6 addr show dev "$EGRESS_DEV" 2>/dev/null | awk '{split($4,a,"/"); print a[1]}')
 
+    # Deduplicate candidates so repeated input cannot masquerade as distinct exits.
+    local -A seen_addresses=()
     for a in "${candidates[@]}"; do
         if grep -qxF "$a" <<< "$assigned"; then
-            valid+=("$a")
+            if [[ -z "${seen_addresses[$a]+x}" ]]; then
+                valid+=("$a")
+                seen_addresses[$a]=1
+            fi
         else
             log_warn "地址 $a 不在接口 $EGRESS_DEV 上，已忽略"
         fi
@@ -287,8 +292,17 @@ prepare_egress() {
         log_error "接口 $EGRESS_DEV 上没有可用的全局 IPv6 出口地址"
         return 1
     fi
+    # One distinct source address per port is a hard guarantee, not best effort.
+    if (( count > ${#valid[@]} )); then
+        log_error "请求 $count 个独立出口，但接口 $EGRESS_DEV 只有 ${#valid[@]} 个唯一可用 IPv6 地址；拒绝复用出口"
+        return 1
+    fi
 
-    # 新 mark 若已被系统其他规则占用，拒绝覆盖；仅允许复用本脚本旧出口脚本登记的 mark。
+    # Snapshot policy rules once; test all requested marks in memory.
+    rule_snapshot=$(ip -6 rule show 2>/dev/null) || {
+        log_error "无法读取 IPv6 策略路由规则，拒绝继续配置"
+        return 1
+    }
     local old_marks=() old_mark mark_hex
     if [[ -f "$EGRESS_SCRIPT" ]]; then
         mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
@@ -296,7 +310,7 @@ prepare_egress() {
     for ((i=0; i<count; i++)); do
         local candidate_mark=$((EGRESS_MARK_BASE + i))
         mark_hex=$(printf '0x%x' "$candidate_mark")
-        if ip -6 rule show 2>/dev/null | grep -Eq "fwmark ($candidate_mark|$mark_hex)(/|[[:space:]])"; then
+        if [[ "$rule_snapshot" =~ fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]]) ]]; then
             local is_owned=false
             for old_mark in "${old_marks[@]}"; do
                 [[ "$old_mark" == "$candidate_mark" ]] && is_owned=true
@@ -310,7 +324,7 @@ prepare_egress() {
 
     EGRESS_ADDRS=()
     for ((i=0; i<count; i++)); do
-        EGRESS_ADDRS[i]="${valid[$(( i % ${#valid[@]} ))]}"
+        EGRESS_ADDRS[i]="${valid[i]}"
     done
 
     echo ""
@@ -357,23 +371,33 @@ cleanup_egress() {
 # 3. 环境与安装
 # ==========================================
 check_port_conflicts() {
-    local start="${1:-}" count="${2:-}" i port line local_addr
+    local start="${1:-}" count="${2:-}" end ss_output conflicts line
     if ! command -v ss >/dev/null 2>&1; then
         log_error "缺少 ss，无法安全检查监听端口冲突"
         return 1
     fi
-    for ((i=0; i<count; i++)); do
-        port=$((start+i))
-        while IFS= read -r line; do
-            [[ -n "$line" ]] || continue
-            local_addr=$(awk '{print $5}' <<< "$line")
-            [[ "$local_addr" == *":$port" ]] || continue
-            if [[ "$line" != *'"sing-box"'* ]]; then
-                log_error "端口 $port 已被其他进程占用：$line"
-                return 1
-            fi
-        done < <(ss -H -lntup 2>/dev/null || true)
-    done
+    end=$((start + count - 1))
+    # Snapshot the socket table once instead of rescanning it for every port.
+    ss_output=$(ss -H -lntup 2>/dev/null) || {
+        log_error "无法读取监听端口状态，拒绝继续配置"
+        return 1
+    }
+    conflicts=$(awk -v start="$start" -v end="$end" '
+        {
+            local_addr = $5
+            port = local_addr
+            sub(/^.*:/, "", port)
+            if (port ~ /^[0-9]+$/ && port + 0 >= start && port + 0 <= end &&
+                $0 !~ /"sing-box"/) {
+                print "端口 " (port + 0) " 已被其他进程占用：" $0
+            }
+        }
+    ' <<< "$ss_output")
+    if [[ -n "$conflicts" ]]; then
+        while IFS= read -r line; do log_error "$line"; done <<< "$conflicts"
+        return 1
+    fi
+    return 0
 }
 
 # 写入 singbox-N 服务单元。CAP_NET_ADMIN 用于 routing-mark（SO_MARK）；非 root 运行时必须授予
