@@ -675,6 +675,78 @@ generate_singbox_config() {
         log_error "Sing-box JSON 配置生成失败，保留现有配置"
         return 1
     fi
+    # Merge generated protocol/port objects into the existing live config.
+    # Existing ports and unrelated settings survive; only matching inbound tags
+    # and their corresponding route rules are replaced.
+    if [[ -f "$CONFIG_FILE" ]]; then
+        local merged_tmp
+        merged_tmp=$(mktemp "$CONFIG_DIR/.config-merged.XXXXXX") || { rm -f "$config_tmp"; return 1; }
+        if ! jq -s '
+          .[0] as $old | .[1] as $new |
+          ($new.inbounds | map(.tag)) as $replace_tags |
+          ([
+            ($old.inbounds // [])[] | select((.tag as $t | $replace_tags | index($t)) == null)
+          ] + ($new.inbounds // [])) as $inbounds |
+          ([
+            ($old.outbounds // [])[] |
+            select(
+              ((.tag // "") | startswith("EGRESS-") | not) and
+              ((.tag // "") != "DNS-DIRECT") and
+              ((.tag // "") != "PROXY")
+            )
+          ] +
+          ([
+            ($new.outbounds // [])[] |
+            select((.tag // "") | startswith("EGRESS-"))
+          ]) +
+          ([
+            ($new.outbounds // [])[] |
+            select((.tag // "") == "DNS-DIRECT")
+          ]) +
+          [{
+            type:"selector", tag:"PROXY",
+            outbounds:(
+              ([
+                ($old.outbounds // [])[] |
+                select((.tag // "") | startswith("EGRESS-")) | .tag
+              ] + [
+                ($new.outbounds // [])[] |
+                select((.tag // "") | startswith("EGRESS-")) | .tag
+              ] | unique)
+            ),
+            default:(
+              ([
+                ($old.outbounds // [])[] |
+                select((.tag // "") | startswith("EGRESS-")) | .tag
+              ] + [
+                ($new.outbounds // [])[] |
+                select((.tag // "") | startswith("EGRESS-")) | .tag
+              ] | unique | .[0])
+            )
+          }]) as $outbounds |
+          ($old.route.rules // []) as $old_rules |
+          ($new.route.rules // []) as $new_rules |
+          ($old_rules | map(select(
+            ([.inbound // []] | flatten | any(. as $tag | $replace_tags | index($tag) != null)) | not
+          ))) as $kept_rules |
+          $old + {
+            log: ($new.log // $old.log),
+            dns: ($new.dns // $old.dns),
+            inbounds: $inbounds,
+            outbounds: $outbounds,
+            route: (($old.route // {}) + ($new.route // {}) + {
+              rules: ($kept_rules + $new_rules),
+              final: "PROXY"
+            })
+          }
+        ' "$CONFIG_FILE" "$config_tmp" > "$merged_tmp"; then
+            rm -f "$config_tmp" "$merged_tmp"
+            log_error "现有配置增量合并失败，保留当前生效配置"
+            return 1
+        fi
+        mv -f "$merged_tmp" "$config_tmp" || { rm -f "$config_tmp" "$merged_tmp"; return 1; }
+    fi
+
     chmod 0640 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
     chown nobody:"$(detect_group)" "$config_tmp" 2>/dev/null || true
     mv -f "$config_tmp" "$CONFIG_FILE" || { rm -f "$config_tmp"; return 1; }
