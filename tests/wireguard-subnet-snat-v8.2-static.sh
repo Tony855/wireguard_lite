@@ -481,6 +481,49 @@ if validate_ip "10..10.1.1"; then fail "empty IPv4 octet accepted"; fi
 if validate_ip "10.10.1.1.1"; then fail "extra IPv4 octet accepted"; fi
 pass "strict IPv4 octet validation"
 
+# CIDR default-route rejection must be address-independent and prefix parsing
+# must reject oversized/non-canonical masks before shell arithmetic.
+for forbidden_cidr in "0.0.0.0/0" "10.11.0.1/0" "192.168.1.1/0"; do
+    if validate_subnet "$forbidden_cidr"; then
+        fail "default route bypass accepted: $forbidden_cidr"
+    fi
+done
+for valid_cidr in "10.0.0.1/1" "192.168.1.10/24" "192.0.2.1/32"; do
+    validate_subnet "$valid_cidr" || fail "valid CIDR rejected: $valid_cidr"
+done
+for invalid_cidr in "10.0.0.1/00" "10.0.0.1/033" "10.0.0.1/999999999999999999999999"; do
+    if validate_subnet "$invalid_cidr"; then
+        fail "invalid or non-canonical CIDR prefix accepted: $invalid_cidr"
+    fi
+done
+pass "CIDR validation rejects every /0 default route and bounds prefix arithmetic"
+
+# Missing reserved-IP state is tolerated only by the first-install recovery
+# path; runtime validation must fail closed until the operator-reserved IP exists.
+reserved_fixture=$(mktemp -d)
+mkdir -p "$reserved_fixture/config" "$reserved_fixture/state"
+printf '%s\n' "8.8.8.8" > "$reserved_fixture/config/public_ips.txt"
+if validate_public_ip_state "$reserved_fixture/config" "$reserved_fixture/config/public_ips.txt" "$reserved_fixture/state/reserved_ip" 1; then
+    fail "runtime validation accepted a missing server-reserved IP"
+fi
+validate_public_ip_state "$reserved_fixture/config" "$reserved_fixture/config/public_ips.txt" "$reserved_fixture/state/reserved_ip" ||
+    fail "first-install recovery validation rejected a temporarily missing reserved IP"
+printf '%s\n' "8.8.8.8" > "$reserved_fixture/state/reserved_ip"
+validate_public_ip_state "$reserved_fixture/config" "$reserved_fixture/config/public_ips.txt" "$reserved_fixture/state/reserved_ip" 1 ||
+    fail "runtime validation rejected a valid persisted reserved IP"
+rm -rf "$reserved_fixture"
+pass "runtime SNAT validation requires reserved-IP state while preserving first-install recovery"
+
+# Both runtime reconciliation and the operator health check use strict
+# reserved-IP validation; only initialization/recovery may use the default.
+reconcile_source=$(sed -n '/^reconcile_impl() {/,/^}/p' "$script")
+health_source=$(sed -n '/^health_check_impl() {/,/^}/p' "$script")
+grep -Fq 'validate_public_ip_state "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" 1' <<< "$reconcile_source" ||
+    fail "runtime reconcile does not require persisted reserved-IP state"
+grep -Fq 'validate_public_ip_state "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" 1' <<< "$health_source" ||
+    fail "health check does not report missing reserved-IP state"
+pass "reconcile and health check enforce strict reserved-IP state"
+
 # DNS is configurable but remains ordinary full-tunnel traffic (no DNS NAT).
 validate_dns_servers "8.8.8.8, 1.1.1.1" || fail "valid DNS resolver list rejected"
 [[ "$DNS_SERVERS_NORMALIZED" == "8.8.8.8, 1.1.1.1" ]] || fail "DNS resolver normalization failed"

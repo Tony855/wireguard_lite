@@ -8,6 +8,7 @@ on:
       - wireguard-subnet-SNAT-v8.2.sh
       - tests/wireguard-subnet-snat-v8.2-static.sh
       - tests/wireguard-subnet-snat-v8.2-nft-runtime.sh
+      - tests/integration/test-wireguard-subnet-snat-v8.2-netns.sh
       - .github/workflows/wireguard-subnet-snat-v8.2-ci.yml
       - README-v8.2.md
       - README.md
@@ -28,14 +29,17 @@ jobs:
       - name: Install ShellCheck and nftables CLI
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck nftables jq
+          sudo apt-get install -y shellcheck nftables jq iproute2 iputils-ping python3
           nft --version
       - name: ShellCheck errors
         run: |
           shellcheck --severity=error wireguard-subnet-SNAT-v8.2.sh
           shellcheck --severity=error tests/wireguard-subnet-snat-v8.2-static.sh
           shellcheck --severity=error tests/wireguard-subnet-snat-v8.2-nft-runtime.sh
+          shellcheck --severity=error tests/integration/test-wireguard-subnet-snat-v8.2-netns.sh
       - name: Static routing regression tests
         run: bash tests/wireguard-subnet-snat-v8.2-static.sh
       - name: nftables runtime load and read-back regression
         run: sudo bash tests/wireguard-subnet-snat-v8.2-nft-runtime.sh
+      - name: SNAT and Conntrack network-namespace data-plane regression
+        run: sudo bash tests/integration/test-wireguard-subnet-snat-v8.2-netns.sh

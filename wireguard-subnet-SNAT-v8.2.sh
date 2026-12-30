@@ -255,12 +255,13 @@ validate_subnet() {
     local ip="${cidr%/*}"
     local mask="${cidr#*/}"
     validate_ip "$ip" || return 1
-    [[ "$mask" =~ ^[0-9]+$ ]] && ((10#$mask <= 32)) || {
+    # Bound and canonicalize the prefix before arithmetic evaluation.
+    [[ "$mask" =~ ^(0|[1-9][0-9]?)$ ]] && ((10#$mask <= 32)) || {
         err "掩码无效: $mask"; return 1
     }
-    # 拒绝数值等于 0 的默认路由 (会吞掉全部路由)
-    [ "$ip" = "0.0.0.0" ] && ((10#$mask == 0)) && {
-        err "不允许 0.0.0.0/0"; return 1
+    # Every /0 address denotes the default route, not only 0.0.0.0/0.
+    ((10#$mask > 0)) || {
+        err "不允许 /0 默认路由: $cidr"; return 1
     }
     return 0
 }
@@ -912,7 +913,12 @@ reconcile_impl() {
     local quiet="${1:-0}"
     command -v nft >/dev/null 2>&1 || { err "nftables 未安装"; return 1; }
     command -v jq  >/dev/null 2>&1 || { err "jq 未安装"; return 1; }
-    validate_public_ip_state || { err "公网 IP 池或映射状态校验失败，保留当前防火墙规则"; return 1; }
+    # Runtime reconcile requires a persisted server-reserved address. The
+    # non-strict default is retained for first-install recovery only.
+    validate_public_ip_state "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" 1 || {
+        err "公网 IP 池或映射状态校验失败，保留当前防火墙规则"
+        return 1
+    }
 
     local wan
     wan=$(get_wan_iface)
@@ -1167,10 +1173,12 @@ assert_downstream_ip_owned() {
 }
 
 # Validate the operator-approved SNAT pool and all persisted mappings before
-# touching live firewall rules. Pool entries are canonical, unique IPv4s;
-# the reserved server address must be a member; each public IP may map once.
+# touching live firewall rules. Runtime callers require the reserved server
+# address; first-install recovery may temporarily omit it while selecting one.
+# Pool entries are canonical, unique IPv4s; each public IP may map only once.
 validate_public_ip_state() {
     local config_root="${1:-$CONFIG_DIR}" pool_file="${2:-$PUBLIC_IP_FILE}" reserved_file="${3:-$RESERVED_IP_FILE}"
+    local require_reserved="${4:-0}"
     [ -s "$pool_file" ] || { err "公网 SNAT 地址池为空"; return 1; }
     local -A pool=() used_public=()
     local ip reserved="" f dip pub map_iface
@@ -1182,7 +1190,12 @@ validate_public_ip_state() {
         pool["$ip"]=1
     done < "$pool_file"
 
-    if [ -f "$reserved_file" ]; then
+    if [ ! -f "$reserved_file" ]; then
+        if [ "$require_reserved" = "1" ]; then
+            err "服务器保留公网 IP 状态文件缺失: $reserved_file"
+            return 1
+        fi
+    else
         reserved=$(cat "$reserved_file") || return 1
         validate_ip "$reserved" || { err "服务器保留公网 IP 无效"; return 1; }
         [ -n "${pool[$reserved]:-}" ] || {
@@ -2145,6 +2158,10 @@ nft_chain_rules_match_expected() {
 health_check_impl() {
     printf '\n%s===== nftables 健康检查 =====%s\n' "$C_BLU" "$C_RST"
     local issues=0 wan forward_chain_dump input_chain_dump postrouting_chain_dump
+    validate_public_ip_state "$CONFIG_DIR" "$PUBLIC_IP_FILE" "$RESERVED_IP_FILE" 1 || {
+        warn "公网 IP 池或服务器保留地址状态不完整"
+        issues=$((issues + 1))
+    }
     wan=$(get_wan_iface)
     [ -n "$wan" ] || { warn "未找到默认 WAN 接口"; issues=$((issues + 1)); }
 
