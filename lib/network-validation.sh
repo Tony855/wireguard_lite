@@ -185,10 +185,13 @@ validate_public_ip_pool() {
     local -A seen=()
     [[ -f "$file" ]] || { echo "公网IP池文件不存在: $file" >&2; return 1; }
     while IFS= read -r ip || [[ -n "$ip" ]]; do
+        ip="${ip%%#*}"
+        ip="${ip//[[:space:]]/}"
         [[ -n "$ip" ]] || continue
         ipv4_to_int "$ip" || { echo "公网IP池包含无效IPv4: $ip" >&2; return 1; }
         value=$IPV4_INT
-        # Exclude unspecified, private, loopback, link-local, CGNAT, multicast and reserved ranges.
+        # Exclude non-global unicast ranges, including RFC1918, CGNAT,
+        # documentation, benchmarking, protocol-assignment and reserved blocks.
         if (( (value >> 24) == 0 || (value >> 24) == 10 ||
               (value >> 24) == 127 || (value >> 24) >= 224 ||
               (value >> 20) == 0xAC1 ||
@@ -206,8 +209,8 @@ validate_public_ip_pool() {
             echo "公网IP池包含非公网/保留IPv4: $ip" >&2
             return 1
         fi
-        [[ -z "${seen[$ip]+x}" ]] || { echo "公网IP池存在重复地址: $ip" >&2; return 1; }
-        seen["$ip"]=1
+        [[ -z "${seen[$value]+x}" ]] || { echo "公网IP池存在重复地址: $ip" >&2; return 1; }
+        seen["$value"]=1
     done < "$file"
     (( ${#seen[@]} > 0 )) || { echo "公网IP池为空" >&2; return 1; }
 }
