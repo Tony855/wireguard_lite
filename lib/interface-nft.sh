@@ -12,9 +12,11 @@ wg_nft_validate() {
 }
 
 wg_nft_table_name() {
-    local iface="${1:-}"
+    local iface="${1:-}" encoded
     wg_ip_pool_validate_interface "$iface" || return 2
-    printf 'wglt_%s' "${iface//[^a-zA-Z0-9_]/_}"
+    # Hex encoding is collision-free (wg-a and wg_a must never share a table).
+    encoded="$(printf '%s' "$iface" | od -An -tx1 | tr -d ' \\n')" || return 1
+    printf 'wglt_%s' "$encoded"
 }
 
 # Emit one complete atomic nft transaction. The table is dedicated to this
