@@ -77,12 +77,14 @@ wg_iface_snat_release_public_ip() {
 
 wg_iface_snat_configure_config() {
     local config="$1" iface="$2" subnet="$3" public_ip="$4" ext_if="$5"
-    local rules_file="${6:-}" table tmp
+    local rules_file="${6:-}" helper_file table tmp
     wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
     [[ -f "$config" ]] || return 1
     rules_file="${rules_file:-${config%.conf}.nft}"
+    helper_file="$(printf '%s' "$rules_file" | sed 's/\.nft$//')-up.sh"
     table="$(wg_nft_table_name "$iface")" || return 1
     wg_nft_write_rules_file "$rules_file" "$iface" "$subnet" "$public_ip" "$ext_if" || return 1
+    wg_nft_write_up_helper "$helper_file" "$rules_file" "$iface" "$subnet" "$public_ip" "$ext_if" || return 1
     tmp="$(mktemp "${config}.XXXXXX")" || return 1
 
     awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" \
@@ -103,8 +105,8 @@ wg_iface_snat_configure_config() {
             print
             print "# WG_INTERFACE_NFT iface=" iface " public_ip=" ip " ext_if=" ext " subnet=" subnet
             print "PreUp = ip -4 addr show dev " ext " | grep -Fq " sprintf("%c",39) ip "/" sprintf("%c",39) " || ip address add " ip "/32 dev " ext
-            print "PostUp = nft -exist -f " rules
-            print "PreDown = nft delete table inet " table " 2>/dev/null || true"
+            print "PostUp = /bin/bash " helper
+            print "PreDown = flock -x /run/lock/" table ".lock nft delete table inet " table " 2>/dev/null || true"
             inserted=1
             next
         }
