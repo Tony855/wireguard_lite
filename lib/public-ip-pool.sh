@@ -67,7 +67,7 @@ wg_ip_pool_read_mode() {
     if [[ -f "$WG_IP_POOL_MODE_FILE" ]]; then
         IFS= read -r mode < "$WG_IP_POOL_MODE_FILE" || :
     fi
-    [[ "$mode" == "exclusive" ]] || return 1
+    [[ "$mode" == "exclusive" || "$mode" == "shared" ]] || return 1
     printf '%s\n' "$mode"
 }
 
@@ -93,10 +93,6 @@ wg_ip_pool_init() {
     mkdir -p "$WG_IP_POOL_DIR/wg0" || return 1
     touch "$WG_IP_POOL_LOCK_FILE" || return 1
     chmod 600 "$WG_IP_POOL_LOCK_FILE" "$WG_IP_POOL_MODE_FILE" 2>/dev/null || :
-    wg_ip_pool_migrate_exclusive || {
-        echo "公网 IP 池仍存在跨接口重复占用；必须先解决重复 IP，已拒绝 shared 模式迁移" >&2
-        return 1
-    }
 }
 
 wg_ip_pool_set_mode() (
@@ -141,6 +137,7 @@ wg_ip_pool_set_mode() (
 wg_ip_pool_reserve() (
     local iface="${1:-}" ip="${2:-}" mode file other
     wg_ip_pool_init || return 1
+    wg_ip_pool_migrate_exclusive || { echo "IP pool cannot be used until shared allocations are made unique" >&2; return 1; }
     wg_ip_pool_validate_interface "$iface" || { echo "Invalid interface name" >&2; return 2; }
     wg_ip_pool_validate_ipv4 "$ip" || { echo "Invalid IPv4 address: $ip" >&2; return 2; }
     exec 9>"$WG_IP_POOL_LOCK_FILE"
@@ -165,6 +162,7 @@ wg_ip_pool_reserve() (
 wg_ip_pool_allocate() (
     local iface="${1:-}" ip mode file other conflict
     wg_ip_pool_init || return 1
+    wg_ip_pool_migrate_exclusive || { echo "IP pool cannot be used until shared allocations are made unique" >&2; return 1; }
     wg_ip_pool_validate_interface "$iface" || { echo "Invalid interface name" >&2; return 2; }
     exec 9>"$WG_IP_POOL_LOCK_FILE"
     flock -x 9 || return 1
