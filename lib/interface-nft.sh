@@ -15,7 +15,7 @@ wg_nft_table_name() {
     local iface="${1:-}" encoded
     wg_ip_pool_validate_interface "$iface" || return 2
     # Hex encoding is collision-free (wg-a and wg_a must never share a table).
-    encoded="$(printf '%s' "$iface" | od -An -tx1 | tr -d ' \\n')" || return 1
+    encoded="$(printf '%s' "$iface" | od -An -tx1 | tr -d ' \n')" || return 1
     printf 'wglt_%s' "$encoded"
 }
 
