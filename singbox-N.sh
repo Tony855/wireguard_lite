@@ -265,7 +265,7 @@ EOF
 # 检测出口地址并为每个端口分配一个（轮询），写入策略路由脚本并立即生效
 prepare_egress() {
     local start="$1" count="$2"
-    local candidates=() assigned="" valid=() a i rule_snapshot=""
+    local candidates=() assigned="" valid=() a i rule_snapshot="" route_snapshot=""
 
     if ! detect_egress_dev_gw; then
         log_error "未找到 IPv6 默认路由，无法配置出口绑定"
@@ -303,6 +303,12 @@ prepare_egress() {
         log_error "无法读取 IPv6 策略路由规则，拒绝继续配置"
         return 1
     }
+    # Read all IPv6 routes once. A non-empty table outside our previous
+    # generated script belongs to another service and must never be reused.
+    route_snapshot=$(ip -6 route show table all 2>/dev/null) || {
+        log_error "无法读取 IPv6 路由表，拒绝继续配置"
+        return 1
+    }
     local old_marks=() old_mark mark_hex candidate_priority
     if [[ -f "$EGRESS_SCRIPT" ]]; then
         mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
@@ -324,6 +330,11 @@ prepare_egress() {
         if grep -Eq "(^|[[:space:]])${candidate_priority}:" <<< "$rule_snapshot" &&
            ! grep -Eq "^${candidate_priority}:[[:space:]].*fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]])" <<< "$rule_snapshot"; then
             log_error "IPv6 策略路由优先级 $candidate_priority 已被其他规则占用，拒绝覆盖"
+            return 1
+        fi
+        if [[ "$is_owned" != true ]] &&
+           grep -Eq "(^|[[:space:]])table[[:space:]]+$candidate_mark([[:space:]]|$)" <<< "$route_snapshot"; then
+            log_error "IPv6 路由表 $candidate_mark 已包含其他服务的路由，拒绝复用"
             return 1
         fi
     done
