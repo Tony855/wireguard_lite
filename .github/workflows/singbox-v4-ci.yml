@@ -1,0 +1,22 @@
+name: singbox-v4 validation
+on:
+  pull_request:
+    paths:
+      - 'singbox-v4.sh'
+      - 'tests/test-singbox-v4.sh'
+      - '.github/workflows/singbox-v4-ci.yml'
+permissions:
+  contents: read
+jobs:
+  singbox-v4-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install validation tools
+        run: sudo apt-get update && sudo apt-get install -y shellcheck jq
+      - name: Bash syntax
+        run: bash -n singbox-v4.sh tests/test-singbox-v4.sh
+      - name: ShellCheck
+        run: shellcheck --severity=error singbox-v4.sh tests/test-singbox-v4.sh
+      - name: Generate and validate protocol configurations
+        run: bash tests/test-singbox-v4.sh
