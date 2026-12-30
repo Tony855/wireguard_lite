@@ -1805,7 +1805,7 @@ delete_interface_impl() {
     fi
     forget_managed_interface "$iface" || { err "移除接口所有权失败，事务日志保留: $iface"; return 1; }
     interface_txn_phase "$txn_root" "$iface" ownership_removed || return 1
-    reconcile_impl 1 || { err "nftables 同步失败，删除事务已保留；下次恢复将还原接口: $iface"; return 1; }
+    reconcile_impl 1 || { err "nftables 规则同步失败，删除事务已保留；下次恢复将还原接口: $iface"; return 1; }
     interface_txn_phase "$txn_root" "$iface" reconciled || return 1
     interface_txn_phase "$txn_root" "$iface" committed || return 1
     rm -rf -- "$CLIENT_DIR/$iface" "$txn_dir" || return 1
