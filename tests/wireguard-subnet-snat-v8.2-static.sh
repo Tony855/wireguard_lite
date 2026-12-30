@@ -388,7 +388,7 @@ pass "systemd startup requires active unit and live link, without wg-quick fallb
     wg-quick() { [ "$1" = strip ]; }
     stop_managed_interface() { mock_stop_calls=$((mock_stop_calls + 1)); return 0; }
     start_interface_impl() { return 0; }
-    systemctl() { [ "$1" != is-enabled ]; }
+    systemctl() { return 0; }
     restore_new_interface_enable_state() { mock_restore_flag="$2"; return 0; }
     reconcile_impl() { mock_reconcile_calls=$((mock_reconcile_calls + 1)); [ "$mock_reconcile_calls" -gt 1 ]; }
     info() { :; }
