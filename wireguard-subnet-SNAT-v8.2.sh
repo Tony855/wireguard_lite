@@ -1467,7 +1467,7 @@ create_interface_impl() {
     config_file="${CONFIG_DIR}/${iface}.conf"
     client_dir="$CLIENT_DIR/$iface"
     mf=$(mapping_file "$iface")
-    local txn_root="$STATE_DIR/interface-transactions" txn_dir="$STATE_DIR/interface-transactions/$iface"
+    local txn_root="$CONFIG_DIR/.wg-subnet-interface-transactions" txn_dir="$CONFIG_DIR/.wg-subnet-interface-transactions/$iface"
     local active_before enabled_before client_dir_present=0
     active_before=$(systemctl is-active "wg-quick@$iface" 2>/dev/null || true)
     enabled_before=$(systemctl is-enabled "wg-quick@$iface" 2>/dev/null || true)
@@ -1635,7 +1635,7 @@ recover_interface_transactions() {
     local config_root="$CONFIG_DIR" state_root="$STATE_DIR"
     [ "$#" -lt 1 ] || config_root="$1"
     [ "$#" -lt 2 ] || state_root="$2"
-    local root="$state_root/interface-transactions" dir journal iface operation phase active enabled mapping_present client_dir_present
+    local root="$config_root/.wg-subnet-interface-transactions" dir journal iface operation phase active enabled mapping_present client_dir_present
     local config_file mapping_path client_dir staged_config staged_mapping
     [ -d "$root" ] || return 0
     for dir in "$root"/*; do
@@ -1751,7 +1751,7 @@ restore_deleted_interface_files() {
 delete_interface_impl() {
     recover_interface_transactions || return 1
     local iface mf wan active_before enabled_before mapping_present=0
-    local txn_root="$STATE_DIR/interface-transactions" txn_dir staged_config staged_mapping=""
+    local txn_root="$CONFIG_DIR/.wg-subnet-interface-transactions" txn_dir staged_config staged_mapping=""
     iface=$(select_interface) || return $?
     txn_dir="$txn_root/$iface"
     is_managed_interface "$iface" || {
