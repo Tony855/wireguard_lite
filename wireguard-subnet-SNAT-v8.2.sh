@@ -1606,8 +1606,8 @@ restart_interface_impl() {
 # Durable create/delete journal. Unknown or conflicting state is never guessed.
 interface_txn_write() {
     local root="$1" iface="$2" operation="$3" phase="$4"
-    local active="$5" enabled="$6" mapping_present="$7" client_dir_present="$8"
-    local dir="$root/$iface"
+    local active="$5" enabled="$6" mapping_present="$7" client_dir_present="$8" dir
+    dir="$root/$iface"
     mkdir -p "$dir" || return 1
     chmod 700 "$dir" || return 1
     {
@@ -1622,7 +1622,8 @@ interface_txn_value() {
     awk -F= -v key="$key" '$1 == key { sub(/^[^=]*=/, ""); print; found=1; exit } END { if (!found) exit 1 }' "$journal"
 }
 interface_txn_phase() {
-    local root="$1" iface="$2" phase="$3" journal="$root/$iface/journal"
+    local root="$1" iface="$2" phase="$3" journal
+    journal="$root/$iface/journal"
     [ -f "$journal" ] || return 1
     interface_txn_write "$root" "$iface" \
         "$(interface_txn_value "$journal" operation)" "$phase" \
