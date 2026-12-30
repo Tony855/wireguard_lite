@@ -61,9 +61,14 @@ wg_iface_snat_rule_delete() {
 
 wg_iface_snat_apply() {
     local iface="$1" subnet="$2" public_ip="$3" ext_if="$4"
-    local comment
+    local comment had_snat=0 had_out=0
     wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
     comment="$(wg_iface_snat_comment "$iface")"
+
+    iptables -t nat -C POSTROUTING -s "$subnet" -o "$ext_if" \
+        -m conntrack --ctstate NEW -m comment --comment "$comment" -j SNAT --to-source "$public_ip" 2>/dev/null && had_snat=1
+    iptables -C FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
+        -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT 2>/dev/null && had_out=1
 
     wg_iface_snat_rule_add nat POSTROUTING -s "$subnet" -o "$ext_if" \
         -m conntrack --ctstate NEW -m comment --comment "$comment" \
@@ -71,16 +76,16 @@ wg_iface_snat_apply() {
 
     if ! wg_iface_snat_rule_add "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
         -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT; then
-        wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" \
+        (( had_snat )) || wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" \
             -m conntrack --ctstate NEW -m comment --comment "$comment" -j SNAT --to-source "$public_ip" || :
         return 1
     fi
 
     if ! wg_iface_snat_rule_add "" FORWARD -i "$ext_if" -o "$iface" -d "$subnet" \
         -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT; then
-        wg_iface_snat_rule_delete "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
+        (( had_out )) || wg_iface_snat_rule_delete "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
             -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT || :
-        wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" \
+        (( had_snat )) || wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" \
             -m conntrack --ctstate NEW -m comment --comment "$comment" -j SNAT --to-source "$public_ip" || :
         return 1
     fi
@@ -165,9 +170,11 @@ wg_iface_snat_configure_config() {
     tmp="$(mktemp "${config}.XXXXXX")" || return 1
 
     awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" '
-        /^# WG_INTERFACE_SNAT / { skip=7; next }
-        skip > 0 { skip--; next }
-        /iptables -t nat .*POSTROUTING.*-j MASQUERADE/ { next }
+        /^# WG_INTERFACE_SNAT / { replacing=1; removed=0; next }
+        replacing && /^(PreUp|PostUp|PreDown)[[:space:]]*=/ && removed < 7 { removed++; next }
+        replacing { replacing=0 }
+        index($0, "iptables -t nat") && index($0, "-s " subnet) &&
+            index($0, "-o " ext) && index($0, "-j MASQUERADE") { next }
         /^ListenPort[[:space:]]*=/ && !inserted {
             print
             print "# WG_INTERFACE_SNAT iface=" iface " public_ip=" ip " ext_if=" ext " subnet=" subnet
