@@ -35,5 +35,8 @@ for protocol in vmess socks http; do
   fi
   if [[ -n "${SINGBOX_TEST_BIN:-}" ]]; then "$SINGBOX_TEST_BIN" check -c "$CONFIG_FILE"; fi
 done
+grep -Fq 'echo "0) 退出"' "$ROOT/singbox-N.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
+grep -Fq '选择 [0-10]: ' "$ROOT/singbox-N.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
+grep -Fq '0) echo "已退出。"; exit 0 ;;' "$ROOT/singbox-N.sh" || { echo "Zero selection does not exit cleanly" >&2; exit 1; }
 if grep -qi mihomo "$ROOT/singbox-N.sh"; then echo "Unexpected Mihomo reference remains" >&2; exit 1; fi
 echo "singbox-N config generation tests passed."

@@ -867,8 +867,10 @@ main() {
         echo "8) 一键重装 Sing-box"
         echo "9) 一键完全卸载 Sing-box"
         echo "10) 查看出口绑定状态"
-        read -r -p "选择 (1-10): " choice
+        echo "0) 退出"
+        read -r -p "选择 [0-10]: " choice
         case $choice in
+            0) echo "已退出。"; exit 0 ;;
             1) config_type="vmess" ;;
             2) config_type="socks" ;;
             3) config_type="http" ;;
