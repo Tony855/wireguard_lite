@@ -240,7 +240,7 @@ EOF
     wg_iface_snat_remove "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || :
     wg_iface_snat_flush_conntrack "$SUBNET" || :
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null || :
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.nft" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
     wg_iface_snat_release_public_ip "$owned_file" || :
     rollback_ip_allocation "$public_ip" || :
     echo "错误: 接口启动或 SNAT/Conntrack 初始化失败，已回滚"
