@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/lib/public-ip-pool.sh"
+source "$ROOT/lib/interface-snat.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+MOCK="$TMP/bin"
+mkdir -p "$MOCK"
+STATE="$TMP/rules"
+LOG="$TMP/log"
+export STATE LOG
+cat > "$MOCK/iptables" <<'MOCK_IPT'
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-t" ]]; then table="$2"; shift 2; else table="filter"; fi
+case "\${1:-}" in
+  -C) grep -qxF "$table \${*:2}" "$STATE" && exit 0; exit 1 ;;
+  -I) printf '%s\n' "$table \${*:2}" >> "$LOG"; [[ "\${MOCK_FAIL_INSERT:-0}" == 1 ]] && exit 2; printf '%s\n' "$table \${*:2}" >> "$STATE"; exit 0 ;;
+  -D) printf '%s\n' "$table \${*:2}" >> "$LOG"; grep -vxF "$table \${*:2}" "$STATE" > "$STATE.tmp" || :; mv "$STATE.tmp" "$STATE"; exit 0 ;;
+esac
+exit 2
+MOCK_IPT
+chmod +x "$MOCK/iptables"
+: > "$STATE"; : > "$LOG"
+CONFIG_DIR="$TMP/etc/wireguard"
+WG_IP_POOL_DIR="$CONFIG_DIR/ip-pools"
+mkdir -p "$WG_IP_POOL_DIR"
+PATH="$MOCK:$PATH"
+export PATH
+wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
+[[ "$(wc -l < "$STATE")" -eq 3 ]]
+wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
+[[ "$(wc -l < "$STATE")" -eq 3 ]]
+grep -q -- '-j SNAT --to-source 203.0.113.10' "$STATE"
+grep -q -- '--ctstate NEW,ESTABLISHED,RELATED -j ACCEPT' "$STATE"
+grep -q -- '--ctstate ESTABLISHED,RELATED -j ACCEPT' "$STATE"
+wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 eth0
+[[ "$(wc -l < "$STATE")" -eq 6 ]]
+wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 eth0
+[[ "$(wc -l < "$STATE")" -eq 3 ]]
+grep -q '203.0.113.11' "$STATE"
+! grep -q '203.0.113.10' "$STATE"
+echo "interface SNAT and conntrack rule tests passed"
