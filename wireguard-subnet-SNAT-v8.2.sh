@@ -1484,7 +1484,7 @@ create_interface_impl() {
     [ -d "$client_dir" ] && client_dir_present=1
     [ ! -e "$txn_dir" ] || { err "接口 $iface 存在未完成事务，拒绝新建"; return 1; }
     interface_txn_write "$txn_root" "$iface" create prepared "$active_before" "$enabled_before" 0 "$client_dir_present" || return 1
-    config_tmp=$(mktemp "${CONFIG_DIR}/.${iface}.conf.XXXXXX") || return 1
+    config_tmp=$(mktemp "$txn_dir/interface.conf.tmp.XXXXXX") || return 1
     if ! cat > "$config_tmp" <<EOF
 # Managed-By: wg-subnet
 [Interface]
@@ -1500,6 +1500,7 @@ EOF
         return 1
     fi
     chmod 600 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
+    interface_txn_phase "$txn_root" "$iface" config_installing || { rm -f "$config_tmp"; return 1; }
     mv -f "$config_tmp" "$config_file" || { rm -f "$config_tmp"; return 1; }
     interface_txn_phase "$txn_root" "$iface" config_written || return 1
 
@@ -1514,6 +1515,7 @@ EOF
     interface_txn_phase "$txn_root" "$iface" manifest_written || return 1
     client_dir="${CLIENT_DIR}/${iface}"
     mf=$(mapping_file "$iface")
+    interface_txn_phase "$txn_root" "$iface" mapping_installing || return 1
     if ! mkdir -p "$client_dir"; then
         cleanup_new_interface_state "$iface" "$config_file" "$mf" "$client_dir" 0 || warn "新接口资源清理未完全完成"
         err "创建客户端目录失败"
@@ -1658,7 +1660,7 @@ recover_interface_transactions() {
         mapping_present=$(interface_txn_value "$journal" mapping_present) || return 1
         client_dir_present=$(interface_txn_value "$journal" client_dir_present) || return 1
         case "$operation" in create|delete) ;; *) err "接口事务操作无效: $journal"; return 1 ;; esac
-        case "$phase" in prepared|config_written|manifest_written|mapping_written|started|staged|ownership_removed|reconciled|committed) ;; *) err "接口事务阶段无效: $journal"; return 1 ;; esac
+        case "$phase" in prepared|config_installing|config_written|manifest_written|mapping_installing|mapping_written|started|staged|ownership_removed|reconciled|committed) ;; *) err "接口事务阶段无效: $journal"; return 1 ;; esac
         case "$active" in active|inactive) ;; *) return 1 ;; esac
         case "$enabled" in enabled|disabled) ;; *) return 1 ;; esac
         case "$mapping_present:$client_dir_present" in 0:0|0:1|1:0|1:1) ;; *) return 1 ;; esac
@@ -1703,8 +1705,13 @@ recover_interface_transactions() {
                 err "删除事务映射在原位置和暂存位置均不存在: $iface"; return 1
             fi
             record_managed_interface "$iface" "$state_root" || return 1
-            restore_deleted_interface_state "$iface" "$active" "$enabled" || { err "删除事务 systemd 状态恢复失败: $iface"; return 1; }
+            if [ "$enabled" = enabled ]; then
+                systemctl enable "wg-quick@$iface" >/dev/null 2>&1 || return 1
+            else
+                systemctl disable "wg-quick@$iface" >/dev/null 2>&1 || return 1
+            fi
             reconcile_impl 1 || { err "删除事务恢复后 nftables reconcile 失败: $iface"; return 1; }
+            restore_deleted_interface_state "$iface" "$active" "$enabled" || { err "删除事务 systemd 状态恢复失败: $iface"; return 1; }
         fi
         if [ "$enabled" = enabled ]; then
             systemctl enable "wg-quick@$iface" >/dev/null 2>&1 || return 1
