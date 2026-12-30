@@ -7,50 +7,52 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 MOCK="$TMP/bin"
 mkdir -p "$MOCK"
-STATE="$TMP/rules"
-LOG="$TMP/log"
-export STATE LOG
-cat > "$MOCK/iptables" <<'MOCK_IPT'
+export NFT_CAPTURE="$TMP/nft-batch" NFT_TABLES="$TMP/nft-tables" NFT_DELETES="$TMP/nft-deletes"
+cat > "$MOCK/nft" <<'MOCK_NFT'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-t" ]]; then table="$2"; shift 2; else table="filter"; fi
-op="$1"; chain="$2"; shift 2
-if [[ "$op" == "-I" && "${1:-}" =~ ^[0-9]+$ ]]; then shift; fi
-case "$op" in
-  -C) grep -qxF "$table $chain $*" "$STATE" && exit 0; exit 1 ;;
-  -I) printf '%s\n' "$table $chain $*" >> "$LOG"; count="$(wc -l < "$LOG")"; [[ "${MOCK_FAIL_INSERT:-0}" == "$count" ]] && exit 2; printf '%s\n' "$table $chain $*" >> "$STATE"; exit 0 ;;
-  -D) printf '%s\n' "$table $chain $*" >> "$LOG"; grep -vxF "$table $chain $*" "$STATE" > "$STATE.tmp" || :; mv "$STATE.tmp" "$STATE"; exit 0 ;;
+case "$1" in
+  -exist)
+    [[ "$2" == "-f" && "$3" == "-" ]] || exit 2
+    cat > "$NFT_CAPTURE"
+    table="$(awk '/^add table inet / {print $4; exit}' "$NFT_CAPTURE")"
+    [[ -n "$table" ]] || exit 2
+    grep -qxF "$table" "$NFT_TABLES" 2>/dev/null || printf '%s\n' "$table" >> "$NFT_TABLES"
+    ;;
+  list)
+    [[ "$2" == "table" && "$3" == "inet" ]] || exit 2
+    grep -qxF "$4" "$NFT_TABLES"
+    ;;
+  delete)
+    [[ "$2" == "table" && "$3" == "inet" ]] || exit 2
+    printf '%s\n' "$4" >> "$NFT_DELETES"
+    grep -vxF "$4" "$NFT_TABLES" > "$NFT_TABLES.tmp" || true
+    mv "$NFT_TABLES.tmp" "$NFT_TABLES"
+    ;;
+  *) exit 2 ;;
 esac
-exit 2
-MOCK_IPT
-
-chmod +x "$MOCK/iptables"
-: > "$STATE"; : > "$LOG"
-CONFIG_DIR="$TMP/etc/wireguard"
-WG_IP_POOL_DIR="$CONFIG_DIR/ip-pools"
-mkdir -p "$WG_IP_POOL_DIR"
+MOCK_NFT
+chmod +x "$MOCK/nft"
 PATH="$MOCK:$PATH"
 export PATH
+: > "$NFT_TABLES"
+: > "$NFT_DELETES"
+
 wg_iface_snat_validate wg0 10.20.0.0/24 203.0.113.10 eth0
 ! wg_iface_snat_validate "bad iface" 10.20.0.0/24 203.0.113.10 eth0
 ! wg_iface_snat_validate wg0 10.20.0.1/24 203.0.113.10 eth0
-wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
-[[ "$(wc -l < "$STATE")" -eq 3 ]]
-wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
-[[ "$(wc -l < "$STATE")" -eq 3 ]]
-grep -q -- '-j SNAT --to-source 203.0.113.10' "$STATE"
-grep -q -- '--ctstate NEW,ESTABLISHED,RELATED' "$STATE"
-grep -q -- '--ctstate ESTABLISHED,RELATED' "$STATE"
-wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 eth0
-[[ "$(wc -l < "$STATE")" -eq 6 ]]
-printf '%s\n' 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' >> "$STATE"
-wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 eth0
-[[ "$(wc -l < "$STATE")" -eq 4 ]]
-grep -qF 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' "$STATE"
-grep -q '203.0.113.11' "$STATE"
-! grep -q '203.0.113.10' <(grep -vF 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' "$STATE")
+[[ "$(wg_nft_table_name wg-a)" != "$(wg_nft_table_name wg_a)" ]]
 
-# Persisted hooks must be idempotent and replace legacy MASQUERADE hooks.
+wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
+grep -q 'snat to 203.0.113.10' "$NFT_CAPTURE"
+grep -q 'iifname "wg0" oifname "eth0"' "$NFT_CAPTURE"
+grep -q 'ct state new,established,related accept' "$NFT_CAPTURE"
+grep -q 'ct state established,related accept' "$NFT_CAPTURE"
+wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 eth0
+grep -q 'snat to 203.0.113.11' "$NFT_CAPTURE"
+[[ "$(wc -l < "$NFT_TABLES")" -eq 2 ]]
+
 CONF="$TMP/wg0.conf"
+RULES="$TMP/wg0.nft"
 cat > "$CONF" <<'CONF_EOF'
 [Interface]
 Address = 10.20.0.1/24
@@ -59,21 +61,26 @@ ListenPort = 51820
 PreUp = iptables -t nat -A POSTROUTING -s 10.20.0.0/24 -o eth0 -j MASQUERADE
 PreDown = iptables -t nat -D POSTROUTING -s 10.20.0.0/24 -o eth0 -j MASQUERADE
 CONF_EOF
-wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0
-wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0
-[[ "$(grep -c '^# WG_INTERFACE_SNAT ' "$CONF")" -eq 1 ]]
-[[ "$(grep -c '^PostUp = ' "$CONF")" -eq 3 ]]
-[[ "$(grep -c '^PreDown = ' "$CONF")" -eq 3 ]]
-grep -q -- '--to-source 203.0.113.10' "$CONF"
-! grep -q 'MASQUERADE' "$CONF"
-grep -q "^PreUp = ip -4 addr show dev eth0" "$CONF"
-grep -q -- '--comment wireguard-lite:wg0' "$CONF"
+wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0 "$RULES"
+wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0 "$RULES"
+[[ "$(grep -c '^# WG_INTERFACE_NFT ' "$CONF")" -eq 1 ]]
+[[ "$(grep -c '^PostUp = ' "$CONF")" -eq 1 ]]
+[[ "$(grep -c '^PreDown = ' "$CONF")" -eq 1 ]]
+grep -q '^PostUp = nft -exist -f ' "$CONF"
+grep -q '^PreDown = nft delete table inet ' "$CONF"
+! grep -q 'iptables' "$CONF"
+grep -q 'snat to 203.0.113.10' "$RULES"
+[[ "$(stat -c '%a' "$RULES")" == 600 ]]
 
-: > "$STATE"; : > "$LOG"
-if MOCK_FAIL_INSERT=2 wg_iface_snat_apply wg2 10.22.0.0/24 203.0.113.12 eth0; then
-  echo "injected forwarding-rule failure was ignored" >&2
-  exit 1
-fi
-[[ ! -s "$STATE" ]]
+wg_iface_snat_remove wg0
+! grep -qxF "$(wg_nft_table_name wg0)" "$NFT_TABLES"
+grep -qxF "$(wg_nft_table_name wg1)" "$NFT_TABLES"
+grep -qxF "$(wg_nft_table_name wg0)" "$NFT_DELETES"
 
-echo "interface SNAT and conntrack rule tests passed"
+# The production entry points and runtime libraries must not execute iptables.
+! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/wireguard-lite.sh"
+! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/WireGuard-only_wg.sh"
+! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/lib/interface-snat.sh"
+! grep -Eq '(^|[[:space:]])iptables[[:space:]]' "$ROOT/lib/client-snat.sh"
+
+echo "native nftables interface SNAT tests passed"
