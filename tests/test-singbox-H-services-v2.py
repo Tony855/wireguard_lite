@@ -55,7 +55,7 @@ class ServicesV2PreviewTests(unittest.TestCase):
         systemctl.write_text("""#!/usr/bin/env bash
 set -eu
 mkdir -p "$SYSTEMCTL_STATE"
-printf '%s\\n' "$*" >> "$SYSTEMCTL_LOG"
+printf '%s\n' "$*" >> "$SYSTEMCTL_LOG"
 unit="${@: -1}"
 case "$1" in
   is-active) [[ -f "$SYSTEMCTL_STATE/$unit.active" ]] && exit 0 || exit 3 ;;
@@ -79,13 +79,13 @@ esac
         ip = self.bin_dir / "ip"
         ip.write_text("""#!/usr/bin/env bash
 set -eu
-printf '%s\\n' "$*" >> "$IP_CALL_LOG"
+printf '%s\n' "$*" >> "$IP_CALL_LOG"
 if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-4 route show default" ]]; then echo "default via 192.0.2.1 dev eth0"; exit 0; fi
 if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-6 route show default" ]]; then echo "default via 2606:4700:4700::1 dev eth0"; exit 0; fi
 if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-o -4 addr show" ]]; then echo "2: eth0 inet 1.1.1.1/24 scope global eth0"; exit 0; fi
 if [[ "${IP_TEST_APPLY:-0}" == 1 && "$1 $2 $3 ${4:-}" == "-o -6 addr show" ]]; then echo "2: eth0 inet6 2606:4700:4700::1111/64 scope global"; exit 0; fi
-if [[ "$1 $2 $3" == "-4 rule show" ]]; then printf '%s\\n' "${IP_RULES4:-}"; exit 0; fi
-if [[ "$1 $2 $3" == "-6 rule show" ]]; then printf '%s\\n' "${IP_RULES6:-}"; exit 0; fi
+if [[ "$1 $2 $3" == "-4 rule show" ]]; then printf '%s\n' "${IP_RULES4:-}"; exit 0; fi
+if [[ "$1 $2 $3" == "-6 rule show" ]]; then printf '%s\n' "${IP_RULES6:-}"; exit 0; fi
 if [[ "$2 $3" == "route show" ]]; then exit 0; fi
 exit 0
 """)
@@ -414,9 +414,9 @@ SOCKS_PORT_STATE_FILE={port_state}
         egress_script.parent.mkdir(parents=True, exist_ok=True)
         for mode in ("missing-runtime", "cleanup-failure"):
             with self.subTest(mode=mode):
-                owned_file.write_text("4|5898240|59000|19000|192.0.2.1|eth0|1.1.1.1|service:alpha\\n")
+                owned_file.write_text("4|5898240|59000|19000|192.0.2.1|eth0|1.1.1.1|service:alpha\n")
                 if mode == "cleanup-failure":
-                    egress_script.write_text("#!/usr/bin/env bash\\nexit 23\\n")
+                    egress_script.write_text("#!/usr/bin/env bash\nexit 23\n")
                     egress_script.chmod(0o700)
                 else:
                     egress_script.unlink(missing_ok=True)
@@ -435,7 +435,7 @@ SOCKS_PORT_STATE_FILE={port_state}
                     "SINGBOX_H_LOG_DIR": str(self.root / "var" / "log" / "singbox-H"),
                 })
                 result = subprocess.run(
-                    ["bash", str(SCRIPT), "uninstall"], input="YES\\n",
+                    ["bash", str(SCRIPT), "uninstall"], input="YES\n",
                     text=True, capture_output=True, env=env, timeout=30,
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
