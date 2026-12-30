@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Interface-scoped SNAT and stateful forwarding. Linux conntrack owns reverse NAT.
+wg_iface_snat_validate() {
+  local iface="\${1:-}" subnet="\${2:-}" public_ip="\${3:-}" ext_if="\${4:-}"
+  wg_ip_pool_validate_interface "$iface" &&
+    [[ "$subnet" =~ ^([0-9]{1,3}\.){3}0/24$ ]] &&
+    wg_ip_pool_validate_ipv4 "\${subnet%/*}" &&
+    wg_ip_pool_validate_ipv4 "$public_ip" &&
+    [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]]
+}
+wg_iface_snat_rule_add() {
+  local table="$1"; shift
+  local chain="$1"; shift
+  local status
+  if [[ -n "$table" ]]; then
+    iptables -t "$table" -C "$chain" "$@" 2>/dev/null && return 0
+    status=$?
+    [[ "$status" -eq 1 ]] || return "$status"
+    iptables -t "$table" -I "$chain" 1 "$@"
+  else
+    iptables -C "$chain" "$@" 2>/dev/null && return 0
+    status=$?
+    [[ "$status" -eq 1 ]] || return "$status"
+    iptables -I "$chain" 1 "$@"
+  fi
+}
+wg_iface_snat_rule_delete() {
+  local table="$1"; shift
+  local chain="$1"; shift
+  local status
+  while :; do
+    if [[ -n "$table" ]]; then
+      iptables -t "$table" -C "$chain" "$@" 2>/dev/null
+    else
+      iptables -C "$chain" "$@" 2>/dev/null
+    fi
+    status=$?
+    if [[ "$status" -eq 0 ]]; then
+      if [[ -n "$table" ]]; then iptables -t "$table" -D "$chain" "$@" || return 1
+      else iptables -D "$chain" "$@" || return 1; fi
+    elif [[ "$status" -eq 1 ]]; then
+      return 0
+    else
+      return "$status"
+    fi
+  done
+}
+wg_iface_snat_apply() {
+  local iface="$1" subnet="$2" public_ip="$3" ext_if="$4"
+  wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
+  wg_iface_snat_rule_add nat POSTROUTING -s "$subnet" -o "$ext_if" -m conntrack --ctstate NEW -j SNAT --to-source "$public_ip" || return 1
+  if ! wg_iface_snat_rule_add "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT; then
+    wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" -m conntrack --ctstate NEW -j SNAT --to-source "$public_ip" || :
+    return 1
+  fi
+  if ! wg_iface_snat_rule_add "" FORWARD -i "$ext_if" -o "$iface" -d "$subnet" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; then
+    wg_iface_snat_rule_delete "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT || :
+    wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" -m conntrack --ctstate NEW -j SNAT --to-source "$public_ip" || :
+    return 1
+  fi
+}
+wg_iface_snat_remove() {
+  local iface="$1" subnet="$2" public_ip="$3" ext_if="$4" failed=0
+  wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
+  wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" -m conntrack --ctstate NEW -j SNAT --to-source "$public_ip" || failed=1
+  wg_iface_snat_rule_delete "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT || failed=1
+  wg_iface_snat_rule_delete "" FORWARD -i "$ext_if" -o "$iface" -d "$subnet" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || failed=1
+  return "$failed"
+}
+wg_iface_snat_flush_conntrack() {
+  local source="\${1:-}"
+  wg_ip_pool_validate_ipv4 "\${source%/*}" || return 2
+  command -v conntrack >/dev/null 2>&1 || return 127
+  conntrack -D -s "$source" >/dev/null 2>&1
+}
+wg_iface_snat_ensure_public_ip() {
+  local public_ip="$1" ext_if="$2" ownership_file="$3" found
+  wg_ip_pool_validate_ipv4 "$public_ip" || return 2
+  [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || return 2
+  found="$(ip -o -4 addr show dev "$ext_if" 2>/dev/null | awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{print found+0}')"
+  [[ "$found" == 1 ]] && return 0
+  if ip -o -4 addr show 2>/dev/null | awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+    echo "Public IP $public_ip is already assigned to another interface" >&2
+    return 1
+  fi
+  ip address add "$public_ip/32" dev "$ext_if" || return 1
+  printf '%s %s\n' "$ext_if" "$public_ip" > "$ownership_file" || {
+    ip address del "$public_ip/32" dev "$ext_if" || :
+    return 1
+  }
+  chmod 600 "$ownership_file"
+}
+wg_iface_snat_release_public_ip() {
+  local ownership_file="$1" ext_if public_ip
+  [[ -f "$ownership_file" ]] || return 0
+  read -r ext_if public_ip < "$ownership_file" || return 1
+  [[ -n "$ext_if" && -n "$public_ip" ]] || return 1
+  wg_ip_pool_validate_ipv4 "$public_ip" || return 1
+  if ip -o -4 addr show dev "$ext_if" 2>/dev/null | awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+    ip address del "$public_ip/32" dev "$ext_if" || return 1
+  fi
+  rm -f "$ownership_file"
+}
