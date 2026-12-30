@@ -26,6 +26,8 @@ for protocol in vmess socks http; do
   fi
   jq -e '(.inbounds|length)==2 and (.outbounds|map(select(.type=="direct" and (.tag|startswith("EGRESS-"))))|length)==2 and (.route.rules|map(select(.ip_version==4 and .action=="reject"))|length)==1 and (.route.rules|map(select(.inbound!=null))|length)==2' "$CONFIG_FILE" >/dev/null
   jq -e '.outbounds[] | select(.type=="direct" and .routing_mark==4096)' "$CONFIG_FILE" >/dev/null
+  jq -e --arg iface "${EGRESS_DEV:-eth0}" '.outbounds[] | select(.tag=="DNS-DIRECT" and .type=="direct" and .bind_interface==$iface)' "$CONFIG_FILE" >/dev/null
+  jq -e '.dns.servers | length==2 and all(.[]; .detour=="DNS-DIRECT")' "$CONFIG_FILE" >/dev/null
   if [[ "$protocol" == vmess ]]; then
     jq -e '.inbounds[0].type=="vmess" and .inbounds[0].transport.type=="ws" and .inbounds[0].users[0].uuid=="11111111-1111-4111-8111-111111111111"' "$CONFIG_FILE" >/dev/null
   elif [[ "$protocol" == socks ]]; then
