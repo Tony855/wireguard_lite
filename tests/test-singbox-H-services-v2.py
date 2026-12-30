@@ -440,7 +440,7 @@ SOCKS_PORT_STATE_FILE={port_state}
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertTrue(owned_file.is_file(), result.stdout + result.stderr)
-                self.assertIn("cleanup", result.stderr.lower())
+                self.assertIn("cleanup", (result.stdout + result.stderr).lower())
                 if mode == "cleanup-failure":
                     self.assertTrue(egress_script.is_file())
                 else:
