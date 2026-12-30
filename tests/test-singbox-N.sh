@@ -119,4 +119,40 @@ for protocol in vmess socks http; do
   jq -e '.protocol and (.servers[0].count==2)' "$export_dir/json/metadata.json" >/dev/null
 done
 
+
+# Scale guardrails: 1000 ports are accepted, but more are rejected.
+validate_port_range 21080 1000
+if validate_port_range 21080 1001; then
+  echo "port range above 1000 was unexpectedly accepted" >&2
+  exit 1
+fi
+
+# A request for two distinct exits must fail when only one unique IPv6 address exists.
+EGRESS_DEV=eth0
+EGRESS_GW=2001:db8::1
+EGRESS_MARK_BASE=4096
+EGRESS_PRIORITY_BASE=1000
+EGRESS_SCRIPT="$tmp/egress-shortage.sh"
+EGRESS_SERVICE="$tmp/egress-shortage.service"
+EGRESS_IPV6=2001:db8::10
+ip() {
+  case "$*" in
+    "-6 route show default") printf 'default via 2001:db8::1 dev eth0 metric 100\n' ;;
+    "-o -6 addr show dev eth0") printf '2: eth0 inet6 2001:db8::10/64 scope global\n' ;;
+    "-6 rule show") : ;;
+    *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
+  esac
+}
+if prepare_egress 22080 2; then
+  echo "prepare_egress reused one IPv6 address for two ports" >&2
+  exit 1
+fi
+unset -f ip
+unset EGRESS_IPV6
+
+# Guard against reintroducing one socket-table scan per requested port.
+grep -Fq 'ss_output=$(ss -H -lntup' "$ROOT/singbox-N.sh"
+grep -Fq 'rule_snapshot=$(ip -6 rule show' "$ROOT/singbox-N.sh"
+grep -Fq '拒绝复用出口' "$ROOT/singbox-N.sh"
+
 echo "singbox-N config generation, client exports, and hardening tests passed."
