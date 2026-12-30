@@ -63,7 +63,7 @@ grep -q 'ip saddr 10.20.0.0/24 oifname "eth0" snat to 203.0.113.10' "$NFT_CAPTUR
 
 # A second interface has a separate table and distinct public SNAT address.
 wg_nft_apply wg1 10.21.0.0/24 203.0.113.11 eth0
-grep -q "add table inet $(wg_nft_table_name wg1)" "$NFT_CAPTURE"
+grep -q "flush chain inet $(wg_nft_table_name wg1) forward" "$NFT_CAPTURE"
 grep -q 'snat to 203.0.113.11' "$NFT_CAPTURE"
 
 # The generated rules file is atomically persisted and private.
