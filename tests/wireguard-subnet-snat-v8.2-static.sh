@@ -65,7 +65,7 @@ printf '%s\n' '{"192.168.88.2":"8.8.4.4"}' > "$txn_config/.wg-subnet-interface-t
 interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgdel delete staged inactive disabled 1 1 || fail "delete recovery journal fixture failed"
 mock_systemd_state=inactive
 recover_interface_transactions "$txn_config" "$txn_state" || fail "interrupted delete recovery failed"
-[[ "$mock_reconcile_calls" -eq 2 ]] || fail "delete rollback did not reconcile firewall state"
+[[ "$mock_reconcile_calls" -eq 3 ]] || fail "delete rollback did not reconcile firewall state"
 [[ -f "$txn_config/wgdel.conf" ]] || fail "delete recovery did not restore interface config"
 [[ -f "$txn_config/route_mappings_wgdel.json" ]] || fail "delete recovery did not restore mapping"
 grep -qx wgdel "$txn_state/managed_interfaces" || fail "delete recovery did not restore ownership"
