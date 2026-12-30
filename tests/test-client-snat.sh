@@ -42,17 +42,17 @@ CONF_EOF
 CLIENT_ARTIFACT="$TMP/client-cleanup/client.conf"
 mkdir -p "$(dirname "$CLIENT_ARTIFACT")"
 printf 'client config\n' > "$CLIENT_ARTIFACT"
-printf 'png\n' > "\${CLIENT_ARTIFACT}.png"
+printf 'png\n' > "$CLIENT_ARTIFACT.png"
 STAGED_DIR="$(wg_client_snat_stage_client_files "$CLIENT_ARTIFACT")"
 [[ -f "$STAGED_DIR/client.conf" && -f "$STAGED_DIR/client.png" ]]
-[[ ! -e "$CLIENT_ARTIFACT" && ! -e "\${CLIENT_ARTIFACT}.png" ]]
+[[ ! -e "$CLIENT_ARTIFACT" && ! -e "$CLIENT_ARTIFACT.png" ]]
 wg_client_snat_purge_staged_client_files "$STAGED_DIR"
 [[ ! -e "$STAGED_DIR" ]]
 
 CLIENT_ARTIFACT="$TMP/client-cleanup-fail/client.conf"
 mkdir -p "$(dirname "$CLIENT_ARTIFACT")"
 printf 'client config\n' > "$CLIENT_ARTIFACT"
-printf 'png\n' > "\${CLIENT_ARTIFACT}.png"
+printf 'png\n' > "$CLIENT_ARTIFACT.png"
 cat > "$TMP/mv" <<'MOCK_MV'
 #!/usr/bin/env bash
 case "$*" in *client.png) exit 1 ;; esac
@@ -63,7 +63,7 @@ if PATH="$TMP:$PATH" wg_client_snat_stage_client_files "$CLIENT_ARTIFACT"; then
   echo "staging unexpectedly succeeded after QR move failure" >&2
   exit 1
 fi
-[[ -f "$CLIENT_ARTIFACT" && -f "\${CLIENT_ARTIFACT}.png" ]]
+[[ -f "$CLIENT_ARTIFACT" && -f "$CLIENT_ARTIFACT.png" ]]
 
 for invalid_name in '' '.' '..' '../wg1/client' 'client\other' $'client\nname' $'client\rname'; do
   if wg_client_snat_validate_client_name "$invalid_name"; then
