@@ -249,7 +249,7 @@ EOF
     echo "错误: 接口启动或 SNAT/Conntrack 初始化失败，已回滚"
     log "接口创建回滚: $FIXED_IFACE"
     return 1
-}
+)
 
 # ...（后续函数 add_client、delete_client、delete_interface 等保持不变，请直接参考用户原始代码）
 
@@ -350,7 +350,7 @@ EOF
     echo "配置文件: $client_file"
     echo "二维码: $client_file.png"
     log "客户端添加成功: $FIXED_IFACE/$client_name $client_ip"
-}
+)
 
 # 删除客户端
 delete_client() (
@@ -412,7 +412,7 @@ delete_client() (
     rm -f "$backup" "$client_file" "$client_file.png"
     echo "客户端 $client_name 已删除，相关 Conntrack 会话已清理"
     log "客户端删除成功: $FIXED_IFACE/$client_name $client_ip"
-}
+)
 
 # 删除接口
 delete_interface() (
@@ -461,7 +461,7 @@ delete_interface() (
     rm -rf "$CLIENT_DIR/$FIXED_IFACE" "$IP_POOL_DIR/$FIXED_IFACE"
     echo "接口 $FIXED_IFACE 已安全删除"
     log "接口删除成功: $FIXED_IFACE"
-}
+)
 
 # 重启接口（优化版）
 restart_interface() (
@@ -484,7 +484,7 @@ restart_interface() (
     wg show "$FIXED_IFACE" >/dev/null 2>&1 || { echo "错误: WireGuard 接口状态校验失败"; return 1; }
     echo "接口重启及 SNAT/Conntrack 校验成功"
     log "接口重启及 SNAT/Conntrack 校验成功: $FIXED_IFACE"
-}
+)
 
 # 完全卸载
 uninstall_wireguard() (
@@ -526,7 +526,7 @@ uninstall_wireguard() (
     echo "WireGuard Lite 管理的接口和专属网络规则已卸载。"
     echo "为避免影响其他程序，WireGuard、iptables、Conntrack 软件包及全局防火墙规则均予以保留。"
     log "WireGuard Lite 管理资源卸载完成"
-}
+)
 
 # ========================
 # 主菜单
