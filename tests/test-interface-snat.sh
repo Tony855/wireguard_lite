@@ -11,16 +11,31 @@ export NFT_CAPTURE="$TMP/nft-batch" NFT_TABLES="$TMP/nft-tables" NFT_DELETES="$T
 cat > "$MOCK/nft" <<'MOCK_NFT'
 #!/usr/bin/env bash
 case "$1" in
-  -exist)
-    [[ "$2" == "-f" && "$3" == "-" ]] || exit 2
-    cat > "$NFT_CAPTURE"
-    table="$(awk '/^add table inet / {print $4; exit}' "$NFT_CAPTURE")"
-    [[ -n "$table" ]] || exit 2
-    grep -qxF "$table" "$NFT_TABLES" 2>/dev/null || printf '%s\n' "$table" >> "$NFT_TABLES"
-    ;;
   list)
-    [[ "$2" == "tables" ]] || exit 2
-    while IFS= read -r table; do printf 'table inet %s\n' "$table"; done < "$NFT_TABLES"
+    if [[ "$2" == "tables" ]]; then
+      while IFS= read -r table; do printf 'table inet %s\n' "$table"; done < "$NFT_TABLES"
+      exit 0
+    fi
+    if [[ "$2" == "table" && "$3" == "inet" ]]; then
+      grep -qxF "$4" "$NFT_TABLES"
+      exit $?
+    fi
+    if [[ "$2" == "chain" ]]; then exit 1; fi
+    exit 2
+    ;;
+  add)
+    if [[ "$2" == "table" && "$3" == "inet" ]]; then
+      grep -qxF "$4" "$NFT_TABLES" 2>/dev/null || printf '%s\n' "$4" >> "$NFT_TABLES"
+      exit 0
+    fi
+    if [[ "$2" == "chain" ]]; then exit 0; fi
+    exit 2
+    ;;
+  -f)
+    [[ "$2" == "-" ]] || exit 2
+    cat > "$NFT_CAPTURE"
+    grep -q '^flush chain inet ' "$NFT_CAPTURE" || exit 2
+    grep -q 'snat to ' "$NFT_CAPTURE" || exit 2
     ;;
   delete)
     [[ "$2" == "table" && "$3" == "inet" ]] || exit 2
