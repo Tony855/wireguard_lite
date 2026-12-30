@@ -24,6 +24,8 @@ printf '%s\n' '{}' > "$txn_config/route_mappings_wgtest.json"
 record_managed_interface wgtest "$txn_state" || fail "create recovery ownership fixture failed"
 interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgtest create mapping_written inactive disabled 0 1 || fail "create recovery journal fixture failed"
 mock_systemd_state=inactive
+mock_reconcile_calls=0
+reconcile_impl() { mock_reconcile_calls=$((mock_reconcile_calls + 1)); return 0; }
 systemctl() {
     case "$1" in
         stop|disable|enable|start) return 0 ;;
@@ -38,6 +40,7 @@ systemctl() {
 }
 iface_link_exists() { return 1; }
 recover_interface_transactions "$txn_config" "$txn_state" || fail "interrupted create recovery failed"
+[[ "$mock_reconcile_calls" -eq 1 ]] || fail "create rollback did not reconcile firewall state"
 [[ ! -e "$txn_config/wgtest.conf" ]] || fail "create recovery left its config behind"
 [[ ! -e "$txn_config/route_mappings_wgtest.json" ]] || fail "create recovery left its newly-created mapping behind"
 [[ -d "$txn_config/clients/wgtest" ]] || fail "create recovery removed a pre-existing client directory"
@@ -52,14 +55,22 @@ printf '%s\n' '# Managed-By: wg-subnet' '[Interface]' > "$txn_config/.wg-subnet-
 printf '%s\n' '{"192.168.88.2":"8.8.4.4"}' > "$txn_config/.wg-subnet-interface-transactions/wgdel/route_mappings.json"
 interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgdel delete staged inactive disabled 1 1 || fail "delete recovery journal fixture failed"
 mock_systemd_state=inactive
-reconcile_impl() { return 0; }
 recover_interface_transactions "$txn_config" "$txn_state" || fail "interrupted delete recovery failed"
+[[ "$mock_reconcile_calls" -eq 2 ]] || fail "delete rollback did not reconcile firewall state"
 [[ -f "$txn_config/wgdel.conf" ]] || fail "delete recovery did not restore interface config"
 [[ -f "$txn_config/route_mappings_wgdel.json" ]] || fail "delete recovery did not restore mapping"
 grep -qx wgdel "$txn_state/managed_interfaces" || fail "delete recovery did not restore ownership"
 [[ ! -e "$txn_config/.wg-subnet-interface-transactions/wgdel" ]] || fail "delete recovery left a completed journal"
 recover_interface_transactions "$txn_config" "$txn_state" || fail "repeated delete recovery was not idempotent"
 
+# A foreign target that appears during a prepared create must never be removed.
+mkdir -p "$txn_config/.wg-subnet-interface-transactions/wgconflict"
+printf '%s\n' 'operator-owned' > "$txn_config/wgconflict.conf"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgconflict create prepared inactive disabled 0 0 || fail "conflicting create journal fixture failed"
+if recover_interface_transactions "$txn_config" "$txn_state"; then fail "create recovery removed/accepted a conflicting foreign config"; fi
+[[ "$(cat "$txn_config/wgconflict.conf")" == operator-owned ]] || fail "create recovery modified a foreign config"
+[[ -f "$txn_config/.wg-subnet-interface-transactions/wgconflict/journal" ]] || fail "create recovery discarded a conflict journal"
+rm -rf "$txn_config/.wg-subnet-interface-transactions/wgconflict" "$txn_config/wgconflict.conf"
 # Committed delete journals only finish cleanup; they must not restore config.
 mkdir -p "$txn_config/clients/wgdone" "$txn_config/.wg-subnet-interface-transactions/wgdone"
 interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgdone delete committed inactive disabled 0 1 || fail "committed delete journal fixture failed"
