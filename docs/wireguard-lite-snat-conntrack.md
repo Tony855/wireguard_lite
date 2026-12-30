@@ -2,7 +2,7 @@
 
 ## Scope
 
-This document describes the standalone `wireguard-lite.sh` manager. It is intentionally distinct from the repository's per-device subnet router scripts.
+This document describes the standalone `wireguard-lite.sh` manager and its separately named entry point `WireGuard-only_wg.sh`. Both entry points share the same `lib/` implementation; the latter writes to its own log file. It is intentionally distinct from the repository's per-device subnet router scripts.
 
 Each managed WireGuard interface receives exactly one public IPv4 address from the global pool. The pool is exclusive: one public IPv4 cannot be assigned to two WireGuard interfaces. All peers on one interface share that interface's public egress identity.
 
