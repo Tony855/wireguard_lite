@@ -434,7 +434,9 @@ delete_interface() {
 
 # 重启接口（优化版）
 restart_interface() {
-    local public_ip ext_if
+    local public_ip ext_if lock_fd
+    exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
+    flock -x "$lock_fd" || return 1
     public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     ext_if=$(cat "$CONFIG_DIR/$FIXED_IFACE.ext_if" 2>/dev/null)
     [[ -n "$public_ip" && -n "$ext_if" && -s "$CONFIG_DIR/$FIXED_IFACE.subnet" ]] || {
@@ -463,6 +465,9 @@ uninstall_wireguard() {
         iface="${file##*/}"; iface="${iface%.conf}"
         [[ -f "$CONFIG_DIR/$iface.wg-lite-managed" || -f "$CONFIG_DIR/${iface}_public_ip" ]] || continue
         FIXED_IFACE="$iface"
+        local lock_fd
+        exec {lock_fd}>"$CONFIG_DIR/$iface.lock" || return 1
+        flock -x "$lock_fd" || return 1
         public_ip=$(cat "$CONFIG_DIR/${iface}_public_ip" 2>/dev/null)
         ext_if=$(cat "$CONFIG_DIR/$iface.ext_if" 2>/dev/null)
         subnet=$(cat "$CONFIG_DIR/$iface.subnet" 2>/dev/null)
@@ -484,6 +489,8 @@ uninstall_wireguard() {
         fi
         rm -f "$CONFIG_DIR/$iface.conf" "$CONFIG_DIR/$iface.subnet" "$CONFIG_DIR/${iface}_public_ip" "$CONFIG_DIR/$iface.ext_if" "$CONFIG_DIR/$iface.wg-lite-managed"
         rm -rf "$CLIENT_DIR/$iface" "$IP_POOL_DIR/$iface"
+        flock -u "$lock_fd"
+        exec {lock_fd}>&-
     done
     echo "WireGuard Lite 管理的接口和专属网络规则已卸载。"
     echo "为避免影响其他程序，WireGuard、iptables、Conntrack 软件包及全局防火墙规则均予以保留。"
@@ -494,7 +501,9 @@ uninstall_wireguard() {
 # 主菜单
 # ========================
 migrate_interface_snat() {
-    local config="$CONFIG_DIR/$FIXED_IFACE.conf" public_ip ext_if marker client_ip nat_ip client_iface status
+    local config="$CONFIG_DIR/$FIXED_IFACE.conf" public_ip ext_if marker client_ip nat_ip client_iface status lock_fd
+    exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
+    flock -x "$lock_fd" || return 1
     public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     ext_if=$(cat "$CONFIG_DIR/$FIXED_IFACE.ext_if" 2>/dev/null)
     [[ -n "$public_ip" ]] || { echo "错误: 接口公网 IP 元数据缺失"; return 1; }
@@ -562,6 +571,8 @@ migrate_interface_snat() {
     fi
     : > "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
     chmod 600 "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    flock -u "$lock_fd"
+    exec {lock_fd}>&-
 }
 
 select_existing_interface() {
