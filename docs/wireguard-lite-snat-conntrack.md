@@ -64,9 +64,10 @@ Removing a peer flushes conntrack entries whose original source is that peer's t
 
 CI covers:
 - exact/idempotent per-interface SNAT rule creation and removal;
+- real network-namespace packet forwarding, source NAT, Conntrack reverse-NAT return path, per-interface egress isolation, and selective Conntrack cleanup;
 - stateful forward and return rules;
 - exclusive pool allocation and safe migration away from legacy shared mode;
 - legacy per-client SNAT lifecycle helpers;
 - Bash syntax and ShellCheck diagnostics.
 
-Network-namespace tests and real provider-routed public-IP tests are required before production deployment; CI mocks cannot prove provider routing, upstream anti-spoofing, or real-world return-path reachability.
+The CI network-namespace test validates Linux forwarding, SNAT, Conntrack reverse NAT, and interface isolation using routed test addresses. Real provider-routed public-IP tests are still required before production deployment; CI cannot prove provider routing, upstream anti-spoofing, or reachability from the public Internet.
