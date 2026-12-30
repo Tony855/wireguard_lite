@@ -9,6 +9,89 @@ pass() { printf 'PASS: %s\n' "$*"; }
 bash -n "$script" || fail "bash syntax check"
 pass "bash syntax"
 source "$script"
+original_reconcile_impl=$(declare -f reconcile_impl)
+original_iface_link_exists=$(declare -f iface_link_exists)
+
+# Durable interface transaction recovery: interrupted creates roll back only
+# transaction-owned files; interrupted deletes restore files, ownership and
+# the exact prior systemd state. Re-running recovery must be harmless.
+txn_fixture=$(mktemp -d)
+txn_config="$txn_fixture/config"
+txn_state="$txn_fixture/state"
+mkdir -p "$txn_config/clients/wgtest" "$txn_state"
+printf '%s\n' '# Managed-By: wg-subnet' '[Interface]' > "$txn_config/wgtest.conf"
+printf '%s\n' '{}' > "$txn_config/route_mappings_wgtest.json"
+record_managed_interface wgtest "$txn_state" || fail "create recovery ownership fixture failed"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgtest create mapping_written inactive disabled 0 1 || fail "create recovery journal fixture failed"
+mock_systemd_state=inactive
+mock_reconcile_calls=0
+reconcile_impl() { mock_reconcile_calls=$((mock_reconcile_calls + 1)); return 0; }
+systemctl() {
+    case "$1" in
+        stop|disable|enable|start) return 0 ;;
+        is-active)
+            if [ "$#" -ge 2 ] && [ "$2" = --quiet ]; then return 1; fi
+            printf '%s\n' "$mock_systemd_state"
+            return 0
+            ;;
+        is-enabled) printf '%s\n' disabled; return 0 ;;
+        *) return 0 ;;
+    esac
+}
+iface_link_exists() { return 1; }
+recover_interface_transactions "$txn_config" "$txn_state" || fail "interrupted create recovery failed"
+[[ "$mock_reconcile_calls" -eq 1 ]] || fail "create rollback did not reconcile firewall state"
+[[ ! -e "$txn_config/wgtest.conf" ]] || fail "create recovery left its config behind"
+[[ ! -e "$txn_config/route_mappings_wgtest.json" ]] || fail "create recovery left its newly-created mapping behind"
+[[ -d "$txn_config/clients/wgtest" ]] || fail "create recovery removed a pre-existing client directory"
+if grep -qx wgtest "$txn_state/managed_interfaces" 2>/dev/null; then fail "create recovery left ownership recorded"; fi
+[[ ! -e "$txn_config/.wg-subnet-interface-transactions/wgtest" ]] || fail "create recovery left a completed journal"
+recover_interface_transactions "$txn_config" "$txn_state" || fail "repeated create recovery was not idempotent"
+# Crash after the config rename but before its phase update must also roll back.
+mkdir -p "$txn_config/.wg-subnet-interface-transactions/wgstage"
+printf '%s\n' '# Managed-By: wg-subnet' '[Interface]' > "$txn_config/wgstage.conf"
+printf '%s\n' temporary > "$txn_config/.wg-subnet-interface-transactions/wgstage/interface.conf.tmp.partial"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgstage create config_installing inactive disabled 0 0 || fail "config-installing journal fixture failed"
+recover_interface_transactions "$txn_config" "$txn_state" || fail "config-installing recovery failed"
+[[ ! -e "$txn_config/wgstage.conf" ]] || fail "config-installing recovery left its config"
+[[ ! -e "$txn_config/.wg-subnet-interface-transactions/wgstage" ]] || fail "config-installing recovery left temp files or journal"
+[[ "$mock_reconcile_calls" -eq 2 ]] || fail "config-installing rollback did not reconcile firewall state"
+
+# A delete interrupted after both atomic renames must restore original files
+# without overwriting any conflicting destination.
+mkdir -p "$txn_config/clients/wgdel" "$txn_config/.wg-subnet-interface-transactions/wgdel"
+printf '%s\n' '# Managed-By: wg-subnet' '[Interface]' > "$txn_config/.wg-subnet-interface-transactions/wgdel/interface.conf"
+printf '%s\n' '{"192.168.88.2":"8.8.4.4"}' > "$txn_config/.wg-subnet-interface-transactions/wgdel/route_mappings.json"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgdel delete staged inactive disabled 1 1 || fail "delete recovery journal fixture failed"
+mock_systemd_state=inactive
+recover_interface_transactions "$txn_config" "$txn_state" || fail "interrupted delete recovery failed"
+[[ "$mock_reconcile_calls" -eq 3 ]] || fail "delete rollback did not reconcile firewall state"
+[[ -f "$txn_config/wgdel.conf" ]] || fail "delete recovery did not restore interface config"
+[[ -f "$txn_config/route_mappings_wgdel.json" ]] || fail "delete recovery did not restore mapping"
+grep -qx wgdel "$txn_state/managed_interfaces" || fail "delete recovery did not restore ownership"
+[[ ! -e "$txn_config/.wg-subnet-interface-transactions/wgdel" ]] || fail "delete recovery left a completed journal"
+recover_interface_transactions "$txn_config" "$txn_state" || fail "repeated delete recovery was not idempotent"
+
+# A foreign target that appears during a prepared create must never be removed.
+mkdir -p "$txn_config/.wg-subnet-interface-transactions/wgconflict"
+printf '%s\n' 'operator-owned' > "$txn_config/wgconflict.conf"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgconflict create prepared inactive disabled 0 0 || fail "conflicting create journal fixture failed"
+if recover_interface_transactions "$txn_config" "$txn_state"; then fail "create recovery removed/accepted a conflicting foreign config"; fi
+[[ "$(cat "$txn_config/wgconflict.conf")" == operator-owned ]] || fail "create recovery modified a foreign config"
+[[ -f "$txn_config/.wg-subnet-interface-transactions/wgconflict/journal" ]] || fail "create recovery discarded a conflict journal"
+rm -rf "$txn_config/.wg-subnet-interface-transactions/wgconflict" "$txn_config/wgconflict.conf"
+# Committed delete journals only finish cleanup; they must not restore config.
+mkdir -p "$txn_config/clients/wgdone" "$txn_config/.wg-subnet-interface-transactions/wgdone"
+interface_txn_write "$txn_config/.wg-subnet-interface-transactions" wgdone delete committed inactive disabled 0 1 || fail "committed delete journal fixture failed"
+recover_interface_transactions "$txn_config" "$txn_state" || fail "committed delete cleanup failed"
+[[ ! -d "$txn_config/clients/wgdone" ]] || fail "committed delete did not clean client files"
+[[ ! -e "$txn_config/wgdone.conf" ]] || fail "committed delete incorrectly restored deleted config"
+rm -rf "$txn_fixture"
+eval "$original_reconcile_impl"
+eval "$original_iface_link_exists"
+unset -f systemctl
+pass "interface create/delete crash recovery, commit boundary and idempotent replay"
+
 
 # Client names are single safe path components with an explicit 32-byte limit.
 validate_client_name "a" || fail "one-character client name rejected"
@@ -902,42 +985,32 @@ iface_link_exists() { ip link show "$1" >/dev/null 2>&1; }
 pass "interface stop refuses active services and propagates link deletion failures"
 
 delete_order=$(sed -n '/^delete_interface_impl() {/,/^}/p' "$script")
-stop_line=$(grep -n 'stop_managed_interface' <<< "$delete_order" | cut -d: -f1)
-disable_line=$(grep -n 'systemctl disable "wg-quick@\${iface}"' <<< "$delete_order" | cut -d: -f1)
-stage_config_line=$(grep -n 'mv "${CONFIG_DIR}/${iface}.conf" "$staged_config"' <<< "$delete_order" | cut -d: -f1)
+stop_line=$(grep -n 'stop_managed_interface "$iface"' <<< "$delete_order" | cut -d: -f1)
+disable_line=$(grep -n 'systemctl disable "wg-quick@$iface"' <<< "$delete_order" | cut -d: -f1)
+stage_config_line=$(grep -n 'mv "$CONFIG_DIR/$iface.conf" "$staged_config"' <<< "$delete_order" | cut -d: -f1)
+forget_line=$(grep -n 'forget_managed_interface "$iface"' <<< "$delete_order" | cut -d: -f1)
 reconcile_line=$(grep -n 'reconcile_impl 1' <<< "$delete_order" | head -n1 | cut -d: -f1)
-remove_config_line=$(grep -n 'rm -f "$staged_config"' <<< "$delete_order" | tail -n1 | cut -d: -f1)
-[[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$reconcile_line" && -n "$remove_config_line" ]] || fail "safe interface deletion stages missing"
-(( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < reconcile_line && reconcile_line < remove_config_line )) || fail "interface config removed before nftables reconcile or autostart disable"
-grep -Fq '无法禁用接口自启动，按删除前状态恢复接口' <<< "$delete_order" || fail "autostart disable failure does not restore original interface state"
-grep -Fq 'restore_deleted_interface_state "$iface" "$active_before" "$enabled_before"' <<< "$delete_order" || fail "autostart disable failure does not restore original service state"
-delete_restore_body=$(sed -n '/^restore_deleted_interface_files() {/,/^}/p' "$script")
-delete_state_body=$(sed -n '/^restore_deleted_interface_state() {/,/^}/p' "$script")
-[[ -n "$delete_state_body" ]] || fail "interface deletion state restore helper missing"
-grep -Fq 'systemctl enable "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot restore previously enabled interface"
-grep -Fq 'systemctl disable "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot preserve previously disabled interface"
-grep -Fq 'systemctl start "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot restore previously active interface"
-grep -Fq 'systemctl stop "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback cannot preserve previously inactive interface"
-grep -Fq 'systemctl is-active "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback does not verify active state"
-grep -Fq 'systemctl is-enabled "wg-quick@${iface}"' <<< "$delete_state_body" || fail "rollback does not verify enabled state"
-grep -Fq 'active_before=$(systemctl is-active "wg-quick@${iface}"' <<< "$delete_order" || fail "delete does not snapshot pre-operation active state"
-grep -Fq 'enabled_before=$(systemctl is-enabled "wg-quick@${iface}"' <<< "$delete_order" || fail "delete does not snapshot pre-operation enabled state"
-grep -Fq 'restore_deleted_interface_state "$iface" "$active_before" "$enabled_before"' <<< "$delete_order" || fail "delete abort paths do not restore exact original service state"
-pass "interface deletion rollback restores and verifies original active/enabled state"
-grep -Fq '恢复接口配置失败' <<< "$delete_restore_body" || fail "failed nftables reconcile does not restore staged interface config"
-[[ -n "$delete_restore_body" ]] || fail "transactional interface deletion restore helper missing"
-grep -Fq 'mv -- "$staged_mapping" "$mapping_file_path"' <<< "$delete_restore_body" || fail "rollback does not restore staged mapping with checked rename"
-grep -Fq 'mv -- "$staged_config" "${CONFIG_DIR}/${iface}.conf"' <<< "$delete_restore_body" || fail "rollback does not restore staged interface config with checked rename"
-grep -Fq 'restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"' <<< "$delete_order" || fail "failed reconcile does not use checked file restoration"
-grep -Fq 'forget_managed_interface "$iface"' <<< "$delete_order" || fail "interface deletion does not clear manifest ownership before reconcile"
-grep -Fq 'record_managed_interface "$iface"' <<< "$delete_order" || fail "interface deletion rollback does not restore manifest ownership"
-delete_forget_line=$(grep -n 'if ! forget_managed_interface "$iface"' <<< "$delete_order" | cut -d: -f1)
-delete_reconcile_line=$(grep -n 'if ! reconcile_impl 1' <<< "$delete_order" | tail -n1 | cut -d: -f1)
-[[ -n "$delete_forget_line" && -n "$delete_reconcile_line" ]] || fail "interface deletion ownership/reconcile transaction stages missing"
-(( delete_forget_line < delete_reconcile_line )) || fail "interface deletion reconciles before removing stale manifest ownership"
-grep -Fq '接口保持停止' <<< "$delete_order" || fail "rollback failure may start an interface without restored config"
-if grep -Fq 'mv "$staged_mapping" "$mf" || true' <<< "$delete_order"; then fail "mapping restoration failure is still suppressed"; fi
-pass "interface deletion rollback checks both staged-file restores and fails closed before interface restart"
+commit_line=$(grep -n 'interface_txn_phase "$txn_root" "$iface" committed' <<< "$delete_order" | cut -d: -f1)
+cleanup_line=$(grep -n 'rm -rf -- "$CLIENT_DIR/$iface" "$txn_dir"' <<< "$delete_order" | cut -d: -f1)
+[[ -n "$stop_line" && -n "$disable_line" && -n "$stage_config_line" && -n "$forget_line" && -n "$reconcile_line" && -n "$commit_line" && -n "$cleanup_line" ]] || fail "safe interface deletion stages missing"
+(( stop_line < disable_line && disable_line < stage_config_line && stage_config_line < forget_line && forget_line < reconcile_line && reconcile_line < commit_line && commit_line < cleanup_line )) || fail "interface deletion commit/cleanup order is unsafe"
+grep -Fq 'interface_txn_write "$txn_root" "$iface" delete prepared' <<< "$delete_order" || fail "delete intent is not durably journaled before interface changes"
+grep -Fq 'active_before=$(systemctl is-active "wg-quick@$iface"' <<< "$delete_order" || fail "delete does not snapshot pre-operation active state"
+grep -Fq 'enabled_before=$(systemctl is-enabled "wg-quick@$iface"' <<< "$delete_order" || fail "delete does not snapshot pre-operation enabled state"
+grep -Fq 'interface_txn_phase "$txn_root" "$iface" staged' <<< "$delete_order" || fail "delete does not persist staged-file phase"
+grep -Fq 'interface_txn_phase "$txn_root" "$iface" ownership_removed' <<< "$delete_order" || fail "delete does not persist ownership-removal phase"
+grep -Fq 'nftables 规则同步失败' <<< "$delete_order" || fail "interface deletion hides nftables reconcile failure"
+recovery_body=$(sed -n '/^recover_interface_transactions() {/,/^}/p' "$script")
+grep -Fq 'mv -- "$staged_config" "$config_file"' <<< "$recovery_body" || fail "delete recovery does not restore staged interface config"
+grep -Fq 'config_installing' <<< "$recovery_body" || fail "create recovery omits config-installing crash window"
+grep -Fq 'mapping_installing' <<< "$recovery_body" || fail "create recovery omits mapping-installing crash window"
+grep -Fq 'mv -- "$staged_mapping" "$mapping_path"' <<< "$recovery_body" || fail "delete recovery does not restore staged mapping"
+grep -Fq 'record_managed_interface "$iface" "$state_root"' <<< "$recovery_body" || fail "delete recovery does not restore ownership"
+grep -Fq 'restore_deleted_interface_state "$iface" "$active" "$enabled"' <<< "$recovery_body" || fail "delete recovery does not restore active/enabled state"
+grep -Fq 'reconcile_impl 1' <<< "$recovery_body" || fail "delete recovery does not reconcile restored firewall state"
+grep -Fq '[ "$phase" = committed ]' <<< "$recovery_body" || fail "committed transaction cleanup boundary missing"
+grep -Fq '目标配置已存在，拒绝覆盖' <<< "$recovery_body" || fail "delete recovery may overwrite a conflicting config"
+pass "interface deletion journal, atomic staging, rollback recovery and commit boundary"
 uninstall_body=$(sed -n '/^uninstall_all_impl() {/,/^}/p' "$script")
 create_body=$(sed -n '/^create_interface_impl() {/,/^}/p' "$script")
 grep -Fq 'while true; do' <<< "$create_body" || fail "server tunnel IP prompt does not allow retry after invalid input"

@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - integrate/wireguard-subnet-snat-v8.2
+      - fix/wg-subnet-snat-v8.2-crash-recovery
   pull_request:
     paths:
       - wireguard-subnet-SNAT-v8.2.sh
