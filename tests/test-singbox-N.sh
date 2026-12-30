@@ -169,6 +169,27 @@ fi
 unset -f ip
 unset EGRESS_IPV6
 
+# A second configuration may reuse marks explicitly owned by our prior script.
+EGRESS_IPV6=2001:db8::10
+EGRESS_SCRIPT="$tmp/egress-owned.sh"
+EGRESS_SERVICE="$tmp/egress-owned.service"
+printf '%s\n' '#!/usr/bin/env bash' '# MANAGED_MARK: 4096' \
+  'ip -6 rule add fwmark 4096 table 4096 priority 1000' > "$EGRESS_SCRIPT"
+ip() {
+  case "$*" in
+    "-6 route show default") printf 'default via 2001:db8::1 dev eth0 metric 100\n' ;;
+    "-o -6 addr show dev eth0") printf '2: eth0 inet6 2001:db8::10/64 scope global\n' ;;
+    "-6 rule show") printf '1000: from all fwmark 0x1000 lookup 4096\n' ;;
+    "-6 route show table all") printf 'default via 2001:db8::1 dev eth0 table 4096\n' ;;
+    *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
+  esac
+}
+systemctl() { :; }
+prepare_egress 22080 1 >/dev/null
+grep -Fq '# MANAGED_MARK: 4096' "$EGRESS_SCRIPT"
+unset -f ip systemctl
+unset EGRESS_IPV6
+
 # A foreign route occupying the first managed table must fail closed.
 EGRESS_IPV6=2001:db8::10
 ip() {
