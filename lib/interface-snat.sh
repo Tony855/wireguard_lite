@@ -29,50 +29,77 @@ wg_iface_snat_flush_conntrack() {
 }
 
 wg_iface_snat_ensure_public_ip() {
-    local public_ip="$1" ext_if="$2" ownership_file="$3" found tmp
+    local public_ip="${1:-}" ext_if="${2:-}" ownership_file="${3:-}"
+    local found owner_if owner_ip tmp lock_file added=0
+
     wg_ip_pool_validate_ipv4 "$public_ip" || return 2
     [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || return 2
+    [[ -n "$ownership_file" ]] || return 2
+    mkdir -p "$(dirname "$ownership_file")" || return 1
+    lock_file="${ownership_file}.lock"
+    (
+        exec 9>"$lock_file" || exit 1
+        flock -x 9 || exit 1
 
-    found="$(ip -o -4 addr show dev "$ext_if" 2>/dev/null |
-        awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{print found+0}')"
-    [[ "$found" == 1 ]] && return 0
+        # Never adopt an address that is already present without our ownership record.
+        if [[ -f "$ownership_file" ]]; then
+            read -r owner_if owner_ip < "$ownership_file" || exit 1
+            [[ "$owner_if" == "$ext_if" && "$owner_ip" == "$public_ip" ]] || {
+                echo "Public IP ownership record conflicts with requested interface/address" >&2
+                exit 1
+            }
+        fi
 
-    if ip -o -4 addr show 2>/dev/null |
-        awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
-        echo "Public IP $public_ip is already assigned to another interface" >&2
-        return 1
-    fi
+        found="$(ip -o -4 addr show dev "$ext_if" 2>/dev/null |
+            awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{print found+0}')"
+        if [[ "$found" != 1 ]]; then
+            if ip -o -4 addr show 2>/dev/null |
+                awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+                echo "Public IP $public_ip is already assigned but is not owned by this interface" >&2
+                exit 1
+            fi
+            ip address add "$public_ip/32" dev "$ext_if" || exit 1
+            added=1
+        fi
 
-    ip address add "$public_ip/32" dev "$ext_if" || return 1
-    tmp="$(mktemp "${ownership_file}.XXXXXX")" || {
-        ip address del "$public_ip/32" dev "$ext_if" || :
-        return 1
-    }
-    printf '%s %s\n' "$ext_if" "$public_ip" > "$tmp" || {
-        rm -f "$tmp"
-        ip address del "$public_ip/32" dev "$ext_if" || :
-        return 1
-    }
-    chmod 600 "$tmp" && mv -f "$tmp" "$ownership_file" || {
-        rm -f "$tmp"
-        ip address del "$public_ip/32" dev "$ext_if" || :
-        return 1
-    }
+        # Existing ownership records are repaired only after verifying/re-adding the address.
+        tmp="$(mktemp "${ownership_file}.XXXXXX")" || {
+            (( added )) && ip address del "$public_ip/32" dev "$ext_if" >/dev/null 2>&1 || :
+            exit 1
+        }
+        if ! printf '%s %s\\n' "$ext_if" "$public_ip" > "$tmp"; then
+            rm -f "$tmp"
+            (( added )) && ip address del "$public_ip/32" dev "$ext_if" >/dev/null 2>&1 || :
+            exit 1
+        fi
+        if ! chmod 600 "$tmp" || ! mv -f "$tmp" "$ownership_file"; then
+            rm -f "$tmp"
+            (( added )) && ip address del "$public_ip/32" dev "$ext_if" >/dev/null 2>&1 || :
+            exit 1
+        fi
+    )
 }
 
 wg_iface_snat_release_public_ip() {
-    local ownership_file="$1" ext_if public_ip
-    [[ -f "$ownership_file" ]] || return 0
-    read -r ext_if public_ip < "$ownership_file" || return 1
-    [[ -n "$ext_if" && -n "$public_ip" ]] || return 1
-    wg_ip_pool_validate_ipv4 "$public_ip" || return 1
-    [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || return 1
+    local ownership_file="${1:-}" ext_if public_ip lock_file
+    [[ -n "$ownership_file" ]] || return 2
+    lock_file="${ownership_file}.lock"
+    mkdir -p "$(dirname "$ownership_file")" || return 1
+    (
+        exec 9>"$lock_file" || exit 1
+        flock -x 9 || exit 1
+        [[ -f "$ownership_file" ]] || exit 0
+        read -r ext_if public_ip < "$ownership_file" || exit 1
+        [[ -n "$ext_if" && -n "$public_ip" ]] || exit 1
+        wg_ip_pool_validate_ipv4 "$public_ip" || exit 1
+        [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || exit 1
 
-    if ip -o -4 addr show dev "$ext_if" 2>/dev/null |
-        awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
-        ip address del "$public_ip/32" dev "$ext_if" || return 1
-    fi
-    rm -f "$ownership_file"
+        if ip -o -4 addr show dev "$ext_if" 2>/dev/null |
+            awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+            ip address del "$public_ip/32" dev "$ext_if" || exit 1
+        fi
+        rm -f "$ownership_file" || exit 1
+    )
 }
 
 wg_iface_snat_configure_config() {
