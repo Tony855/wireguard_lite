@@ -178,9 +178,18 @@ create_interface() {
         rollback_ip_allocation "$public_ip" || :
         return 1
     }
-    server_private=$(wg genkey) || return 1
-    server_public=$(printf '%s' "$server_private" | wg pubkey) || return 1
-    conf_tmp=$(mktemp "$CONFIG_DIR/.$FIXED_IFACE.conf.XXXXXX") || return 1
+    server_private=$(wg genkey) || {
+        wg_iface_snat_release_public_ip "$owned_file" || :
+        rollback_ip_allocation "$public_ip" || :; return 1;
+    }
+    server_public=$(printf '%s' "$server_private" | wg pubkey) || {
+        wg_iface_snat_release_public_ip "$owned_file" || :
+        rollback_ip_allocation "$public_ip" || :; return 1;
+    }
+    conf_tmp=$(mktemp "$CONFIG_DIR/.$FIXED_IFACE.conf.XXXXXX") || {
+        wg_iface_snat_release_public_ip "$owned_file" || :
+        rollback_ip_allocation "$public_ip" || :; return 1;
+    }
     cat > "$conf_tmp" <<EOF
 [Interface]
 Address = \${SUBNET%.*}.1/24
@@ -507,8 +516,14 @@ migrate_interface_snat() {
         wg_client_snat_remove_runtime "$client_ip" "$nat_ip" "$client_iface" || {
             echo "错误: 无法清理旧客户端 SNAT 规则: $client_ip"; return 1;
         }
+        wg_iface_snat_flush_conntrack "$client_ip/32" || {
+            echo "错误: 无法清理旧客户端 Conntrack 会话: $client_ip"; return 1;
+        }
         wg_client_snat_remove_config "$config" "$client_ip" || {
             echo "错误: 无法移除旧客户端 SNAT 配置: $client_ip"; return 1;
+        }
+        wg_ip_pool_release "$FIXED_IFACE" "$nat_ip" || {
+            echo "错误: 无法释放旧客户端公网 IP 占用: $nat_ip"; return 1;
         }
     done < <(grep '^# WG_CLIENT_SNAT ' "$config" 2>/dev/null || :)
     # Remove the old interface MASQUERADE rule, without touching unrelated NAT rules.
