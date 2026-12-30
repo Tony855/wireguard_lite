@@ -195,15 +195,15 @@ create_interface() {
 Address = ${SUBNET%.*}.1/24
 PrivateKey = $server_private
 ListenPort = $port
-# WG_INTERFACE_SNAT iface=$FIXED_IFACE public_ip=$public_ip ext_if=$ext_if subnet=$SUBNET
-PreUp = ip -4 addr show dev $ext_if | grep -Fq '$public_ip/' || ip address add $public_ip/32 dev $ext_if
-PostUp = iptables -t nat -C POSTROUTING -s $SUBNET -o $ext_if -m conntrack --ctstate NEW -j SNAT --to-source $public_ip || iptables -t nat -I POSTROUTING 1 -s $SUBNET -o $ext_if -m conntrack --ctstate NEW -j SNAT --to-source $public_ip
-PostUp = iptables -C FORWARD -i $FIXED_IFACE -o $ext_if -s $SUBNET -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT || iptables -I FORWARD 1 -i $FIXED_IFACE -o $ext_if -s $SUBNET -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT
-PostUp = iptables -C FORWARD -i $ext_if -o $FIXED_IFACE -d $SUBNET -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || iptables -I FORWARD 1 -i $ext_if -o $FIXED_IFACE -d $SUBNET -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-PreDown = iptables -t nat -D POSTROUTING -s $SUBNET -o $ext_if -m conntrack --ctstate NEW -j SNAT --to-source $public_ip 2>/dev/null || true
-PreDown = iptables -D FORWARD -i $FIXED_IFACE -o $ext_if -s $SUBNET -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
-PreDown = iptables -D FORWARD -i $ext_if -o $FIXED_IFACE -d $SUBNET -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+
 EOF
+    if ! wg_iface_snat_configure_config "$conf_tmp" "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if"; then
+        rm -f "$conf_tmp"
+        wg_iface_snat_release_public_ip "$owned_file" || :
+        rollback_ip_allocation "$public_ip" || :
+        echo "错误: 无法生成接口 SNAT/Conntrack 配置"
+        return 1
+    fi
     chmod 600 "$conf_tmp" || { rm -f "$conf_tmp"; return 1; }
     if ! mv "$conf_tmp" "$CONFIG_DIR/$FIXED_IFACE.conf"; then
         rm -f "$conf_tmp"; wg_iface_snat_release_public_ip "$owned_file" || :
