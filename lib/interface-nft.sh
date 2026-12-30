@@ -43,9 +43,10 @@ wg_nft_remove() {
     local iface="${1:-}" table
     table="$(wg_nft_table_name "$iface")" || return 2
     command -v nft >/dev/null 2>&1 || return 127
-    if nft list table inet "$table" >/dev/null 2>&1; then
-        nft delete table inet "$table" || return 1
-    fi
+    local tables
+    tables="$(nft list tables 2>/dev/null)" || return 1
+    grep -qxF "table inet $table" <<< "$tables" || return 0
+    nft delete table inet "$table" || return 1
 }
 
 wg_nft_flush_conntrack() {
