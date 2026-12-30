@@ -30,6 +30,9 @@ WG_IP_POOL_DIR="$CONFIG_DIR/ip-pools"
 mkdir -p "$WG_IP_POOL_DIR"
 PATH="$MOCK:$PATH"
 export PATH
+wg_iface_snat_validate wg0 10.20.0.0/24 203.0.113.10 eth0
+! wg_iface_snat_validate "bad iface" 10.20.0.0/24 203.0.113.10 eth0
+! wg_iface_snat_validate wg0 10.20.0.1/24 203.0.113.10 eth0
 wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
 [[ "$(wc -l < "$STATE")" -eq 3 ]]
 wg_iface_snat_apply wg0 10.20.0.0/24 203.0.113.10 eth0
@@ -39,8 +42,10 @@ grep -q -- '--ctstate NEW,ESTABLISHED,RELATED -j ACCEPT' "$STATE"
 grep -q -- '--ctstate ESTABLISHED,RELATED -j ACCEPT' "$STATE"
 wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 eth0
 [[ "$(wc -l < "$STATE")" -eq 6 ]]
+printf '%s\\n' 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' >> "$STATE"
 wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 eth0
-[[ "$(wc -l < "$STATE")" -eq 3 ]]
+[[ "$(wc -l < "$STATE")" -eq 4 ]]
+grep -qF 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' "$STATE"
 grep -q '203.0.113.11' "$STATE"
 ! grep -q '203.0.113.10' "$STATE"
 
@@ -61,5 +66,14 @@ wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0
 [[ "$(grep -c '^PreDown = ' "$CONF")" -eq 3 ]]
 grep -q -- '--to-source 203.0.113.10' "$CONF"
 ! grep -q 'MASQUERADE' "$CONF"
+grep -q "^PreUp = ip -4 addr show dev eth0" "$CONF"
+grep -q -- '--comment wireguard-lite:wg0' "$CONF"
+
+: > "$STATE"; : > "$LOG"
+if MOCK_FAIL_INSERT=2 wg_iface_snat_apply wg2 10.22.0.0/24 203.0.113.12 eth0; then
+  echo "injected forwarding-rule failure was ignored" >&2
+  exit 1
+fi
+[[ ! -s "$STATE" ]]
 
 echo "interface SNAT and conntrack rule tests passed"
