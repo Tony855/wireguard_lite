@@ -88,7 +88,7 @@ wg_iface_snat_ensure_public_ip() {
 }
 
 wg_iface_snat_release_public_ip() {
-    local ownership_file="${1:-}" ext_if public_ip lock_file
+    local ownership_file="${1:-}" ext_if public_ip extra lock_file found_here=0 found_anywhere=0
     [[ -n "$ownership_file" ]] || return 2
     lock_file="${ownership_file}.lock"
     mkdir -p "$(dirname "$ownership_file")" || return 1
@@ -96,13 +96,27 @@ wg_iface_snat_release_public_ip() {
         exec 9>"$lock_file" || exit 1
         flock -x 9 || exit 1
         [[ -f "$ownership_file" ]] || exit 0
-        read -r ext_if public_ip < "$ownership_file" || exit 1
-        [[ -n "$ext_if" && -n "$public_ip" ]] || exit 1
+        read -r ext_if public_ip extra < "$ownership_file" || exit 1
+        [[ -n "$ext_if" && -n "$public_ip" && -z "$extra" ]] || {
+            echo "Invalid public IP ownership record: $ownership_file" >&2
+            exit 1
+        }
         wg_ip_pool_validate_ipv4 "$public_ip" || exit 1
         [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]] || exit 1
 
         if ip -o -4 addr show dev "$ext_if" 2>/dev/null |
             awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+            found_here=1
+        fi
+        if ip -o -4 addr show 2>/dev/null |
+            awk -v ip="$public_ip" '{split($4,a,"/"); if(a[1]==ip) found=1} END{exit !found}'; then
+            found_anywhere=1
+        fi
+        if (( found_anywhere && ! found_here )); then
+            echo "Owned public IP $public_ip is present on a different interface; refusing release" >&2
+            exit 1
+        fi
+        if (( found_here )); then
             ip address del "$public_ip/32" dev "$ext_if" || exit 1
         fi
         rm -f "$ownership_file" || exit 1
