@@ -54,7 +54,7 @@ add rule inet $table forward iifname "$iface" oifname "$ext_if" ip saddr $subnet
 add rule inet $table forward iifname "$ext_if" oifname "$iface" ip daddr $subnet ct state established,related accept
 add rule inet $table postrouting ip saddr $subnet oifname "$ext_if" snat to $public_ip
 NFT_RULES
-}
+)
 
 wg_nft_remove() (
     local iface="$1" table lock_fd tables lock_dir="${WG_NFT_LOCK_DIR:-/run/lock}"
@@ -66,7 +66,7 @@ wg_nft_remove() (
     tables="$(nft list tables 2>/dev/null)" || return 1
     grep -qxF "table inet $table" <<< "$tables" || return 0
     nft delete table inet "$table" || return 1
-}
+)
 
 wg_nft_flush_conntrack() {
     local source="$1" ip prefix
