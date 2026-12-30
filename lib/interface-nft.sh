@@ -37,12 +37,12 @@ wg_nft_ensure_objects() {
 }
 
 wg_nft_apply() {
-    local iface="$1" subnet="$2" public_ip="$3" ext_if="$4" table lock_fd
+    local iface="$1" subnet="$2" public_ip="$3" ext_if="$4" table lock_fd lock_dir="${WG_NFT_LOCK_DIR:-/run/lock}"
     wg_nft_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
     command -v nft >/dev/null 2>&1 || return 127
     table="$(wg_nft_table_name "$iface")" || return 2
-    mkdir -p /run/lock || return 1
-    exec {lock_fd}>"/run/lock/$table.lock" || return 1
+    mkdir -p "$lock_dir" || return 1
+    exec {lock_fd}>"$lock_dir/$table.lock" || return 1
     flock -x "$lock_fd" || return 1
     wg_nft_ensure_objects "$table" || return 1
 
@@ -57,11 +57,11 @@ NFT_RULES
 }
 
 wg_nft_remove() {
-    local iface="$1" table lock_fd tables
+    local iface="$1" table lock_fd tables lock_dir="${WG_NFT_LOCK_DIR:-/run/lock}"
     table="$(wg_nft_table_name "$iface")" || return 2
     command -v nft >/dev/null 2>&1 || return 127
-    mkdir -p /run/lock || return 1
-    exec {lock_fd}>"/run/lock/$table.lock" || return 1
+    mkdir -p "$lock_dir" || return 1
+    exec {lock_fd}>"$lock_dir/$table.lock" || return 1
     flock -x "$lock_fd" || return 1
     tables="$(nft list tables 2>/dev/null)" || return 1
     grep -qxF "table inet $table" <<< "$tables" || return 0
