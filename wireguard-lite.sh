@@ -538,9 +538,7 @@ migrate_interface_snat() {
         done < "$used_file"
     fi
     if ! grep -qxF "$public_ip" "$used_file" 2>/dev/null; then
-        wg_ip_pool_reserve "$FIXED_IFACE" "$public_ip" || {
-            echo "错误: 无法确保接口唯一公网 IP 已登记在 IP 池"; return 1;
-        }
+        echo "错误: 接口公网 IP 未在该接口的占用记录中，拒绝猜测或重新分配"; return 1;
     fi
     # Remove the old interface MASQUERADE rule, without touching unrelated NAT rules.
     if iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE 2>/dev/null; then
