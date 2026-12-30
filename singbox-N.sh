@@ -484,7 +484,7 @@ generate_singbox_config() {
           dns:{servers:$dns_servers,final:"upstream",strategy:$strategy},
           inbounds:$inbounds,
           outbounds:($outbounds + [{type:"selector",tag:"PROXY",outbounds:$selector_tags,default:$selector_tags[0]}]),
-          route:{rules:$rules,final:"PROXY",auto_detect_interface:true}
+          route:{rules:$rules,final:"PROXY",auto_detect_interface:true,default_domain_resolver:{server:"upstream",strategy:$strategy}}
         }' > "$CONFIG_FILE" || { log_error "Sing-box JSON 配置生成失败"; return 1; }
     chmod 0640 "$CONFIG_FILE"
     chown nobody:"$(detect_group)" "$CONFIG_FILE" 2>/dev/null || true
