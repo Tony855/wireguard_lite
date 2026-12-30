@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Interface-scoped SNAT and stateful forwarding. Linux conntrack owns reverse NAT.
 wg_iface_snat_validate() {
-  local iface="\${1:-}" subnet="\${2:-}" public_ip="\${3:-}" ext_if="\${4:-}"
+  local iface="${1:-}" subnet="${2:-}" public_ip="${3:-}" ext_if="${4:-}"
   wg_ip_pool_validate_interface "$iface" &&
     [[ "$subnet" =~ ^([0-9]{1,3}\.){3}0/24$ ]] &&
-    wg_ip_pool_validate_ipv4 "\${subnet%/*}" &&
+    wg_ip_pool_validate_ipv4 "${subnet%/*}" &&
     wg_ip_pool_validate_ipv4 "$public_ip" &&
     [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]]
 }
@@ -68,8 +68,8 @@ wg_iface_snat_remove() {
   return "$failed"
 }
 wg_iface_snat_flush_conntrack() {
-  local source="\${1:-}"
-  wg_ip_pool_validate_ipv4 "\${source%/*}" || return 2
+  local source="${1:-}"
+  wg_ip_pool_validate_ipv4 "${source%/*}" || return 2
   command -v conntrack >/dev/null 2>&1 || return 127
   conntrack -D -s "$source" >/dev/null 2>&1
 }
@@ -106,7 +106,7 @@ wg_iface_snat_configure_config() {
   local config="$1" iface="$2" subnet="$3" public_ip="$4" ext_if="$5" tmp
   wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
   [[ -f "$config" ]] || return 1
-  tmp="$(mktemp "\${config}.XXXXXX")" || return 1
+  tmp="$(mktemp "${config}.XXXXXX")" || return 1
   awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" '
     /^# WG_INTERFACE_SNAT / { skip=7; next }
     skip > 0 { skip--; next }
