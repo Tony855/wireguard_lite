@@ -2,7 +2,8 @@
 
 umask 077
 
-# WireGuard-only_wg.sh：独立公网 IPv4 / 接口级 SNAT / Conntrack 管理器
+# WireGuard-only_wg.sh：独立公网 IPv4 / nftables / Conntrack 管理器
+
 # 定义配置目录和IP池文件
 CONFIG_DIR="/etc/wireguard"
 CLIENT_DIR="$CONFIG_DIR/clients"
@@ -57,18 +58,15 @@ write_metadata_atomic() {
 # 依赖安装函数（关键修复点）
 # ========================
 install_dependencies() {
-    echo "正在安装 WireGuard、iptables 和 Conntrack 依赖..."
+    echo "正在安装 WireGuard、nftables 和 Conntrack 依赖..."
     log "开始安装依赖"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update || { echo "错误: apt-get update 失败"; return 1; }
-    echo iptables-persistent iptables-persistent/autosave_v4 boolean false | debconf-set-selections
-    echo iptables-persistent iptables-persistent/autosave_v6 boolean false | debconf-set-selections
-    apt-get install -y wireguard-tools iptables iproute2 conntrack qrencode curl iftop || {
+    apt-get install -y wireguard-tools nftables iproute2 conntrack qrencode curl iftop || {
         echo "错误: 依赖安装失败"; log "依赖安装失败"; return 1;
     }
-    command -v wg >/dev/null 2>&1 && command -v conntrack >/dev/null 2>&1 &&
-      command -v iptables >/dev/null 2>&1 || {
-        echo "错误: WireGuard/iptables/conntrack 工具缺失"; return 1;
+    command -v wg >/dev/null 2>&1 && command -v nft >/dev/null 2>&1 && command -v conntrack >/dev/null 2>&1 || {
+        echo "错误: WireGuard/nftables/conntrack 工具缺失"; return 1;
     }
     install -d -m 0755 /etc/sysctl.d
     if ! grep -qxF 'net.ipv4.ip_forward=1' /etc/sysctl.d/99-wireguard-lite.conf 2>/dev/null; then
@@ -206,7 +204,7 @@ PrivateKey = $server_private
 ListenPort = $port
 
 EOF
-    if ! wg_iface_snat_configure_config "$conf_tmp" "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if"; then
+    if ! wg_iface_snat_configure_config "$conf_tmp" "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" "$CONFIG_DIR/$FIXED_IFACE.nft"; then
         rm -f "$conf_tmp"
         wg_iface_snat_release_public_ip "$owned_file" || :
         rollback_ip_allocation "$public_ip" || :
@@ -421,6 +419,13 @@ delete_interface() (
     [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
     flock -x "$lock_fd" || return 1
+    # Do not rewrite an active legacy interface: its old wg-quick hooks must
+    # run during shutdown so their iptables rules are removed before nftables takes over.
+    if systemctl is-active --quiet "wg-quick@$FIXED_IFACE" &&
+       grep -Eq 'iptables|WG_CLIENT_SNAT|WG_INTERFACE_SNAT' "$config" 2>/dev/null; then
+        echo "错误: 检测到仍在运行的旧 iptables 接口。请先使用旧版本正常停止 $FIXED_IFACE，再运行本迁移；不会在活动旧规则上叠加 nftables。"
+        return 1
+    fi
     public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     ext_if=$(cat "$CONFIG_DIR/$FIXED_IFACE.ext_if" 2>/dev/null)
     [[ -n "$public_ip" && -n "$ext_if" && -s "$CONFIG_DIR/$FIXED_IFACE.subnet" ]] || {
@@ -524,7 +529,7 @@ uninstall_wireguard() (
         exec {lock_fd}>&-
     done
     echo "WireGuard Lite 管理的接口和专属网络规则已卸载。"
-    echo "为避免影响其他程序，WireGuard、iptables、Conntrack 软件包及全局防火墙规则均予以保留。"
+    echo "为避免影响其他程序，WireGuard、nftables、Conntrack 软件包及全局防火墙规则均予以保留。"
     log "WireGuard Lite 管理资源卸载完成"
 )
 
@@ -532,7 +537,7 @@ uninstall_wireguard() (
 # 主菜单
 # ========================
 migrate_interface_snat() (
-    local config="$CONFIG_DIR/$FIXED_IFACE.conf" public_ip ext_if marker client_ip nat_ip client_iface status lock_fd
+    local config="$CONFIG_DIR/$FIXED_IFACE.conf" public_ip ext_if marker client_ip nat_ip client_iface lock_fd
     exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
     flock -x "$lock_fd" || return 1
     public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
@@ -552,9 +557,6 @@ migrate_interface_snat() (
         client_iface=$(sed -n 's/.*iface=\([^ ]*\).*/\1/p' <<< "$marker")
         [[ -n "$client_ip" && -n "$nat_ip" && -n "$client_iface" ]] || {
             echo "错误: 发现无法解析的旧客户端 SNAT 标记，拒绝自动迁移"; return 1;
-        }
-        wg_client_snat_remove_runtime "$client_ip" "$nat_ip" "$client_iface" || {
-            echo "错误: 无法清理旧客户端 SNAT 规则: $client_ip"; return 1;
         }
         wg_iface_snat_flush_conntrack "$client_ip/32" || {
             echo "错误: 无法清理旧客户端 Conntrack 会话: $client_ip"; return 1;
@@ -580,19 +582,12 @@ migrate_interface_snat() (
     if ! grep -qxF "$public_ip" "$used_file" 2>/dev/null; then
         echo "错误: 接口公网 IP 未在该接口的占用记录中，拒绝猜测或重新分配"; return 1;
     fi
-    # Remove the old interface MASQUERADE rule, without touching unrelated NAT rules.
-    if iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE 2>/dev/null; then
-        while iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE 2>/dev/null; do
-            iptables -t nat -D POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE || return 1
-        done
-    else
-        status=$?
-        [[ "$status" -eq 1 ]] || return "$status"
-    fi
+    # The old interface must be stopped with its legacy hooks before migration.
+    # This path deliberately never invokes iptables or flushes global firewall state.
     wg_iface_snat_ensure_public_ip "$public_ip" "$ext_if" "$CONFIG_DIR/$FIXED_IFACE.public-ip-owned" || {
         echo "错误: 无法确保接口公网 IP 已绑定到出口接口"; return 1;
     }
-    wg_iface_snat_configure_config "$config" "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || {
+    wg_iface_snat_configure_config "$config" "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" "$CONFIG_DIR/$FIXED_IFACE.nft" || {
         echo "错误: 无法持久化接口 SNAT/Conntrack hooks"; return 1;
     }
     if systemctl is-active --quiet "wg-quick@$FIXED_IFACE"; then
