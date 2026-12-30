@@ -25,12 +25,15 @@ wg_ip_pool_init
 if wg_ip_pool_set_mode shared 2>/dev/null; then
   echo "shared mode was incorrectly re-enabled" >&2; exit 1
 fi
+wg_ip_pool_release wg1 203.0.113.10
 wg_ip_pool_reserve wg0 203.0.113.10
 if wg_ip_pool_reserve wg0 203.0.113.10 2>/dev/null; then
   echo "duplicate reservation within one interface was accepted" >&2; exit 1
 fi
-[[ "$(wg_ip_pool_allocate wg2)" == 203.0.113.10 ]]
+wg_ip_pool_release wg1 203.0.113.11
+[[ "$(wg_ip_pool_allocate wg2)" == 203.0.113.11 ]]
 # A legacy shared-mode file with cross-interface duplicates must fail closed.
+printf '%s\n' '203.0.113.10' >> "$WG_IP_POOL_DIR/wg2/used_ips.txt"
 printf 'shared\n' > "$WG_IP_POOL_DIR/allocation_mode.conf"
 if wg_ip_pool_init 2>/dev/null; then
   echo "legacy shared mode with duplicate owners was silently accepted" >&2; exit 1
