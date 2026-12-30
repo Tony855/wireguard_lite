@@ -1470,7 +1470,7 @@ create_interface_impl() {
     local txn_root="$CONFIG_DIR/.wg-subnet-interface-transactions" txn_dir="$CONFIG_DIR/.wg-subnet-interface-transactions/$iface"
     local active_before enabled_before client_dir_present=0
     active_before=$(systemctl is-active "wg-quick@$iface" 2>/dev/null || true)
-    enabled_before=$(systemctl is-enabled "wg-quick@$iface" 2>/dev/null || true)
+    enabled_before=$(systemctl is-enabled "wg-quick@${iface}" 2>/dev/null || true)
     [ "$active_before" = active ] || active_before=inactive
     [ "$enabled_before" = enabled ] || enabled_before=disabled
     if [ "$active_before" = active ] || iface_link_exists "$iface"; then
