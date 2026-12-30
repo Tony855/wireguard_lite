@@ -54,16 +54,16 @@ cat > "$MOCK/ip" <<'MOCK_IP'
 set -e
 if [[ "$1" == "-o" && "$2" == "-4" && "$3" == "addr" && "$4" == "show" ]]; then
   if [[ "$5" == "dev" ]]; then
-    awk -v dev="$6" '$1==dev {printf "2: %s inet %s/32 scope global %s\\n",$1,$2,$1}' "$IP_STATE"
+    awk -v dev="$6" '$1==dev {printf "2: %s inet %s/32 scope global %s\n",$1,$2,$1}' "$IP_STATE"
   else
-    awk '{printf "2: %s inet %s/32 scope global %s\\n",$1,$2,$1}' "$IP_STATE"
+    awk '{printf "2: %s inet %s/32 scope global %s\n",$1,$2,$1}' "$IP_STATE"
   fi
   exit 0
 fi
 if [[ "$1" == "address" && "$2" == "add" ]]; then
   ip="${3%/32}"; dev="$5"
   grep -qxF "$dev $ip" "$IP_STATE" && exit 2
-  printf '%s %s\\n' "$dev" "$ip" >> "$IP_STATE"
+  printf '%s %s\n' "$dev" "$ip" >> "$IP_STATE"
   exit 0
 fi
 if [[ "$1" == "address" && "$2" == "del" ]]; then
@@ -143,6 +143,32 @@ grep -qxF 'eth0 203.0.113.20' "$IP_STATE"
 # Repeated ensure is idempotent for the matching owner.
 wg_iface_snat_ensure_public_ip 203.0.113.20 eth0 "$OWN"
 [[ "$(grep -c '^eth0 203.0.113.20
+# A mismatched ownership record must not move or overwrite the address.
+if wg_iface_snat_ensure_public_ip 203.0.113.21 eth0 "$OWN"; then
+  echo "expected ownership mismatch to fail" >&2; exit 1
+fi
+[[ "$(cat "$OWN")" == "eth0 203.0.113.20" ]]
+# An address present without an ownership record must not be adopted.
+printf 'eth1 203.0.113.22\n' >> "$IP_STATE"
+if wg_iface_snat_ensure_public_ip 203.0.113.22 eth1 "$TMP/ownership/unowned"; then
+  echo "expected unowned existing address to fail" >&2; exit 1
+fi
+[[ ! -e "$TMP/ownership/unowned" ]]
+# Failed kernel deletion preserves the ownership record for safe retry.
+IP_FAIL_DELETE=1
+export IP_FAIL_DELETE
+if wg_iface_snat_release_public_ip "$OWN"; then
+  echo "expected address deletion failure" >&2; exit 1
+fi
+[[ -f "$OWN" ]]
+unset IP_FAIL_DELETE
+wg_iface_snat_release_public_ip "$OWN"
+[[ ! -e "$OWN" ]]
+! grep -qxF 'eth0 203.0.113.20' "$IP_STATE"
+# Repeated release is harmless.
+wg_iface_snat_release_public_ip "$OWN"
+
+echo "native nftables interface SNAT tests passed"
  "$IP_STATE")" -eq 1 ]]
 # A mismatched ownership record must not move or overwrite the address.
 if wg_iface_snat_ensure_public_ip 203.0.113.21 eth0 "$OWN"; then
@@ -150,7 +176,7 @@ if wg_iface_snat_ensure_public_ip 203.0.113.21 eth0 "$OWN"; then
 fi
 [[ "$(cat "$OWN")" == "eth0 203.0.113.20" ]]
 # An address present without an ownership record must not be adopted.
-printf 'eth1 203.0.113.22\\n' >> "$IP_STATE"
+printf 'eth1 203.0.113.22\n' >> "$IP_STATE"
 if wg_iface_snat_ensure_public_ip 203.0.113.22 eth1 "$TMP/ownership/unowned"; then
   echo "expected unowned existing address to fail" >&2; exit 1
 fi
