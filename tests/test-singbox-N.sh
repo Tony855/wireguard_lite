@@ -67,4 +67,51 @@ grep -Fq -- '-6 rule del fwmark 4097 table 4097' "$cleanup_calls"
 if grep -Fq 'for ((i=0; i<1000; i++))' "$ROOT/singbox-N.sh"; then echo "unsafe broad route cleanup remains" >&2; exit 1; fi
 if grep -Fq -- '--no-check-certificate' "$ROOT/singbox-N.sh"; then echo "insecure BBR download remains" >&2; exit 1; fi
 grep -Fq 'net.ipv4.tcp_congestion_control=bbr' "$ROOT/singbox-N.sh"
-echo "singbox-N config generation and hardening tests passed."
+
+# Client export artifacts: verify each supported client receives a usable protocol-specific output.
+CONFIG_BASE_DIR="$tmp/exports"
+PUBLIC_IPV4="203.0.113.10"
+OUTBOUND_DESC="IPv6 only"
+EGRESS_ADDRS=("2001:db8::10" "2001:db8::11")
+for protocol in vmess socks http; do
+  if [[ "$protocol" == vmess ]]; then
+    generate_config_files "$protocol" 21080 2 "11111111-1111-4111-8111-111111111111" "/ws" "" ""
+  elif [[ "$protocol" == socks ]]; then
+    generate_config_files "$protocol" 21080 2 "" "" "test user" "p@ss:word"
+  else
+    generate_config_files "$protocol" 21080 2 "" "" "test-user" "test-pass"
+  fi
+  export_dir="$(find "$CONFIG_BASE_DIR" -maxdepth 1 -type d -name "${protocol}_config_*" | sort | tail -n1)"
+  [[ -n "$export_dir" ]]
+  v2rayn="$export_dir/clients/v2rayN_import.txt"
+  shadowrocket="$export_dir/clients/Shadowrocket_import.txt"
+  [[ -s "$shadowrocket" ]]
+  [[ "$(wc -l < "$shadowrocket")" -eq 2 ]]
+  case "$protocol" in
+    vmess)
+      [[ "$(wc -l < "$v2rayn")" -eq 2 ]]
+      while IFS= read -r link; do
+        [[ "$link" == vmess://* ]]
+        payload="${link#vmess://}"
+        decoded="$(printf '%s' "$payload" | base64 -d)"
+        jq -e '.net=="ws" and .tls=="" and .path=="/ws" and .port' <<< "$decoded" >/dev/null
+      done < "$v2rayn"
+      ;;
+    socks)
+      [[ "$(wc -l < "$v2rayn")" -eq 2 ]]
+      grep -Fq 'socks5://test%20user:p%40ss%3Aword@203.0.113.10:21080' "$v2rayn"
+      ! grep -Fq 'socks5h://' "$v2rayn"
+      ;;
+    http)
+      [[ ! -s "$v2rayn" ]]
+      [[ -s "$export_dir/clients/v2rayN_HTTP_manual.txt" ]]
+      grep -Fq '端口: 21080' "$export_dir/clients/v2rayN_HTTP_manual.txt"
+      grep -Fq '端口: 21081' "$export_dir/clients/v2rayN_HTTP_manual.txt"
+      grep -Fq 'http://test-user:test-pass@203.0.113.10:21080' "$shadowrocket"
+      ;;
+  esac
+  ! [[ -e "$export_dir/clients/v2rayn_config.json" ]]
+  jq -e '.protocol and (.servers[0].count==2)' "$export_dir/json/metadata.json" >/dev/null
+done
+
+echo "singbox-N config generation, client exports, and hardening tests passed."
