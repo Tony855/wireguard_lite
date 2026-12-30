@@ -32,7 +32,7 @@ The NAT rule matches the exact interface subnet and WAN egress. Linux Conntrack 
 - Each table owns its own forward and postrouting base chains.
 - Forwarding rules match the exact WireGuard interface, WAN interface, source/destination subnet, and Conntrack state.
 - The SNAT rule matches the interface subnet and WAN egress and translates to that interface's dedicated public IPv4.
-- Applying a ruleset uses one nftables batch transaction; the table's owned chains are updated atomically.
+- A per-interface flock serializes table/chain bootstrap and teardown; replacing the rules in the owned chains is one atomic nftables batch.
 - Removing an interface deletes only its dedicated table. No global ruleset flush or unrelated table deletion is performed.
 - Conntrack remains the kernel NAT/state engine. Removing a peer deletes only that peer's source entries; interface deletion clears that interface subnet before releasing its public IP.
 - The manager removes only a public /32 address that it recorded as owned.
@@ -45,7 +45,7 @@ The public IP must be routed by the provider to this server and permitted as a s
 
 ## Persistence and migration
 
-- WireGuard config persists PreUp to restore the owned public /32, PostUp to load the interface's nftables batch, and PreDown to remove only its nftables table.
+- WireGuard config persists PreUp to restore the owned public /32, PostUp to run a generated locked helper that bootstraps the table/chains and applies the nftables batch, and PreDown to remove only its nftables table.
 - Hooks use the dedicated table name and are idempotent.
 - The manager also applies/verifies the nftables rules after interface creation or restart.
 - Interface create/delete and client operations retain their per-interface locking and public-IP ownership records.
