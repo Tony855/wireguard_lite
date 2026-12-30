@@ -101,3 +101,32 @@ wg_iface_snat_release_public_ip() {
   fi
   rm -f "$ownership_file"
 }
+
+wg_iface_snat_configure_config() {
+  local config="$1" iface="$2" subnet="$3" public_ip="$4" ext_if="$5" tmp
+  wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
+  [[ -f "$config" ]] || return 1
+  tmp="$(mktemp "\${config}.XXXXXX")" || return 1
+  awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" '
+    /^# WG_INTERFACE_SNAT / { skip=1; next }
+    skip && /PreDown = / { skip=0; next }
+    skip { next }
+    /iptables -t nat .*POSTROUTING.*-j MASQUERADE/ { next }
+    /^ListenPort[[:space:]]*=/ && !inserted {
+      print
+      print "# WG_INTERFACE_SNAT iface=" iface " public_ip=" ip " ext_if=" ext " subnet=" subnet
+      print "PreUp = ip -4 addr show dev " ext " | grep -Fq " sprintf("%c",39) ip "/" sprintf("%c",39) " || ip address add " ip "/32 dev " ext
+      print "PostUp = iptables -t nat -C POSTROUTING -s " subnet " -o " ext " -m conntrack --ctstate NEW -j SNAT --to-source " ip " || iptables -t nat -I POSTROUTING 1 -s " subnet " -o " ext " -m conntrack --ctstate NEW -j SNAT --to-source " ip
+      print "PostUp = iptables -C FORWARD -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT || iptables -I FORWARD 1 -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT
+      print "PostUp = iptables -C FORWARD -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || iptables -I FORWARD 1 -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+      print "PreDown = iptables -t nat -D POSTROUTING -s " subnet " -o " ext " -m conntrack --ctstate NEW -j SNAT --to-source " ip " 2>/dev/null || true
+      print "PreDown = iptables -D FORWARD -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+      print "PreDown = iptables -D FORWARD -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+      inserted=1
+      next
+    }
+    { print }
+    END { if (!inserted) exit 3 }
+  ' "$config" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" && mv -f "$tmp" "$config"
+}
