@@ -303,22 +303,28 @@ prepare_egress() {
         log_error "无法读取 IPv6 策略路由规则，拒绝继续配置"
         return 1
     }
-    local old_marks=() old_mark mark_hex
+    local old_marks=() old_mark mark_hex candidate_priority
     if [[ -f "$EGRESS_SCRIPT" ]]; then
         mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
     fi
     for ((i=0; i<count; i++)); do
         local candidate_mark=$((EGRESS_MARK_BASE + i))
+        candidate_priority=$((EGRESS_PRIORITY_BASE + i))
         mark_hex=$(printf '0x%x' "$candidate_mark")
-        if [[ "$rule_snapshot" =~ fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]]) ]]; then
-            local is_owned=false
-            for old_mark in "${old_marks[@]}"; do
-                [[ "$old_mark" == "$candidate_mark" ]] && is_owned=true
-            done
-            if [[ "$is_owned" != true ]]; then
-                log_error "fwmark $candidate_mark 已被其他服务占用，拒绝覆盖"
-                return 1
-            fi
+        local is_owned=false
+        for old_mark in "${old_marks[@]}"; do
+            [[ "$old_mark" == "$candidate_mark" ]] && is_owned=true
+        done
+        if [[ "$rule_snapshot" =~ fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]]) ]] && [[ "$is_owned" != true ]]; then
+            log_error "fwmark $candidate_mark 已被其他服务占用，拒绝覆盖"
+            return 1
+        fi
+        # A different rule at the priority we need would make ip rule add fail
+        # (or reorder traffic unexpectedly); only the exact managed rule is reusable.
+        if grep -Eq "(^|[[:space:]])${candidate_priority}:" <<< "$rule_snapshot" &&
+           ! grep -Eq "^${candidate_priority}:[[:space:]].*fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]])" <<< "$rule_snapshot"; then
+            log_error "IPv6 策略路由优先级 $candidate_priority 已被其他规则占用，拒绝覆盖"
+            return 1
         fi
     done
 
