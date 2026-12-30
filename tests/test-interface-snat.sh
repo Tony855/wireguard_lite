@@ -17,7 +17,7 @@ op="$1"; chain="$2"; shift 2
 if [[ "$op" == "-I" && "${1:-}" =~ ^[0-9]+$ ]]; then shift; fi
 case "$op" in
   -C) grep -qxF "$table $chain $*" "$STATE" && exit 0; exit 1 ;;
-  -I) printf '%s\\n' "$table $chain $*" >> "$LOG"; count="$(wc -l < "$LOG")"; [[ "${MOCK_FAIL_INSERT:-0}" == "$count" ]] && exit 2; printf '%s\\n' "$table $chain $*" >> "$STATE"; exit 0 ;;
+  -I) printf '%s\n' "$table $chain $*" >> "$LOG"; count="$(wc -l < "$LOG")"; [[ "${MOCK_FAIL_INSERT:-0}" == "$count" ]] && exit 2; printf '%s\n' "$table $chain $*" >> "$STATE"; exit 0 ;;
   -D) printf '%s\n' "$table $chain $*" >> "$LOG"; grep -vxF "$table $chain $*" "$STATE" > "$STATE.tmp" || :; mv "$STATE.tmp" "$STATE"; exit 0 ;;
 esac
 exit 2
@@ -42,7 +42,7 @@ grep -q -- '--ctstate NEW,ESTABLISHED,RELATED -j ACCEPT' "$STATE"
 grep -q -- '--ctstate ESTABLISHED,RELATED -j ACCEPT' "$STATE"
 wg_iface_snat_apply wg1 10.21.0.0/24 203.0.113.11 eth0
 [[ "$(wc -l < "$STATE")" -eq 6 ]]
-printf '%s\\n' 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' >> "$STATE"
+printf '%s\n' 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' >> "$STATE"
 wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 eth0
 [[ "$(wc -l < "$STATE")" -eq 4 ]]
 grep -qF 'nat POSTROUTING -s 10.20.0.0/24 -o eth0 -j SNAT --to-source 203.0.113.10' "$STATE"
