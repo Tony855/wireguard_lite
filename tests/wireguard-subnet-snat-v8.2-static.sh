@@ -310,7 +310,7 @@ pass "interface startup and persistence lifecycle fail-closed/locking regression
                 mock_start_calls=$((mock_start_calls + 1))
                 if [ "$mock_start_mode" = fail ]; then return 1; fi
                 mock_active=1
-                mock_link=1
+                if [ "$mock_start_mode" = no_link ]; then mock_link=0; else mock_link=1; fi
                 return 0
                 ;;
             is-active)
@@ -346,7 +346,7 @@ pass "interface startup and persistence lifecycle fail-closed/locking regression
     if start_interface_impl wgtest; then exit 1; fi
     [ "$mock_wgquick_calls" -eq 0 ] || exit 1
 
-    mock_start_mode=normal mock_active=1 mock_link=0
+    mock_start_mode=no_link mock_active=0 mock_link=0
     if start_interface_impl wgtest; then exit 1; fi
     [ "$mock_wgquick_calls" -eq 0 ] || exit 1
 
