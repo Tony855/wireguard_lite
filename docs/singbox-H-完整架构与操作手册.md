@@ -361,10 +361,10 @@ sudo bash ./singbox-H.sh --socks-release-v2 socks-main
 
 ### 14.8 最新自动化验收与剩余边界
 
-最新验收 HEAD `276370e7453b3632f65e084cf9a1c22b7654516c`：
-- singbox-H Push run `52669218943`：completed / success。
-- singbox-H PR run `52669210551`：completed / success。
-- WireGuard Lite shell validation run `52669218905`：completed / success。
+最新已验证 HEAD `b74ac927130a66b92dbe815186050f9f4d5ac156`：
+- singbox-H PR workflow run `52669649724`：completed / success。
+- singbox-h-validation、Bash validation、Debian 12、Debian 13、Ubuntu 22.04、Ubuntu 24.04 jobs 全部 completed / success。
+- 前一功能 HEAD 的 Push singbox-H run `52669218943`、PR singbox-H run `52669210551`、通用 Shell validation run `52669218905` 也全部 completed / success。
 - Bash validation、ShellCheck、Debian 12、Debian 13、Ubuntu 22.04、Ubuntu 24.04 compatibility jobs：全部 success。
 - 新增卸载 fail-closed 负向测试覆盖 cleanup runtime 缺失和 cleanup 执行失败，两个场景均保留 ownership ledger 并通过。
 - Linux network namespace IPv4/IPv6 egress failure/blackhole/recovery integration test 通过；不等同真实 Debian 13 主机 systemd 验收。
