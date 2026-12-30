@@ -4,6 +4,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/lib/public-ip-pool.sh"
 source "$ROOT/lib/interface-snat.sh"
 TMP="$(mktemp -d)"
+WG_NFT_LOCK_DIR="$TMP/locks"
+export WG_NFT_LOCK_DIR
 trap 'rm -rf "$TMP"' EXIT
 MOCK="$TMP/bin"
 mkdir -p "$MOCK"
@@ -84,9 +86,9 @@ wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0 "$RULE
 grep -q '^PostUp = /bin/bash ' "$CONF"
 grep -q '^PreDown = flock -x /run/lock/' "$CONF"
 [[ -x "$TMP/wg0-nft-up.sh" ]]
-bash -n "$TMP/wg0-up.sh"
-grep -q 'nft add table inet' "$TMP/wg0-up.sh"
-grep -q 'nft -f ' "$TMP/wg0-up.sh"
+bash -n "$TMP/wg0-nft-up.sh"
+grep -q 'nft add table inet' "$TMP/wg0-nft-up.sh"
+grep -q 'nft -f ' "$TMP/wg0-nft-up.sh"
 ! grep -q 'iptables' "$CONF"
 grep -q 'snat to 203.0.113.10' "$RULES"
 [[ "$(stat -c '%a' "$RULES")" == 600 ]]
