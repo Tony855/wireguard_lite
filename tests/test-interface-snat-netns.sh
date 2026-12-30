@@ -93,8 +93,8 @@ grep -q 'dst=203.0.113.11' <<< "$entries"
 # Removing one interface must preserve the other interface's SNAT table and traffic.
 wg_iface_snat_remove wg0
 rules="$(nft list ruleset)"
-! grep -q 'snat to 203.0.113.10' <<< "$rules"
-grep -q 'snat to 203.0.113.11' <<< "$rules" || {
+! grep -Eq 'snat( ip)? to 203.0.113.10' <<< "$rules"
+grep -Eq 'snat( ip)? to 203.0.113.11' <<< "$rules" || {
   echo "DEBUG nft tables after removing wg0:" >&2
   nft list tables >&2 || true
   echo "DEBUG nft ruleset:" >&2
