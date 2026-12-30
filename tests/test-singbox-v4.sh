@@ -270,6 +270,27 @@ fi
 unset -f ip
 unset EGRESS_IPV4
 
+# Secondary IPv4 aliases are valid independent egress addresses and must not be discarded.
+EGRESS_IPV4=""
+EGRESS_SCRIPT="$tmp/egress-two-addresses.sh"
+EGRESS_SERVICE="$tmp/egress-two-addresses.service"
+ip() {
+  case "$*" in
+    "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\\n' ;;
+    "-o -4 addr show dev eth0 scope global")
+      printf '2: eth0 inet 198.51.100.10/24 scope global\\n3: eth0 inet 198.51.100.11/24 brd 198.51.100.255 scope global secondary\\n' ;;
+    "-o -4 addr show dev eth0")
+      printf '2: eth0 inet 198.51.100.10/24 scope global\\n3: eth0 inet 198.51.100.11/24 brd 198.51.100.255 scope global secondary\\n' ;;
+    "-4 rule show"|"-4 route show table all") : ;;
+    *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
+  esac
+}
+systemctl() { :; }
+prepare_egress 22080 2 >/dev/null
+grep -Fq 'ip -4 route replace default via 198.51.100.1 dev eth0 src 198.51.100.10 onlink table 4096' "$EGRESS_SCRIPT"
+grep -Fq 'ip -4 route replace default via 198.51.100.1 dev eth0 src 198.51.100.11 onlink table 4097' "$EGRESS_SCRIPT"
+unset -f ip systemctl
+
 # A second configuration may reuse marks explicitly owned by our prior script.
 EGRESS_IPV4=198.51.100.10
 EGRESS_SCRIPT="$tmp/egress-owned.sh"
