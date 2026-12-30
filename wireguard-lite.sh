@@ -580,6 +580,9 @@ select_existing_interface() {
 
 configure_ip_allocation_mode() {
     local current
+    wg_ip_pool_migrate_exclusive || {
+        echo "错误: 公网 IP 池存在跨接口重复占用；先清理重复记录后才能切换到独占模式"; return 1;
+    }
     current=$(wg_ip_pool_current_mode) || {
         echo "错误: IP 池模式异常；请检查是否存在历史 shared 模式或重复占用"; return 1;
     }
