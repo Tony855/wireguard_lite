@@ -250,6 +250,7 @@ rollback() {
     if (( rc != 0 )); then
         for mark in "${new_marks[@]}"; do
             ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
+            ip -6 rule del fwmark "$mark" prohibit priority "$((EGRESS_PRIORITY_BASE + 10000 + mark - EGRESS_MARK_BASE))" 2>/dev/null || true
             ip -6 route flush table "$mark" 2>/dev/null || true
         done
         if [[ -x "$previous_script" ]]; then
@@ -279,7 +280,9 @@ ROLLBACK
         done
         echo ')'
         for old_mark in "${old_marks[@]}"; do
+            old_prio=$((EGRESS_PRIORITY_BASE + 10000 + old_mark - EGRESS_MARK_BASE))
             echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
+            echo "ip -6 rule del fwmark $old_mark prohibit priority $old_prio 2>/dev/null || true"
             echo "ip -6 route flush table $old_mark 2>/dev/null || true"
         done
         for ((i=0; i<count; i++)); do
@@ -288,6 +291,8 @@ ROLLBACK
             addr=${EGRESS_ADDRS[i]}
             echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr ${route_onlink}table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
+            # Prevent marked packets from falling through to the main table.
+            echo "ip -6 rule add fwmark $mark prohibit priority $((EGRESS_PRIORITY_BASE + 10000 + i))"
         done
         echo 'trap - ERR'
         # Remove old tables no longer used only after every new rule is installed.
@@ -297,7 +302,9 @@ ROLLBACK
                 [[ "$old_mark" == "$((EGRESS_MARK_BASE + i))" ]] && still_used=true
             done
             if [[ "$still_used" != true ]]; then
+                old_prio=$((EGRESS_PRIORITY_BASE + 10000 + old_mark - EGRESS_MARK_BASE))
                 echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
+                echo "ip -6 rule del fwmark $old_mark prohibit priority $old_prio 2>/dev/null || true"
                 echo "ip -6 route flush table $old_mark 2>/dev/null || true"
             fi
         done
@@ -387,6 +394,7 @@ prepare_egress() {
     for ((i=0; i<count; i++)); do
         local candidate_mark=$((EGRESS_MARK_BASE + i))
         candidate_priority=$((EGRESS_PRIORITY_BASE + i))
+        local fail_closed_priority=$((EGRESS_PRIORITY_BASE + 10000 + i))
         mark_hex=$(printf '0x%x' "$candidate_mark")
         local is_owned=false
         for old_mark in "${old_marks[@]}"; do
@@ -406,6 +414,11 @@ prepare_egress() {
         if [[ "$is_owned" != true ]] &&
            grep -Eq "(^|[[:space:]])table[[:space:]]+$candidate_mark([[:space:]]|$)" <<< "$route_snapshot"; then
             log_error "IPv6 路由表 $candidate_mark 已包含其他服务的路由，拒绝复用"
+            return 1
+        fi
+        if grep -Eq "(^|[[:space:]])${fail_closed_priority}:" <<< "$rule_snapshot" &&
+           ! grep -Eq "^${fail_closed_priority}:[[:space:]].*fwmark[[:space:]]+($candidate_mark|$mark_hex)(/|[[:space:]]).*prohibit" <<< "$rule_snapshot"; then
+            log_error "IPv6 fail-closed 优先级 $fail_closed_priority 已被其他规则占用，拒绝覆盖"
             return 1
         fi
     done
@@ -444,6 +457,7 @@ cleanup_egress() {
     fi
     for mark in "${owned_marks[@]}"; do
         ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
+        ip -6 rule del fwmark "$mark" prohibit priority "$((EGRESS_PRIORITY_BASE + 10000 + mark - EGRESS_MARK_BASE))" 2>/dev/null || true
         ip -6 route flush table "$mark" 2>/dev/null || true
     done
     systemctl stop singbox-N-egress.service 2>/dev/null || true
