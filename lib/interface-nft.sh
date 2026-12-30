@@ -36,7 +36,7 @@ wg_nft_ensure_objects() {
     fi
 }
 
-wg_nft_apply() {
+wg_nft_apply() (
     local iface="$1" subnet="$2" public_ip="$3" ext_if="$4" table lock_fd lock_dir="${WG_NFT_LOCK_DIR:-/run/lock}"
     wg_nft_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
     command -v nft >/dev/null 2>&1 || return 127
@@ -56,7 +56,7 @@ add rule inet $table postrouting ip saddr $subnet oifname "$ext_if" snat to $pub
 NFT_RULES
 }
 
-wg_nft_remove() {
+wg_nft_remove() (
     local iface="$1" table lock_fd tables lock_dir="${WG_NFT_LOCK_DIR:-/run/lock}"
     table="$(wg_nft_table_name "$iface")" || return 2
     command -v nft >/dev/null 2>&1 || return 127
