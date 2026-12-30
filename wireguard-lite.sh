@@ -393,9 +393,16 @@ delete_client() {
         rm -f "$backup"; echo "错误: Peer 删除失败，已恢复原状态"; return 1
     fi
     if ! wg_iface_snat_flush_conntrack "$client_ip/32"; then
-        echo "警告: Peer 已删除，但 Conntrack 清理失败；客户端文件保留以便排查"
-        log "客户端 Conntrack 清理失败: $client_ip"
-        rm -f "$backup"; return 1
+        echo "警告: Conntrack 清理失败，正在恢复客户端 Peer"
+        if ! cp -p "$backup" "$CONFIG_DIR/$FIXED_IFACE.conf" ||
+           ! wg syncconf "$FIXED_IFACE" <(wg-quick strip "$FIXED_IFACE"); then
+            echo "严重错误: Conntrack 清理失败且 Peer 恢复失败；备份保留: $backup"
+            log "严重错误: 客户端删除后 Conntrack 清理失败且 Peer 恢复失败: $client_ip"
+            return 1
+        fi
+        rm -f "$backup"
+        echo "客户端 Peer 已恢复，客户端文件保持不变"
+        return 1
     fi
     rm -f "$backup" "$client_file" "$client_file.png"
     echo "客户端 $client_name 已删除，相关 Conntrack 会话已清理"
