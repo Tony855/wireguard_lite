@@ -562,20 +562,13 @@ generate_singbox_config() {
 # 5. 配置导出模块
 # ==========================================
 generate_config_files() {
-    local config_type="$1"
-    local start_port="$2"
-    local port_count="$3"
-    local uuid="$4"
-    local ws_path="$5"
-    local proxy_user="$6"
-    local proxy_pass="$7"
-    local timestamp
+    local config_type="$1" start_port="$2" port_count="$3"
+    local uuid="$4" ws_path="$5" proxy_user="$6" proxy_pass="$7"
+    local timestamp share_dir share_file
     timestamp=$(date +%Y%m%d_%H%M%S)
-    local i
-
-    local share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
+    share_dir="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
     mkdir -p "$share_dir"/{json,clients,qrcodes,import}
-    local share_file="$share_dir/${config_type}_config.txt"
+    share_file="$share_dir/${config_type}_config.txt"
 
     local user_uri="" pass_uri=""
     if [[ -n "$proxy_user" ]]; then
@@ -583,104 +576,124 @@ generate_config_files() {
         pass_uri=$(jq -nr --arg value "$proxy_pass" '$value | @uri')
     fi
 
-    echo "=== Sing-box ${config_type^^} 配置信息 ===" > "$share_file"
-    echo "生成时间: $(date)" >> "$share_file"
-    echo "协议类型: $config_type" >> "$share_file"
-    echo "起始端口: $start_port" >> "$share_file"
-    echo "结束端口: $((start_port + port_count - 1))" >> "$share_file"
-    echo "对外连接服务器 IPv4: $PUBLIC_IPV4" >> "$share_file"
-    echo "出站策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)" >> "$share_file"
-    echo "" >> "$share_file"
+    local v2rayn_file="$share_dir/clients/v2rayN_import.txt"
+    local shadowrocket_file="$share_dir/clients/Shadowrocket_import.txt"
+    local v2rayn_http_file="$share_dir/clients/v2rayN_HTTP_manual.txt"
+    local import_file="$share_dir/import/import_links.txt"
+    : > "$v2rayn_file"
+    : > "$shadowrocket_file"
+    : > "$import_file"
 
-    local tmp_v2rayn="$share_dir/clients/v2rayn_config.json"
-    local tmp_import="$share_dir/import/import_links.txt"
-    printf '{\n    "version": "1.0",\n    "remarks": "Sing-box IPv6 配置",\n    "servers": [\n' > "$tmp_v2rayn"
+    {
+        echo "=== Sing-box ${config_type^^} 配置信息 ==="
+        echo "生成时间: $(date)"
+        echo "协议类型: $config_type"
+        echo "起始端口: $start_port"
+        echo "结束端口: $((start_port + port_count - 1))"
+        echo "对外连接服务器 IPv4: $PUBLIC_IPV4"
+        echo "出站策略: $OUTBOUND_IP_VERSION ($OUTBOUND_DESC)"
+        echo
+    } > "$share_file"
+
+    if [[ "$config_type" == "http" ]]; then
+        {
+            echo "v2rayN 不提供通用 HTTP 分享链接导入；请在 v2rayN 中选择“添加 [HTTP]”并按下列信息逐个添加。"
+            echo
+            echo "服务器地址: $PUBLIC_IPV4"
+            echo "认证用户名: ${proxy_user:-（无认证）}"
+            echo "认证密码: ${proxy_user:+$proxy_pass}"
+            echo "端口范围: $start_port-$((start_port + port_count - 1))"
+            echo
+            echo "端口清单:"
+        } > "$v2rayn_http_file"
+    fi
 
     for ((i=0; i<port_count; i++)); do
-        local port=$((start_port + i))
-        local link=""
-        echo "=== 配置 $((i + 1)) ===" >> "$share_file"
-        echo "服务器: $PUBLIC_IPV4" >> "$share_file"
-        echo "端口: $port" >> "$share_file"
-        echo "出口IPv6: ${EGRESS_ADDRS[i]}" >> "$share_file"
+        local port=$((start_port + i)) link="" vmess_json="" vmess_base64=""
+        local remarks="Sing-box-IPv6-$port"
+        {
+            echo "=== 配置 $((i + 1)) ==="
+            echo "服务器: $PUBLIC_IPV4"
+            echo "端口: $port"
+            echo "出口IPv6: ${EGRESS_ADDRS[i]:-未提供}"
+        } >> "$share_file"
 
-        if [[ "$config_type" == "vmess" ]]; then
-            echo "协议: VMess + WebSocket" >> "$share_file"
-            echo "UUID: $uuid" >> "$share_file"
-            echo "WebSocket路径: $ws_path" >> "$share_file"
+        case "$config_type" in
+            vmess)
+                echo "协议: VMess + WebSocket" >> "$share_file"
+                echo "UUID: $uuid" >> "$share_file"
+                echo "WebSocket路径: $ws_path" >> "$share_file"
+                vmess_json=$(jq -cn --arg port "$port" --arg uuid "$uuid" --arg host "$PUBLIC_IPV4" --arg path "$ws_path" --arg remarks "$remarks" \
+                    '{v:"2",ps:$remarks,add:$host,port:$port,id:$uuid,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}')
+                vmess_base64=$(printf '%s' "$vmess_json" | base64 | tr -d '\r\n')
+                link="vmess://$vmess_base64"
+                printf '%s\n' "$link" >> "$v2rayn_file"
+                printf '%s\n' "$link" >> "$shadowrocket_file"
+                ;;
+            socks)
+                if [[ -n "$proxy_user" ]]; then
+                    echo "协议: SOCKS5（带认证）" >> "$share_file"
+                    echo "用户名: $proxy_user" >> "$share_file"
+                    echo "密码: $proxy_pass" >> "$share_file"
+                    link="socks5://$user_uri:$pass_uri@$PUBLIC_IPV4:$port#$remarks"
+                else
+                    echo "协议: SOCKS5（无认证）" >> "$share_file"
+                    link="socks5://$PUBLIC_IPV4:$port#$remarks"
+                fi
+                printf '%s\n' "$link" >> "$v2rayn_file"
+                printf '%s\n' "$link" >> "$shadowrocket_file"
+                ;;
+            http)
+                if [[ -n "$proxy_user" ]]; then
+                    echo "协议: HTTP代理（带认证）" >> "$share_file"
+                    echo "用户名: $proxy_user" >> "$share_file"
+                    echo "密码: $proxy_pass" >> "$share_file"
+                    link="http://$user_uri:$pass_uri@$PUBLIC_IPV4:$port#$remarks"
+                else
+                    echo "协议: HTTP代理（无认证）" >> "$share_file"
+                    link="http://$PUBLIC_IPV4:$port#$remarks"
+                fi
+                printf '%s\n' "$link" >> "$shadowrocket_file"
+                {
+                    printf '端口: %s\n' "$port"
+                    printf '类型: HTTP\n'
+                    printf '服务器: %s\n' "$PUBLIC_IPV4"
+                    printf '认证: %s\n' "${proxy_user:+启用}"
+                    if [[ -n "$proxy_user" ]]; then
+                        printf '用户名: %s\n密码: %s\n' "$proxy_user" "$proxy_pass"
+                    else
+                        printf '认证: 未启用\n'
+                    fi
+                    echo
+                } >> "$v2rayn_http_file"
+                ;;
+        esac
 
-            local vmess_json
-            vmess_json=$(jq -n --arg port "$port" --arg uuid "$uuid" --arg host "$PUBLIC_IPV4" --arg path "$ws_path" \
-                --arg remarks "Sing-box-IPv6-$port" \
-                '{v:"2",ps:$remarks,add:$host,port:$port,id:$uuid,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}')
-            local vmess_base64
-            vmess_base64=$(printf '%s' "$vmess_json" | base64 -w 0)
-            link="vmess://$vmess_base64"
-            echo "分享链接: $link" >> "$share_file"
-            echo "$link" >> "$tmp_import"
-
-            if [ "$i" -gt 0 ]; then echo "," >> "$tmp_v2rayn"; fi
-            local v2ray_entry
-            v2ray_entry=$(jq -n --arg address "$PUBLIC_IPV4" --argjson port "$port" --arg id "$uuid" --arg path "$ws_path" \
-                --arg remarks "Sing-box-IPv6-$port" \
-                '{address:$address,port:$port,id:$id,alterId:0,security:"auto",network:"ws",path:$path,remarks:$remarks}')
-            if (( i > 0 )); then printf ',\n' >> "$tmp_v2rayn"; fi
-            printf '%s\n' "$v2ray_entry" >> "$tmp_v2rayn"
-
-        elif [[ "$config_type" == "socks" ]]; then
-            if [[ -n "$proxy_user" ]]; then
-                echo "协议: SOCKS5 (带认证)" >> "$share_file"
-                echo "用户名: $proxy_user" >> "$share_file"
-                echo "密码: $proxy_pass" >> "$share_file"
-                link="socks5h://$user_uri:$pass_uri@$PUBLIC_IPV4:$port"
-            else
-                echo "协议: SOCKS5 (无认证)" >> "$share_file"
-                link="socks5h://$PUBLIC_IPV4:$port"
-            fi
-            echo "分享链接: $link" >> "$share_file"
-            echo "$link" >> "$tmp_import"
-
-        elif [[ "$config_type" == "http" ]]; then
-            if [[ -n "$proxy_user" ]]; then
-                echo "协议: HTTP代理 (带认证)" >> "$share_file"
-                echo "用户名: $proxy_user" >> "$share_file"
-                echo "密码: $proxy_pass" >> "$share_file"
-                link="http://$user_uri:$pass_uri@$PUBLIC_IPV4:$port"
-            else
-                echo "协议: HTTP代理 (无认证)" >> "$share_file"
-                link="http://$PUBLIC_IPV4:$port"
-            fi
-            echo "分享链接: $link" >> "$share_file"
-            echo "$link" >> "$tmp_import"
-        fi
-        echo "" >> "$share_file"
+        printf '%s\n' "$link" >> "$import_file"
+        {
+            echo "分享链接: $link"
+            echo
+        } >> "$share_file"
 
         if command -v qrencode >/dev/null 2>&1 && [[ -n "$link" ]]; then
-            local qr_file="$share_dir/qrcodes/${config_type}_${port}.png"
-            qrencode -s 6 -l H -o "$qr_file" "$link"
+            qrencode -s 6 -l H -o "$share_dir/qrcodes/${config_type}_$port.png" "$link"
         fi
     done
-    printf '    ]\n}\n' >> "$tmp_v2rayn"
 
-    cat <<EOF > "$share_dir/json/metadata.json"
-{
-    "protocol": "$config_type",
-    "timestamp": "$(date -Iseconds)",
-    "outbound_ip_version": "$OUTBOUND_IP_VERSION",
-    "ipv4_outbound_disabled": $OUTBOUND_IPV4_DISABLED,
-    "egress_dev": "$EGRESS_DEV",
-    "servers": [
-        {"port": $start_port, "count": $port_count}
-    ]
-}
-EOF
+    jq -n --arg protocol "$config_type" --arg timestamp "$(date -Iseconds)" \
+        --arg outbound "$OUTBOUND_IP_VERSION" --arg egress_dev "$EGRESS_DEV" \
+        --argjson ipv4_disabled "$OUTBOUND_IPV4_DISABLED" \
+        --argjson start_port "$start_port" --argjson count "$port_count" \
+        '{protocol:$protocol,timestamp:$timestamp,outbound_ip_version:$outbound,ipv4_outbound_disabled:$ipv4_disabled,egress_dev:$egress_dev,servers:[{port:$start_port,count:$count}]}' \
+        > "$share_dir/json/metadata.json"
 
-    echo -e "\033[32m=== 配置文件已生成 ===\033[0m"
-    echo -e "所有文件已保存至: \033[36m$share_dir\033[0m"
-    echo -e "  - 文本说明: \033[36m$share_file\033[0m"
-    echo -e "  - 二维码: \033[36m$share_dir/qrcodes/\033[0m"
-    echo -e "  - 导入链接: \033[36m$tmp_import\033[0m"
-    echo -e "  - v2rayN配置: \033[36m$tmp_v2rayn\033[0m"
+    echo -e "\\033[32m=== 客户端配置文件已生成 ===\\033[0m"
+    echo "所有文件已保存至: $share_dir"
+    echo "  - v2rayN 批量导入: $v2rayn_file"
+    echo "  - Shadowrocket 批量导入: $shadowrocket_file"
+    [[ "$config_type" != http ]] || echo "  - v2rayN HTTP 手动添加清单: $v2rayn_http_file"
+    echo "  - 通用分享链接: $import_file"
+    echo "  - 二维码目录: $share_dir/qrcodes/"
 }
 
 # ==========================================
