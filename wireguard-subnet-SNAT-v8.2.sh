@@ -1000,8 +1000,13 @@ record_reconcile_failure() {
     printf '%s\n' "reconcile command failed before a detailed failure reason was recorded; inspect wg-subnet-reconcile.service journal" > "$marker"
 }
 
+reconcile_recovery_impl() {
+    recover_interface_transactions || return 1
+    reconcile_impl 1
+}
+
 reconcile_cli() {
-    if with_lock "$LOCK_TIMEOUT_RECONCILE" reconcile_impl 1; then
+    if with_lock "$LOCK_TIMEOUT_RECONCILE" reconcile_recovery_impl; then
         return 0
     fi
     record_reconcile_failure "$STATE_DIR" || warn "无法写入 reconcile 失败标记: $STATE_DIR/reconcile_failed"
@@ -1429,6 +1434,7 @@ restore_new_interface_enable_state() {
 }
 
 create_interface_impl() {
+    recover_interface_transactions || return 1
     init_resources || return 1
     info "创建 WireGuard 接口"
 
@@ -1459,6 +1465,17 @@ create_interface_impl() {
     pub=$(printf '%s' "$priv" | wg pubkey) || { err "无法生成 WireGuard 公钥"; return 1; }
 
     config_file="${CONFIG_DIR}/${iface}.conf"
+    client_dir="$CLIENT_DIR/$iface"
+    mf=$(mapping_file "$iface")
+    local txn_root="$STATE_DIR/interface-transactions" txn_dir="$STATE_DIR/interface-transactions/$iface"
+    local active_before enabled_before client_dir_present=0
+    active_before=$(systemctl is-active "wg-quick@$iface" 2>/dev/null || true)
+    enabled_before=$(systemctl is-enabled "wg-quick@$iface" 2>/dev/null || true)
+    [ "$active_before" = active ] || active_before=inactive
+    [ "$enabled_before" = enabled ] || enabled_before=disabled
+    [ -d "$client_dir" ] && client_dir_present=1
+    [ ! -e "$txn_dir" ] || { err "接口 $iface 存在未完成事务，拒绝新建"; return 1; }
+    interface_txn_write "$txn_root" "$iface" create prepared "$active_before" "$enabled_before" 0 "$client_dir_present" || return 1
     config_tmp=$(mktemp "${CONFIG_DIR}/.${iface}.conf.XXXXXX") || return 1
     if ! cat > "$config_tmp" <<EOF
 # Managed-By: wg-subnet
@@ -1476,6 +1493,7 @@ EOF
     fi
     chmod 600 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
     mv -f "$config_tmp" "$config_file" || { rm -f "$config_tmp"; return 1; }
+    interface_txn_phase "$txn_root" "$iface" config_written || return 1
 
     # The config marker is a recovery source if the process stops before the
     # manifest update; record ownership only after the complete config exists.
@@ -1485,6 +1503,7 @@ EOF
         return 1
     }
 
+    interface_txn_phase "$txn_root" "$iface" manifest_written || return 1
     client_dir="${CLIENT_DIR}/${iface}"
     mf=$(mapping_file "$iface")
     if ! mkdir -p "$client_dir"; then
@@ -1501,8 +1520,9 @@ EOF
         mapping_created=1
     fi
 
+    interface_txn_phase "$txn_root" "$iface" mapping_written || return 1
     local service_enabled_before=0
-    systemctl is-enabled "wg-quick@${iface}" >/dev/null 2>&1 && service_enabled_before=1
+    [ "$enabled_before" = enabled ] && service_enabled_before=1
 
     local stage_started=$SECONDS
     info "创建阶段: 启动 WireGuard 接口"
@@ -1521,6 +1541,7 @@ EOF
         return 1
     fi
 
+    interface_txn_phase "$txn_root" "$iface" started || return 1
     info "创建阶段完成: WireGuard 接口启动，耗时 $((SECONDS - stage_started)) 秒"
     stage_started=$SECONDS
     info "创建阶段: 同步 nftables 规则"
@@ -1540,6 +1561,10 @@ EOF
         return 1
     fi
     info "创建阶段完成: nftables 同步，耗时 $((SECONDS - stage_started)) 秒"
+    interface_txn_phase "$txn_root" "$iface" reconciled || return 1
+    interface_txn_phase "$txn_root" "$iface" committed || return 1
+    rm -rf -- "$txn_dir" || return 1
+    sync -f "$txn_root" || return 1
     ok "接口 $iface 创建成功"
     info "  公钥: ${pub:0:24}..."
     info "  端口: $port"
@@ -1572,6 +1597,111 @@ restart_interface_impl() {
         return 1
     }
     ok "接口 $iface 已重启"
+}
+
+# Durable create/delete journal. Unknown or conflicting state is never guessed.
+interface_txn_write() {
+    local root="$1" iface="$2" operation="$3" phase="$4"
+    local active="$5" enabled="$6" mapping_present="$7" client_dir_present="$8"
+    local dir="$root/$iface"
+    mkdir -p "$dir" || return 1
+    chmod 700 "$dir" || return 1
+    {
+        printf 'version=1\niface=%s\noperation=%s\nphase=%s\n' "$iface" "$operation" "$phase"
+        printf 'active=%s\nenabled=%s\nmapping_present=%s\nclient_dir_present=%s\n' "$active" "$enabled" "$mapping_present" "$client_dir_present"
+    } | atomic_write_stdin "$dir/journal" || return 1
+    chmod 600 "$dir/journal" || return 1
+    sync -f "$dir"
+}
+interface_txn_value() {
+    local journal="$1" key="$2"
+    awk -F= -v key="$key" '$1 == key { sub(/^[^=]*=/, ""); print; found=1; exit } END { if (!found) exit 1 }' "$journal"
+}
+interface_txn_phase() {
+    local root="$1" iface="$2" phase="$3" journal="$root/$iface/journal"
+    [ -f "$journal" ] || return 1
+    interface_txn_write "$root" "$iface" \
+        "$(interface_txn_value "$journal" operation)" "$phase" \
+        "$(interface_txn_value "$journal" active)" \
+        "$(interface_txn_value "$journal" enabled)" \
+        "$(interface_txn_value "$journal" mapping_present)" \
+        "$(interface_txn_value "$journal" client_dir_present)"
+}
+recover_interface_transactions() {
+    local config_root="$CONFIG_DIR" state_root="$STATE_DIR"
+    [ "$#" -lt 1 ] || config_root="$1"
+    [ "$#" -lt 2 ] || state_root="$2"
+    local root="$state_root/interface-transactions" dir journal iface operation phase active enabled mapping_present client_dir_present
+    local config_file mapping_path client_dir staged_config staged_mapping
+    [ -d "$root" ] || return 0
+    for dir in "$root"/*; do
+        [ -d "$dir" ] || continue
+        journal="$dir/journal"
+        [ -f "$journal" ] || { err "接口事务日志缺失，拒绝自动清理: $dir"; return 1; }
+        iface=$(interface_txn_value "$journal" iface) || return 1
+        validate_iface "$iface" || return 1
+        [ "$(basename "$dir")" = "$iface" ] || return 1
+        [ "$(interface_txn_value "$journal" version)" = 1 ] || return 1
+        operation=$(interface_txn_value "$journal" operation) || return 1
+        phase=$(interface_txn_value "$journal" phase) || return 1
+        active=$(interface_txn_value "$journal" active) || return 1
+        enabled=$(interface_txn_value "$journal" enabled) || return 1
+        mapping_present=$(interface_txn_value "$journal" mapping_present) || return 1
+        client_dir_present=$(interface_txn_value "$journal" client_dir_present) || return 1
+        case "$operation" in create|delete) ;; *) err "接口事务操作无效: $journal"; return 1 ;; esac
+        case "$phase" in prepared|config_written|manifest_written|mapping_written|started|staged|ownership_removed|reconciled|committed) ;; *) err "接口事务阶段无效: $journal"; return 1 ;; esac
+        case "$active" in active|inactive) ;; *) return 1 ;; esac
+        case "$enabled" in enabled|disabled) ;; *) return 1 ;; esac
+        case "$mapping_present:$client_dir_present" in 0:0|0:1|1:0|1:1) ;; *) return 1 ;; esac
+        if [ "$phase" = committed ]; then
+            if [ "$operation" = delete ]; then rm -rf -- "$config_root/clients/$iface" || return 1; fi
+            rm -rf -- "$dir" || return 1
+            sync -f "$root" || return 1
+            continue
+        fi
+        config_file="$config_root/$iface.conf"
+        mapping_path="$config_root/route_mappings_$iface.json"
+        client_dir="$config_root/clients/$iface"
+        staged_config="$dir/interface.conf"
+        staged_mapping="$dir/route_mappings.json"
+        if [ "$operation" = create ]; then
+            systemctl stop "wg-quick@$iface" >/dev/null 2>&1 || true
+            if systemctl is-active --quiet "wg-quick@$iface" 2>/dev/null || iface_link_exists "$iface"; then
+                err "创建事务恢复无法确认接口已停止，保留日志: $iface"; return 1
+            fi
+            if [ -e "$config_file" ]; then
+                grep -qx '# Managed-By: wg-subnet' "$config_file" || { err "创建事务目标配置不属于本工具，拒绝删除: $config_file"; return 1; }
+                rm -f -- "$config_file" || return 1
+            fi
+            if [ "$mapping_present" = 0 ]; then rm -f -- "$mapping_path" || return 1; fi
+            if [ "$client_dir_present" = 0 ]; then rm -rf -- "$client_dir" || return 1; fi
+            forget_managed_interface "$iface" "$state_root" || return 1
+        else
+            if [ -e "$staged_config" ]; then
+                [ ! -e "$config_file" ] || { err "删除事务恢复目标配置已存在，拒绝覆盖: $config_file"; return 1; }
+                mv -- "$staged_config" "$config_file" || return 1
+            elif [ ! -f "$config_file" ]; then
+                err "删除事务配置在原位置和暂存位置均不存在: $iface"; return 1
+            fi
+            if [ -e "$staged_mapping" ]; then
+                [ ! -e "$mapping_path" ] || { err "删除事务恢复目标映射已存在，拒绝覆盖: $mapping_path"; return 1; }
+                mv -- "$staged_mapping" "$mapping_path" || return 1
+            elif [ "$mapping_present" = 1 ] && [ ! -f "$mapping_path" ]; then
+                err "删除事务映射在原位置和暂存位置均不存在: $iface"; return 1
+            fi
+            record_managed_interface "$iface" "$state_root" || return 1
+            restore_deleted_interface_state "$iface" "$active" "$enabled" || { err "删除事务 systemd 状态恢复失败: $iface"; return 1; }
+            reconcile_impl 1 || { err "删除事务恢复后 nftables reconcile 失败: $iface"; return 1; }
+        fi
+        if [ "$enabled" = enabled ]; then
+            systemctl enable "wg-quick@$iface" >/dev/null 2>&1 || return 1
+        else
+            systemctl disable "wg-quick@$iface" >/dev/null 2>&1 || return 1
+        fi
+        rm -rf -- "$dir" || return 1
+        sync -f "$root" || return 1
+    done
+    return 0
 }
 
 restore_deleted_interface_state() {
@@ -1615,7 +1745,10 @@ restore_deleted_interface_files() {
 }
 
 delete_interface_impl() {
-    local iface mf staged_mapping="" staged_config="" wan active_before enabled_before
+    recover_interface_transactions || return 1
+    local iface mf wan active_before enabled_before mapping_present=0
+    local txn_root="$STATE_DIR/interface-transactions" txn_dir="$STATE_DIR/interface-transactions/$iface"
+    local staged_config staged_mapping=""
     iface=$(select_interface) || return $?
     is_managed_interface "$iface" || {
         err "接口 $iface 不属于本脚本管理，拒绝删除其配置和网络设备"
@@ -1623,99 +1756,45 @@ delete_interface_impl() {
     }
     read -rp "确认删除接口 $iface？(y/N) " c || return 1
     [[ "$c" =~ ^[Yy]$ ]] || return 0
-
     wan=$(get_wan_iface)
-    [ -n "$wan" ] || {
-        err "WAN 不可用，拒绝删除接口以免留下旧 nftables 规则"
-        return 1
-    }
+    [ -n "$wan" ] || { err "WAN 不可用，拒绝删除接口以免留下旧 nftables 规则"; return 1; }
     mf=$(mapping_file "$iface")
-    active_before=$(systemctl is-active "wg-quick@${iface}" 2>/dev/null || true)
-    enabled_before=$(systemctl is-enabled "wg-quick@${iface}" 2>/dev/null || true)
+    active_before=$(systemctl is-active "wg-quick@$iface" 2>/dev/null || true)
+    enabled_before=$(systemctl is-enabled "wg-quick@$iface" 2>/dev/null || true)
     [ "$active_before" = active ] || active_before=inactive
     [ "$enabled_before" = enabled ] || enabled_before=disabled
+    [ -f "$mf" ] && mapping_present=1
+    [ ! -e "$txn_dir" ] || { err "接口 $iface 存在未完成事务，拒绝删除"; return 1; }
+    interface_txn_write "$txn_root" "$iface" delete prepared "$active_before" "$enabled_before" "$mapping_present" 1 || return 1
     stop_managed_interface "$iface" || return 1
-
-    if ! systemctl disable "wg-quick@${iface}" >/dev/null 2>&1; then
-        err "无法禁用接口自启动，按删除前状态恢复接口: $iface"
-        restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "接口原 active/enabled 状态恢复失败: $iface"
+    if ! systemctl disable "wg-quick@$iface" >/dev/null 2>&1; then
+        err "无法禁用接口自启动，删除事务保留并将在下次恢复时回滚: $iface"
         return 1
     fi
-
-    staged_config=$(mktemp "${CONFIG_DIR}/.${iface}.conf.delete.XXXXXX") || {
-        restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "接口原状态恢复失败: $iface"
-        return 1
-    }
-    rm -f "$staged_config"
-    if ! mv "${CONFIG_DIR}/${iface}.conf" "$staged_config"; then
-        rm -f "$staged_config"
-        restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "暂存失败后接口原状态恢复失败: $iface"
-        err "暂存接口配置失败，未删除配置"
+    mkdir -p "$txn_dir" || return 1
+    staged_config="$txn_dir/interface.conf"
+    if ! mv "$CONFIG_DIR/$iface.conf" "$staged_config"; then
+        err "暂存接口配置失败，事务日志保留: $iface"
         return 1
     fi
-
-    if [ -f "$mf" ]; then
-        staged_mapping=$(mktemp "${mf}.delete.XXXXXX") || {
-            mv "$staged_config" "${CONFIG_DIR}/${iface}.conf" || {
-                err "映射暂存准备失败且配置恢复失败；接口保持停止: $iface"
-                return 1
-            }
-            restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "映射暂存准备失败后接口原状态恢复失败: $iface"
-            return 1
-        }
-        rm -f "$staged_mapping"
+    interface_txn_phase "$txn_root" "$iface" staged || return 1
+    if [ "$mapping_present" = 1 ]; then
+        staged_mapping="$txn_dir/route_mappings.json"
         if ! mv "$mf" "$staged_mapping"; then
-            rm -f "$staged_mapping"
-            if restore_deleted_interface_files "$iface" "$staged_config" "" "$mf"; then
-                restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "映射暂存失败后接口原状态恢复失败: $iface"
-            else
-                err "映射暂存失败且配置恢复不完整；接口保持停止: $iface"
-            fi
-            err "暂存接口映射失败，未删除配置"
+            err "暂存接口映射失败，事务日志保留: $iface"
             return 1
         fi
+        interface_txn_phase "$txn_root" "$iface" staged || return 1
     fi
-
-    # Remove ownership before reconcile because the staged config is absent.
-    # If the manifest update fails after rename, restore files and ownership
-    # before attempting to restart the interface.
-    if ! forget_managed_interface "$iface"; then
-        if restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"; then
-            record_managed_interface "$iface" || {
-                err "接口文件已恢复但所有权记录恢复失败；接口保持停止: $iface"
-                return 1
-            }
-            restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "所有权清理失败回滚后原 active/enabled 状态恢复失败: $iface"
-        else
-            record_managed_interface "$iface" || err "接口删除中止且所有权记录恢复失败: $iface"
-            err "所有权清理失败且接口文件恢复不完整；接口保持停止: $iface"
-        fi
-        err "无法清理接口所有权记录，已中止删除: $iface"
-        return 1
-    fi
-
-    if ! reconcile_impl 1; then
-        if restore_deleted_interface_files "$iface" "$staged_config" "$staged_mapping" "$mf"; then
-            if record_managed_interface "$iface"; then
-                restore_deleted_interface_state "$iface" "$active_before" "$enabled_before" || err "接口删除回滚后原 active/enabled 状态恢复失败: $iface"
-                reconcile_impl 1 || warn "接口删除回滚后 nftables 规则重建失败"
-            else
-                err "接口配置已恢复但所有权记录恢复失败；接口保持停止: $iface"
-            fi
-        else
-            record_managed_interface "$iface" || err "接口删除回滚不完整且所有权记录恢复失败: $iface"
-            err "接口删除回滚不完整；保留暂存文件及所有权记录，接口保持停止"
-        fi
-        err "nftables 规则同步失败，已尝试恢复接口配置；请检查暂存文件并修复 WAN/映射后重试"
-        return 1
-    fi
-
-    [ -n "$staged_mapping" ] && rm -f "$staged_mapping"
-    rm -f "$staged_config"
-    rm -rf "${CLIENT_DIR}/${iface}"
+    forget_managed_interface "$iface" || { err "移除接口所有权失败，事务日志保留: $iface"; return 1; }
+    interface_txn_phase "$txn_root" "$iface" ownership_removed || return 1
+    reconcile_impl 1 || { err "nftables 同步失败，删除事务已保留；下次恢复将还原接口: $iface"; return 1; }
+    interface_txn_phase "$txn_root" "$iface" reconciled || return 1
+    interface_txn_phase "$txn_root" "$iface" committed || return 1
+    rm -rf -- "$CLIENT_DIR/$iface" "$txn_dir" || return 1
+    sync -f "$txn_root" || return 1
     ok "接口 $iface 已删除，nftables 规则已同步"
 }
-
 #-------------------------------------------------------------------------------
 # 添加客户端
 #-------------------------------------------------------------------------------
