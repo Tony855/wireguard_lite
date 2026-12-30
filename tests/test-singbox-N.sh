@@ -57,7 +57,7 @@ generate_singbox_config http 21600 1 "" "" "mode-user" "mode-pass"
 jq -e '
   ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==0 and
   ([.outbounds[] | select((.tag // "") | startswith("EGRESS-")) |
-    .domain_resolver.strategy] | length==2 and all(.=="prefer_ipv6")) and
+    .domain_resolver.strategy] | length==3 and all(.=="prefer_ipv6")) and
   .dns.strategy=="prefer_ipv6" and
   .route.default_domain_resolver.strategy=="prefer_ipv6" and
   ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] |
@@ -73,7 +73,7 @@ generate_singbox_config socks 21700 1 "" "" "mode-user" "mode-pass"
 jq -e '
   ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==1 and
   ([.outbounds[] | select((.tag // "") | startswith("EGRESS-")) |
-    .domain_resolver.strategy] | length==3 and all(.=="ipv6_only")) and
+    .domain_resolver.strategy] | length==4 and all(.=="ipv6_only")) and
   .dns.strategy=="ipv6_only" and
   .route.default_domain_resolver.strategy=="ipv6_only" and
   ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] |
