@@ -43,4 +43,23 @@ wg_iface_snat_remove wg0 10.20.0.0/24 203.0.113.10 eth0
 [[ "$(wc -l < "$STATE")" -eq 3 ]]
 grep -q '203.0.113.11' "$STATE"
 ! grep -q '203.0.113.10' "$STATE"
+
+# Persisted hooks must be idempotent and replace legacy MASQUERADE hooks.
+CONF="$TMP/wg0.conf"
+cat > "$CONF" <<'CONF_EOF'
+[Interface]
+Address = 10.20.0.1/24
+PrivateKey = test
+ListenPort = 51820
+PreUp = iptables -t nat -A POSTROUTING -s 10.20.0.0/24 -o eth0 -j MASQUERADE
+PreDown = iptables -t nat -D POSTROUTING -s 10.20.0.0/24 -o eth0 -j MASQUERADE
+CONF_EOF
+wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0
+wg_iface_snat_configure_config "$CONF" wg0 10.20.0.0/24 203.0.113.10 eth0
+[[ "$(grep -c '^# WG_INTERFACE_SNAT ' "$CONF")" -eq 1 ]]
+[[ "$(grep -c '^PostUp = ' "$CONF")" -eq 3 ]]
+[[ "$(grep -c '^PreDown = ' "$CONF")" -eq 3 ]]
+grep -q -- '--to-source 203.0.113.10' "$CONF"
+! grep -q 'MASQUERADE' "$CONF"
+
 echo "interface SNAT and conntrack rule tests passed"
