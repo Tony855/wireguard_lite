@@ -149,7 +149,7 @@ if wg_iface_snat_ensure_public_ip 203.0.113.21 eth0 "$OWN"; then
 fi
 [[ "$(cat "$OWN")" == "eth0 203.0.113.20" ]]
 # An address present without a matching ownership record must not be adopted.
-printf 'eth1 203.0.113.22\n' >> "$IP_STATE"
+ip address add 203.0.113.22/32 dev eth1
 if wg_iface_snat_ensure_public_ip 203.0.113.22 eth1 "$TMP/ownership/unowned"; then
   echo "expected unowned existing address to fail" >&2; exit 1
 fi
