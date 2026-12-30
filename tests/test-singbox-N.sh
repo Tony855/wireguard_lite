@@ -313,4 +313,47 @@ grep -Fq 'ss_output=$(ss -H -lntup' "$ROOT/singbox-N.sh"
 grep -Fq 'rule_snapshot=$(ip -6 rule show' "$ROOT/singbox-N.sh"
 grep -Fq '拒绝复用出口' "$ROOT/singbox-N.sh"
 
+
+# Return-path contract: sing-box terminates each client flow and owns a separate
+# outbound socket. The per-inbound route selects exactly one marked outbound;
+# replies are received on that same socket and forwarded to the client session.
+# Do not add reverse-direction fwmark rules or kernel DNAT/forwarding rules.
+rm -f "$CONFIG_FILE"
+for protocol in socks http vmess; do
+  if [[ "$protocol" == vmess ]]; then
+    generate_singbox_config vmess 26000 2 "11111111-1111-4111-8111-111111111111" "/ws" "" ""
+  else
+    generate_singbox_config "$protocol" 26000 2 "" "" "return-user" "return-pass"
+  fi
+  jq -e --arg p "$protocol" '
+    ([.inbounds[] | select(.listen_port==26000 or .listen_port==26001)] | length)==2 and
+    ([.route.rules[] | select(.inbound!=null and (.inbound|length)==1)] | length)==2 and
+    all(.route.rules[] | select(.inbound!=null);
+      . as $rule |
+      ($rule.inbound[0] | split("-")[-1]) as $port |
+      $rule.outbound == ("EGRESS-"+$port)) and
+    ([.outbounds[] | select(.tag=="EGRESS-26000" or .tag=="EGRESS-26001") |
+      .routing_mark] | unique | length)==2
+  ' "$CONFIG_FILE" >/dev/null
+done
+
+# The kernel return path is source-address symmetric per established sing-box
+# outbound socket: each isolated table advertises its own IPv6 src address.
+# There must be no reverse mark rule; the same outbound socket receives replies.
+EGRESS_SCRIPT="$tmp/return-path-egress.sh"
+EGRESS_MARK_BASE=4096
+EGRESS_PRIORITY_BASE=1000
+EGRESS_GW=2001:db8::1
+EGRESS_DEV=eth0
+EGRESS_ADDRS=("2001:db8::10" "2001:db8::11")
+write_egress_script 2
+grep -Fq 'ip -6 route replace default via 2001:db8::1 dev eth0 src 2001:db8::10 onlink table 4096' "$EGRESS_SCRIPT"
+grep -Fq 'ip -6 route replace default via 2001:db8::1 dev eth0 src 2001:db8::11 onlink table 4097' "$EGRESS_SCRIPT"
+[[ "$(grep -c 'ip -6 rule add fwmark' "$EGRESS_SCRIPT")" -eq 2 ]]
+! grep -Eq 'ip -6 rule add .*from|ip -6 rule add .*iif|reverse|return' "$EGRESS_SCRIPT"
+
+# A failed route application must not silently fall back to another port's
+# source address; the existing generated-script rollback test above covers
+# restoration of the previous policy script after an injected apply failure.
+
 echo "singbox-N config generation, client exports, and hardening tests passed."
