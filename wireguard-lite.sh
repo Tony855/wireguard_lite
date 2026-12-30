@@ -100,7 +100,7 @@ rollback_ip_allocation() {
 # 核心功能
 # ========================
 generate_client_ip() {
-    local prefix="\${SUBNET%.*}" candidate
+    local prefix="${SUBNET%.*}" candidate
     local -A used=()
     [[ "$SUBNET" =~ ^([0-9]{1,3}\.){3}0/24$ ]] || return 1
     while IFS= read -r candidate; do
@@ -111,7 +111,7 @@ generate_client_ip() {
     }' "$CONFIG_DIR/$FIXED_IFACE.conf" 2>/dev/null)
     for ((i=2; i<=254; i++)); do
         candidate="$prefix.$i"
-        if [[ -z "\${used[$candidate]+x}" ]]; then
+        if [[ -z "${used[$candidate]+x}" ]]; then
             printf '%s\n' "$candidate"
             return 0
         fi
@@ -139,7 +139,7 @@ create_interface() {
     exec {lock_fd}>"$CONFIG_DIR/.wireguard-lite-create.lock" || return 1
     flock -x "$lock_fd" || return 1
     read -r -p "输入新接口名称（默认 wg0）: " requested_iface
-    FIXED_IFACE=\${requested_iface:-wg0}
+    FIXED_IFACE=${requested_iface:-wg0}
     if ! wg_ip_pool_validate_interface "$FIXED_IFACE"; then
         echo "错误: 接口名称无效"; return 1
     fi
@@ -147,18 +147,18 @@ create_interface() {
         echo "错误: 接口 $FIXED_IFACE 已存在"; return 1;
     }
     read -r -p "输入接口子网（默认 10.199.199.0/24，仅支持 /24）: " requested_subnet
-    SUBNET=\${requested_subnet:-10.199.199.0/24}
-    if [[ ! "$SUBNET" =~ ^([0-9]{1,3}\.){3}0/24$ ]] || ! wg_ip_pool_validate_ipv4 "\${SUBNET%/*}"; then
+    SUBNET=${requested_subnet:-10.199.199.0/24}
+    if [[ ! "$SUBNET" =~ ^([0-9]{1,3}\.){3}0/24$ ]] || ! wg_ip_pool_validate_ipv4 "${SUBNET%/*}"; then
         echo "错误: 子网格式无效，目前仅支持有效 IPv4 /24"; return 1
     fi
     for config_file in "$CONFIG_DIR"/*.conf; do
         [[ -f "$config_file" ]] || continue
-        subnet_file="\${config_file%.conf}.subnet"
+        subnet_file="${config_file%.conf}.subnet"
         if [[ -s "$subnet_file" ]]; then
             existing_subnet=$(cat "$subnet_file")
         else
             existing_address=$(awk -F'[[:space:]]*=[[:space:]]*' '/^[[:space:]]*Address[[:space:]]*=/ {print $2; exit}' "$config_file")
-            if [[ "$existing_address" == */24 ]]; then existing_subnet="\${existing_address%.*}.0/24"; else existing_subnet=""; fi
+            if [[ "$existing_address" == */24 ]]; then existing_subnet="${existing_address%.*}.0/24"; else existing_subnet=""; fi
         fi
         [[ "$existing_subnet" != "$SUBNET" ]] || {
             echo "错误: 子网 $SUBNET 已被其他接口使用"; return 1;
@@ -192,7 +192,7 @@ create_interface() {
     }
     cat > "$conf_tmp" <<EOF
 [Interface]
-Address = \${SUBNET%.*}.1/24
+Address = ${SUBNET%.*}.1/24
 PrivateKey = $server_private
 ListenPort = $port
 # WG_INTERFACE_SNAT iface=$FIXED_IFACE public_ip=$public_ip ext_if=$ext_if subnet=$SUBNET
@@ -210,10 +210,10 @@ EOF
         rollback_ip_allocation "$public_ip" || :; return 1
     fi
     printf '%s\n' "$SUBNET" > "$CONFIG_DIR/$FIXED_IFACE.subnet"
-    printf '%s\n' "$public_ip" > "$CONFIG_DIR/\${FIXED_IFACE}_public_ip"
+    printf '%s\n' "$public_ip" > "$CONFIG_DIR/${FIXED_IFACE}_public_ip"
     printf '%s\n' "$ext_if" > "$CONFIG_DIR/$FIXED_IFACE.ext_if"
     : > "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
-    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
     if systemctl enable --now "wg-quick@$FIXED_IFACE" && wg_iface_snat_apply "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if"; then
         echo "接口 $FIXED_IFACE 创建成功"
         echo "公网出口 IP: $public_ip"
@@ -225,7 +225,7 @@ EOF
     wg_iface_snat_remove "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || :
     wg_iface_snat_flush_conntrack "$SUBNET" || :
     systemctl disable "wg-quick@$FIXED_IFACE" 2>/dev/null || :
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
     wg_iface_snat_release_public_ip "$owned_file" || :
     rollback_ip_allocation "$public_ip" || :
     echo "错误: 接口启动或 SNAT/Conntrack 初始化失败，已回滚"
@@ -246,7 +246,7 @@ add_client() {
     local count=0
     for f in "$client_dir"/*.conf; do [[ -f "$f" ]] && ((count+=1)); done
     read -r -p "输入客户端名称（默认 client$((count+1))）: " client_name
-    client_name=\${client_name:-client$((count+1))}
+    client_name=${client_name:-client$((count+1))}
     wg_client_snat_validate_client_name "$client_name" || { echo "错误: 客户端名称无效"; return 1; }
     client_file="$client_dir/$client_name.conf"
     [[ ! -e "$client_file" && ! -e "$client_file.png" ]] || { echo "错误: 客户端文件已存在"; return 1; }
@@ -269,12 +269,12 @@ EOF
     client_stage=$(mktemp "$client_dir/.$client_name.conf.XXXXXX") || { rm -f "$backup" "$tmp_conf"; return 1; }
     png_stage="$client_stage.png"
     read -r -p "输入客户端 DNS（默认 8.8.8.8,9.9.9.9）: " client_dns
-    client_dns=\${client_dns:-8.8.8.8,9.9.9.9}
+    client_dns=${client_dns:-8.8.8.8,9.9.9.9}
     server_private=$(awk -F' = ' '/^PrivateKey[[:space:]]*=/ {print $2; exit}' "$backup")
     server_public=$(printf '%s' "$server_private" | wg pubkey) || { rm -f "$backup" "$tmp_conf" "$client_stage"; return 1; }
     server_port=$(awk -F' = ' '/^ListenPort[[:space:]]*=/ {print $2; exit}' "$backup")
     local endpoint_ip
-    endpoint_ip=$(cat "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" 2>/dev/null)
+    endpoint_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     if [[ -z "$server_port" || -z "$endpoint_ip" ]] || ! cat > "$client_stage" <<EOF
 [Interface]
 PrivateKey = $client_private
@@ -390,12 +390,12 @@ delete_interface() {
     [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     exec {lock_fd}>"$CONFIG_DIR/$FIXED_IFACE.lock" || return 1
     flock -x "$lock_fd" || return 1
-    public_ip=$(cat "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" 2>/dev/null)
+    public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     ext_if=$(cat "$CONFIG_DIR/$FIXED_IFACE.ext_if" 2>/dev/null)
     [[ -n "$public_ip" && -n "$ext_if" && -s "$CONFIG_DIR/$FIXED_IFACE.subnet" ]] || {
         echo "错误: 接口公网 IP/出口/子网元数据缺失，拒绝自动删除"; return 1;
     }
-    [[ -f "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed" || -f "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" ]] || {
+    [[ -f "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed" || -f "$CONFIG_DIR/${FIXED_IFACE}_public_ip" ]] || {
         echo "错误: 不是 WireGuard Lite 管理的接口"; return 1;
     }
     SUBNET=$(cat "$CONFIG_DIR/$FIXED_IFACE.subnet")
@@ -426,7 +426,7 @@ delete_interface() {
             }
         done < "$used_file"
     fi
-    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    rm -f "$CONFIG_DIR/$FIXED_IFACE.conf" "$CONFIG_DIR/$FIXED_IFACE.subnet" "$CONFIG_DIR/${FIXED_IFACE}_public_ip" "$CONFIG_DIR/$FIXED_IFACE.ext_if" "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
     rm -rf "$CLIENT_DIR/$FIXED_IFACE" "$IP_POOL_DIR/$FIXED_IFACE"
     echo "接口 $FIXED_IFACE 已安全删除"
     log "接口删除成功: $FIXED_IFACE"
@@ -435,7 +435,7 @@ delete_interface() {
 # 重启接口（优化版）
 restart_interface() {
     local public_ip ext_if
-    public_ip=$(cat "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" 2>/dev/null)
+    public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     ext_if=$(cat "$CONFIG_DIR/$FIXED_IFACE.ext_if" 2>/dev/null)
     [[ -n "$public_ip" && -n "$ext_if" && -s "$CONFIG_DIR/$FIXED_IFACE.subnet" ]] || {
         echo "错误: 接口 SNAT 元数据缺失"; return 1;
@@ -460,10 +460,10 @@ uninstall_wireguard() {
     [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     for file in "$CONFIG_DIR"/*.conf; do
         [[ -f "$file" ]] || continue
-        iface="\${file##*/}"; iface="\${iface%.conf}"
-        [[ -f "$CONFIG_DIR/$iface.wg-lite-managed" || -f "$CONFIG_DIR/\${iface}_public_ip" ]] || continue
+        iface="${file##*/}"; iface="${iface%.conf}"
+        [[ -f "$CONFIG_DIR/$iface.wg-lite-managed" || -f "$CONFIG_DIR/${iface}_public_ip" ]] || continue
         FIXED_IFACE="$iface"
-        public_ip=$(cat "$CONFIG_DIR/\${iface}_public_ip" 2>/dev/null)
+        public_ip=$(cat "$CONFIG_DIR/${iface}_public_ip" 2>/dev/null)
         ext_if=$(cat "$CONFIG_DIR/$iface.ext_if" 2>/dev/null)
         subnet=$(cat "$CONFIG_DIR/$iface.subnet" 2>/dev/null)
         [[ -n "$public_ip" && -n "$ext_if" && -n "$subnet" ]] || {
@@ -482,7 +482,7 @@ uninstall_wireguard() {
                 wg_ip_pool_release "$iface" "$used_ip" || { echo "错误: $iface IP $used_ip 释放失败"; return 1; }
             done < "$used_file"
         fi
-        rm -f "$CONFIG_DIR/$iface.conf" "$CONFIG_DIR/$iface.subnet" "$CONFIG_DIR/\${iface}_public_ip" "$CONFIG_DIR/$iface.ext_if" "$CONFIG_DIR/$iface.wg-lite-managed"
+        rm -f "$CONFIG_DIR/$iface.conf" "$CONFIG_DIR/$iface.subnet" "$CONFIG_DIR/${iface}_public_ip" "$CONFIG_DIR/$iface.ext_if" "$CONFIG_DIR/$iface.wg-lite-managed"
         rm -rf "$CLIENT_DIR/$iface" "$IP_POOL_DIR/$iface"
     done
     echo "WireGuard Lite 管理的接口和专属网络规则已卸载。"
@@ -495,7 +495,7 @@ uninstall_wireguard() {
 # ========================
 migrate_interface_snat() {
     local config="$CONFIG_DIR/$FIXED_IFACE.conf" public_ip ext_if marker client_ip nat_ip client_iface status
-    public_ip=$(cat "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" 2>/dev/null)
+    public_ip=$(cat "$CONFIG_DIR/${FIXED_IFACE}_public_ip" 2>/dev/null)
     ext_if=$(cat "$CONFIG_DIR/$FIXED_IFACE.ext_if" 2>/dev/null)
     [[ -n "$public_ip" ]] || { echo "错误: 接口公网 IP 元数据缺失"; return 1; }
     [[ -n "$ext_if" ]] || {
@@ -555,25 +555,25 @@ select_existing_interface() {
     local file choice address host prefix
     for file in "$CONFIG_DIR"/*.conf; do
         [[ -f "$file" ]] || continue
-        local iface="\${file##*/}"; iface="\${iface%.conf}"
-        [[ -f "$CONFIG_DIR/$iface.wg-lite-managed" || -f "$CONFIG_DIR/\${iface}_public_ip" ]] || continue
+        local iface="${file##*/}"; iface="${iface%.conf}"
+        [[ -f "$CONFIG_DIR/$iface.wg-lite-managed" || -f "$CONFIG_DIR/${iface}_public_ip" ]] || continue
         interfaces+=("$iface")
     done
-    [[ "\${#interfaces[@]}" -gt 0 ]] || { echo "错误: 没有 WireGuard Lite 管理的接口"; return 1; }
+    [[ "${#interfaces[@]}" -gt 0 ]] || { echo "错误: 没有 WireGuard Lite 管理的接口"; return 1; }
     echo "可用 WireGuard Lite 接口:"
-    for ((i=0; i<\${#interfaces[@]}; i++)); do printf '%d) %s\n' "$((i+1))" "\${interfaces[$i]}"; done
+    for ((i=0; i<${#interfaces[@]}; i++)); do printf '%d) %s\n' "$((i+1))" "${interfaces[$i]}"; done
     read -r -p "选择接口编号: " choice
-    [[ "$choice" =~ ^[0-9]+$ && "$choice" -ge 1 && "$choice" -le "\${#interfaces[@]}" ]] || {
+    [[ "$choice" =~ ^[0-9]+$ && "$choice" -ge 1 && "$choice" -le "${#interfaces[@]}" ]] || {
         echo "错误: 接口选择无效"; return 1;
     }
-    FIXED_IFACE="\${interfaces[$((choice-1))]}"
+    FIXED_IFACE="${interfaces[$((choice-1))]}"
     if [[ -s "$CONFIG_DIR/$FIXED_IFACE.subnet" ]]; then
         SUBNET=$(cat "$CONFIG_DIR/$FIXED_IFACE.subnet")
     else
         address=$(awk -F'[[:space:]]*=[[:space:]]*' '/^[[:space:]]*Address[[:space:]]*=/ {print $2; exit}' "$CONFIG_DIR/$FIXED_IFACE.conf")
-        host="\${address%%/*}"; prefix="\${address##*/}"
+        host="${address%%/*}"; prefix="${address##*/}"
         [[ "$prefix" == 24 && "$host" == *.* ]] || { echo "错误: 无法确定接口子网"; return 1; }
-        SUBNET="\${host%.*}.0/24"
+        SUBNET="${host%.*}.0/24"
     fi
     migrate_interface_snat || return 1;
 }
@@ -592,7 +592,7 @@ configure_ip_allocation_mode() {
 main_menu() {
     PS3='请选择操作: '
     options=("安装依赖" "创建接口" "添加客户端" "删除客户端" "重启接口" "删除接口" "公网IP分配模式" "完全卸载" "退出")
-    select opt in "\${options[@]}"; do
+    select opt in "${options[@]}"; do
         case "$opt" in
             "安装依赖") install_dependencies ;;
             "创建接口") create_interface ;;
