@@ -24,10 +24,14 @@ wg_nft_ensure_objects() {
     if ! nft list table inet "$table" >/dev/null 2>&1; then
         nft add table inet "$table" || return 1
     fi
-    if ! nft list chain inet "$table" forward >/dev/null 2>&1; then
+    if nft list chain inet "$table" forward 2>/dev/null | grep -q 'hook forward'; then
+        :
+    else
         nft add chain inet "$table" forward '{ type filter hook forward priority filter; policy accept; }' || return 1
     fi
-    if ! nft list chain inet "$table" postrouting >/dev/null 2>&1; then
+    if nft list chain inet "$table" postrouting 2>/dev/null | grep -q 'hook postrouting'; then
+        :
+    else
         nft add chain inet "$table" postrouting '{ type nat hook postrouting priority srcnat; policy accept; }' || return 1
     fi
 }
@@ -107,8 +111,8 @@ mkdir -p /run/lock
 exec 9>"/run/lock/$table.lock"
 flock -x 9
 nft list table inet "$table" >/dev/null 2>&1 || nft add table inet "$table"
-nft list chain inet "$table" forward >/dev/null 2>&1 || nft add chain inet "$table" forward '{ type filter hook forward priority filter; policy accept; }'
-nft list chain inet "$table" postrouting >/dev/null 2>&1 || nft add chain inet "$table" postrouting '{ type nat hook postrouting priority srcnat; policy accept; }'
+nft list chain inet "$table" forward 2>/dev/null | grep -q 'hook forward' || nft add chain inet "$table" forward '{ type filter hook forward priority filter; policy accept; }'
+nft list chain inet "$table" postrouting 2>/dev/null | grep -q 'hook postrouting' || nft add chain inet "$table" postrouting '{ type nat hook postrouting priority srcnat; policy accept; }'
 nft -f "$rules_file"
 NFT_HELPER
     chmod 700 "$tmp" && mv -f "$tmp" "$target" || {
