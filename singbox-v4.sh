@@ -197,7 +197,7 @@ collect_egress_candidates() {
         return 0
     fi
     ip -o -4 addr show dev "$EGRESS_DEV" scope global 2>/dev/null | awk '
-        $0 ~ /deprecated|tentative|temporary|secondary/ { next }
+        $0 ~ /deprecated|tentative|temporary/ { next }
         {
             split($4, a, "/")
             addr = a[1]
