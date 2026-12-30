@@ -88,6 +88,7 @@ wg_iface_snat_configure_config() {
     awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" \
         -v rules="$rules_file" -v table="$table" '
         /^# WG_INTERFACE_SNAT / { skip=7; next }
+        /^# WG_INTERFACE_NFT / { skip=3; next }
         /^# WG_CLIENT_SNAT client=/ { skip=2; next }
         skip > 0 && /^(PreUp|PostUp|PreDown|PostDown)[[:space:]]*=/ { skip--; next }
         skip > 0 { skip=0 }
