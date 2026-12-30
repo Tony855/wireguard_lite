@@ -185,8 +185,7 @@ wg_iface_snat_ensure_public_ip 203.0.113.23 eth0 "$CONCURRENT_OWN" &
 pid2=$!
 wait "$pid1"
 wait "$pid2"
-[[ "$(grep -c '^eth0 203.0.113.23
- "$IP_STATE")" -eq 1 ]]
+[[ "$(grep -c '^eth0 203.0.113.23$' "$IP_STATE")" -eq 1 ]]
 [[ "$(cat "$CONCURRENT_OWN")" == "eth0 203.0.113.23" ]]
 
 # Concurrent release is idempotent and leaves neither ownership nor address.
