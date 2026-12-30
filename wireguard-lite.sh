@@ -283,6 +283,12 @@ EOF
     png_stage="$client_stage.png"
     read -r -p "输入客户端 DNS（默认 8.8.8.8,9.9.9.9）: " client_dns
     client_dns=${client_dns:-8.8.8.8,9.9.9.9}
+    validate_dns_servers "$client_dns" || {
+        rm -f "$backup" "$tmp_conf" "$client_stage"
+        echo "错误: DNS 服务器列表无效"
+        return 1
+    }
+    client_dns="$DNS_SERVERS_NORMALIZED"
     server_private=$(awk -F' = ' '/^PrivateKey[[:space:]]*=/ {print $2; exit}' "$backup")
     server_public=$(printf '%s' "$server_private" | wg pubkey) || { rm -f "$backup" "$tmp_conf" "$client_stage"; return 1; }
     server_port=$(awk -F' = ' '/^ListenPort[[:space:]]*=/ {print $2; exit}' "$backup")
