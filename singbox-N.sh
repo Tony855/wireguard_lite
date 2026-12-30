@@ -696,11 +696,15 @@ generate_singbox_config() {
         merged_tmp=$(mktemp "$CONFIG_DIR/.config-merged.XXXXXX") || { rm -f "$config_tmp"; return 1; }
         if ! jq -s '
           .[0] as $old | .[1] as $new |
-          ($new.inbounds // [] | map(.tag)) as $replace_inbound_tags |
+          ($new.inbounds // [] | map(.listen_port) | unique) as $replace_ports |
+          ([
+            ($old.inbounds // [])[] |
+            select(.listen_port as $port | $replace_ports | index($port) != null) | .tag
+          ] + ($new.inbounds // [] | map(.tag))) as $replace_inbound_tags |
           ($new.inbounds // [] | map("EGRESS-" + (.listen_port|tostring))) as $replace_egress_tags |
           ([
             ($old.inbounds // [])[] |
-            select((.tag as $tag | $replace_inbound_tags | index($tag)) == null)
+            select((.listen_port as $port | $replace_ports | index($port)) == null)
           ] + ($new.inbounds // [])) as $inbounds |
           ([
             ($old.outbounds // [])[] |
