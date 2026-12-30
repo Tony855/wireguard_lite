@@ -37,6 +37,38 @@ EGRESS_PROBE_FAILURE_THRESHOLD="${EGRESS_PROBE_FAILURE_THRESHOLD:-2}"
 EGRESS_PROBE_RECOVERY_THRESHOLD="${EGRESS_PROBE_RECOVERY_THRESHOLD:-2}"
 
 log(){ printf '[%s] %s\n' "$1" "$2"; }
+usage(){
+ cat <<'USAGE'
+singbox-H — sing-box multi-protocol proxy server manager
+Usage:
+  sudo bash singbox-H.sh                 Interactive setup/configuration
+  sudo bash singbox-H.sh install         Install dependencies and sing-box binary
+  sudo bash singbox-H.sh status          Show service and egress status
+  sudo bash singbox-H.sh upgrade         Validate and upgrade sing-box
+  sudo bash singbox-H.sh uninstall       Remove singbox-H-managed files/services
+  sudo bash singbox-H.sh --version       Print manager version
+  sudo bash singbox-H.sh --help          Show this help
+  sudo bash singbox-H.sh --validate-json FILE
+  bash singbox-H.sh --migrate-v1-json V1_FILE OUTPUT_V2_FILE SERVICE_ID
+  sudo bash singbox-H.sh --preview-json FILE [SING_BOX_BINARY]
+  sudo bash singbox-H.sh --config-json FILE
+  sudo bash singbox-H.sh --socks-provision-v2 ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]
+  sudo bash singbox-H.sh --socks-release-v2 ID [DEFAULTS_FILE] [EXPORT_DIR]
+  sudo bash singbox-H.sh --socks-export-v2 ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]
+  bash singbox-H.sh --socks-inventory-v2 [DEFAULTS_FILE]
+
+Environment: SINGBOX_H_BIN, SINGBOX_H_CONFIG_DIR, SINGBOX_H_CONFIG_FILE,
+SINGBOX_H_SERVICE_FILE, SINGBOX_H_STATE_DIR, SINGBOX_H_LOG_DIR,
+SINGBOX_VERSION, EGRESS_MODE, EGRESS_IPV4, EGRESS_IPV6.
+
+Proxy inbound protocols: SOCKS5, HTTP, VMess, Shadowsocks, VLESS,
+Trojan, AnyTLS, Hysteria2, TUIC. WireGuard is optional compatibility.
+
+Legacy v1 model: one inbound protocol with a port range.
+Services v2 supports multi-service validation, read-only preview and transactional apply.
+Formal apply allocates owned routing resources and rolls back config/network/systemd state on failure.
+USAGE
+}
 die(){ log ERROR "$*"; exit 1; }
 need(){ command -v "$1" >/dev/null 2>&1 || die "Missing dependency: $1"; }
 root(){
@@ -252,7 +284,7 @@ allocate_proxy_resources(){
  local count="$1" families="$2" payload i
  payload=$(python3 "$SCRIPT_DIR/scripts/singbox-H-resource-allocator.py" \
    --count "$count" --families "$families" \
-   --owned-file "$STATE_DIR/egress-owned.tsv" \
+   --owned-file "${SINGBOX_H_RESOURCE_OWNED_FILE:-$STATE_DIR/egress-owned.tsv}" \
    --rt-tables-file "${RT_TABLES_FILE:-/etc/iproute2/rt_tables}") || die "Unable to allocate collision-free proxy routing resources; no live configuration was changed."
  RESOURCE_MARKS=()
  RESOURCE_TABLES=()
@@ -309,28 +341,29 @@ EOF
 }
 prepare_egress(){
  local want4=false want6=false i mark table prio addr4 addr6 dev4="" gw4="" dev6="" gw6="" resource_count families
+ local prebuilt="${EGRESS_PREBUILT_OWNED:-false}"
  local -a a4=() a6=()
- case "$EGRESS_MODE" in ipv4) want4=true;; ipv6) want6=true;; dual) want4=true; want6=true;; auto) want4=true; want6=true;; esac
- if detect_default 4; then dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; else want4=false; fi
- if detect_default 6; then dev6="$DEFAULT_DEV"; gw6="$DEFAULT_GW"; else want6=false; fi
- [[ "$EGRESS_MODE" != ipv4 && "$EGRESS_MODE" != ipv6 && "$EGRESS_MODE" != dual ]] || {
-   [[ "$EGRESS_MODE" != ipv4 || -n "$dev4" ]] || die "IPv4 default route is unavailable."
-   [[ "$EGRESS_MODE" != ipv6 || -n "$dev6" ]] || die "IPv6 default route is unavailable."
-   [[ "$EGRESS_MODE" != dual || ( -n "$dev4" && -n "$dev6" ) ]] || die "Dual-stack mode requires both default routes."
- }
- if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || { if [[ "$EGRESS_MODE" == auto ]]; then want4=false; else die "No usable IPv4 egress addresses."; fi; }; fi
- if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || { if [[ "$EGRESS_MODE" == auto ]]; then want6=false; else die "No usable IPv6 egress addresses."; fi; }; fi
- [[ "$want4" == true || "$want6" == true ]] || die "Auto mode found no usable egress address."
- families=""
- [[ "$want4" != true ]] || families=4
- if [[ "$want6" == true ]]; then families="${families:+$families,}6"; fi
- resource_count="$PORT_COUNT"
- if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
-   resource_count=$((PORT_COUNT+1))
- fi
- allocate_proxy_resources "$resource_count" "$families"
- if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then
-   WIREGUARD_ROUTING_MARK="${RESOURCE_MARKS[$PORT_COUNT]}"
+ if [[ "$prebuilt" == true ]]; then
+   want4=true; want6=true
+ else
+   case "$EGRESS_MODE" in ipv4) want4=true;; ipv6) want6=true;; dual) want4=true; want6=true;; auto) want4=true; want6=true;; esac
+   if detect_default 4; then dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; else want4=false; fi
+   if detect_default 6; then dev6="$DEFAULT_DEV"; gw6="$DEFAULT_GW"; else want6=false; fi
+   [[ "$EGRESS_MODE" != ipv4 && "$EGRESS_MODE" != ipv6 && "$EGRESS_MODE" != dual ]] || {
+     [[ "$EGRESS_MODE" != ipv4 || -n "$dev4" ]] || die "IPv4 default route is unavailable."
+     [[ "$EGRESS_MODE" != ipv6 || -n "$dev6" ]] || die "IPv6 default route is unavailable."
+     [[ "$EGRESS_MODE" != dual || ( -n "$dev4" && -n "$dev6" ) ]] || die "Dual-stack mode requires both default routes."
+   }
+   if [[ "$want4" == true ]]; then collect_addresses 4 "$EGRESS_IPV4" "$dev4" a4 || { if [[ "$EGRESS_MODE" == auto ]]; then want4=false; else die "No usable IPv4 egress addresses."; fi; }; fi
+   if [[ "$want6" == true ]]; then collect_addresses 6 "$EGRESS_IPV6" "$dev6" a6 || { if [[ "$EGRESS_MODE" == auto ]]; then want6=false; else die "No usable IPv6 egress addresses."; fi; }; fi
+   [[ "$want4" == true || "$want6" == true ]] || die "Auto mode found no usable egress address."
+   families=""
+   [[ "$want4" != true ]] || families=4
+   if [[ "$want6" == true ]]; then families="${families:+$families,}6"; fi
+   resource_count="$PORT_COUNT"
+   if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then resource_count=$((PORT_COUNT+1)); fi
+   allocate_proxy_resources "$resource_count" "$families"
+   if [[ "$INBOUND_TYPE" == wireguard || "$OUTBOUND_TYPE" == wireguard ]]; then WIREGUARD_ROUTING_MARK="${RESOURCE_MARKS[$PORT_COUNT]}"; fi
  fi
  mkdir -p "$(dirname "$EGRESS_SCRIPT")" "$STATE_DIR"
  chmod 0755 "$(dirname "$EGRESS_SCRIPT")"
@@ -338,6 +371,9 @@ prepare_egress(){
    printf '#!/usr/bin/env bash\nset -Eeuo pipefail\n'
    printf 'OWNED_FILE=%q\n' "$STATE_DIR/egress-owned.tsv"
    printf 'OWNED=()\n'
+   if [[ "$prebuilt" == true ]]; then
+     for entry in "${EGRESS_OWNED_ENTRIES[@]}"; do printf 'OWNED+=(%q)\n' "$entry"; done
+   else
    for ((i=0;i<PORT_COUNT;i++)); do
      mark="${RESOURCE_MARKS[$i]}"; table="${RESOURCE_TABLES[$i]}"; prio="${RESOURCE_PRIORITIES[$i]}"
      if [[ "$want4" == true ]]; then
@@ -364,6 +400,7 @@ prepare_egress(){
        # Keep the endpoint mark fail-closed for IPv6 even when no IPv6 source exists.
        printf 'OWNED+=(%q)\n' "6|$mark|$table|$prio||||dynamic"
      fi
+   fi
    fi
    printf 'CONFIG_FILE=%q\n' "$CONFIG_FILE"
    [[ "$EGRESS_PROBE_FAILURE_THRESHOLD" =~ ^[1-9][0-9]{0,2}$ ]] || die "EGRESS_PROBE_FAILURE_THRESHOLD must be an integer from 1 to 999."
@@ -1149,7 +1186,7 @@ acquire_apply_lock(){
  if [[ -n "${SINGBOX_H_APPLY_LOCK_FD:-}" ]]; then
    [[ "$SINGBOX_H_APPLY_LOCK_FD" =~ ^[0-9]+$ ]] || { log ERROR "Inherited apply lock descriptor is invalid."; return 1; }
    [[ -e "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" ]] || { log ERROR "Inherited apply lock descriptor is not open."; return 1; }
-   [[ "$(stat -Lc '%F' "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" 2>/dev/null)" == "regular file" ]] || { log ERROR "Inherited apply lock descriptor must reference a regular file."; return 1; }
+   [[ -f "/proc/self/fd/$SINGBOX_H_APPLY_LOCK_FD" ]] || { log ERROR "Inherited apply lock descriptor must reference a regular file."; return 1; }
    APPLY_LOCK_FD="$SINGBOX_H_APPLY_LOCK_FD"
    if ! flock -n "$APPLY_LOCK_FD"; then
      APPLY_LOCK_FD=""
@@ -1192,6 +1229,7 @@ begin_transaction(){
  snapshot_managed_file "$EGRESS_TIMER" egress-timer
  snapshot_managed_file "$SERVICE" service
  snapshot_managed_file "$STATE_DIR/egress-owned.tsv" egress-owned
+ snapshot_managed_file "$STATE_DIR/services-v2.json" services-v2
  systemctl is-active --quiet singbox-H.service && echo active >"$TRANSACTION_DIR/main.active" || :
  systemctl is-active --quiet singbox-H-egress.service && echo active >"$TRANSACTION_DIR/egress.active" || :
  systemctl is-active --quiet singbox-H-egress.timer && echo active >"$TRANSACTION_DIR/timer.active" || :
@@ -1237,6 +1275,7 @@ rollback_transaction(){
    "$EGRESS_SCRIPT" cleanup >/dev/null 2>&1 || :
  fi
  restore_managed_file egress-owned "$STATE_DIR/egress-owned.tsv"
+ restore_managed_file services-v2 "$STATE_DIR/services-v2.json"
  restore_managed_file config "${CONFIG_DIR}/config.json"
  rm -f "${CONFIG_DIR}/config.json.new" "$EGRESS_SCRIPT.new"
  restore_managed_file egress-script "$EGRESS_SCRIPT"
@@ -1278,14 +1317,14 @@ commit_transaction(){
 install_service(){
  if [[ "${SINGBOX_H_TEST_MODE:-0}" == 1 ]]; then
    need jq; need python3; need ip; need systemctl; need flock
-   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+   mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$(dirname "$SERVICE")" "$(dirname "$EGRESS_SERVICE")" "$(dirname "$EGRESS_TIMER")"
    chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
    [[ -x "$BIN" ]] || die "Test mode requires an executable SINGBOX_H_BIN."
    return 0
  fi
  install_dependencies
  need curl; need jq; need ip; need python3; need sha256sum; need tar; need systemctl; need flock
- mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR"
+ mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$STATE_DIR" "$(dirname "$SERVICE")" "$(dirname "$EGRESS_SERVICE")" "$(dirname "$EGRESS_TIMER")"
  chmod 0700 "$CONFIG_DIR" "$STATE_DIR"
  [[ -x "$BIN" ]] || install_singbox
 }
@@ -1361,10 +1400,20 @@ uninstall(){
  acquire_apply_lock || die "Cannot uninstall while another singbox-H configuration transaction is running."
  # Keep apply.lock and its parent directory: unlinking a locked inode would let
  # another process create a new lock file and bypass this exclusion.
- systemctl disable --now singbox-H.service 2>/dev/null || true
- systemctl disable --now singbox-H-egress.timer 2>/dev/null || true
- systemctl disable --now singbox-H-egress.service 2>/dev/null || true
- [[ -x "$EGRESS_SCRIPT" ]] && "$EGRESS_SCRIPT" cleanup || true
+ # Stop all workers before touching owned routes. Preserve the ownership ledger
+ # and cleanup runtime if cleanup cannot be completed; never erase the only
+ # record of routes that may still exist in the kernel.
+ systemctl stop singbox-H-egress.timer 2>/dev/null || true
+ systemctl stop singbox-H-egress.service 2>/dev/null || true
+ systemctl stop singbox-H.service 2>/dev/null || true
+ if [[ -x "$EGRESS_SCRIPT" ]]; then
+   "$EGRESS_SCRIPT" cleanup || die "Egress cleanup failed; preserving the cleanup runtime and ownership ledger for recovery."
+ elif [[ -f "$STATE_DIR/egress-owned.tsv" ]]; then
+   die "Owned egress ledger exists but cleanup runtime is missing; refusing to delete ownership state."
+ fi
+ systemctl disable singbox-H.service 2>/dev/null || true
+ systemctl disable singbox-H-egress.timer 2>/dev/null || true
+ systemctl disable singbox-H-egress.service 2>/dev/null || true
  rm -f "$SERVICE" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$EGRESS_SCRIPT" "$EGRESS_SCRIPT.new" "$BIN"
  rm -rf "$CONFIG_DIR" "$LOG_DIR"
  if [[ -d "$STATE_DIR" ]]; then
@@ -1374,10 +1423,583 @@ uninstall(){
  release_apply_lock
  log INFO "singbox-H removed; Mihomo files/services were not touched."
 }
+# Services v2 preview remains side-effect-free; formal multi-service apply uses the B5 transactional path below.
+# Allocate all service routing tuples with one allocator invocation; this is read-only.
+allocate_services_v2_resources(){
+ local input="$1" count has4 has6 families marks_json tables_json priorities_json
+ count=$(jq -er '.services | length' "$input") || die "Unable to count services v2 entries."
+ has4=$(jq -r '[.services[].egress.ipv4_addresses[]?] | length > 0' "$input")
+ has6=$(jq -r '[.services[].egress.ipv6_addresses[]?] | length > 0' "$input")
+ families=""
+ [[ "$has4" != true ]] || families=4
+ [[ "$has6" != true ]] || families="${families:+$families,}6"
+ [[ -n "$families" ]] || die "Services v2 has no allocatable egress address family."
+ allocate_proxy_resources "$count" "$families"
+ marks_json=$(printf '%s\n' "${RESOURCE_MARKS[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+ tables_json=$(printf '%s\n' "${RESOURCE_TABLES[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+ priorities_json=$(printf '%s\n' "${RESOURCE_PRIORITIES[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+ [[ $(jq 'length' <<<"$marks_json") -eq "$count" && $(jq 'length' <<<"$tables_json") -eq "$count" && $(jq 'length' <<<"$priorities_json") -eq "$count" ]] || die "Allocator returned an incomplete services v2 resource set."
+ for ((i=0;i<count;i++)); do log INFO "services-v2[$i] resource mark=${RESOURCE_MARKS[$i]} table=${RESOURCE_TABLES[$i]} priority=${RESOURCE_PRIORITIES[$i]}" >&2; done
+ SERVICES_V2_MARKS_JSON="$marks_json"; SERVICES_V2_TABLES_JSON="$tables_json"; SERVICES_V2_PRIORITIES_JSON="$priorities_json"
+}
+prepare_services_v2_egress(){
+ local input="$1" count i mode sid addr4 addr6 need4 need6 dev4="" gw4="" dev6="" gw6="" mark table prio
+ local -a resolved4=() resolved6=()
+ count=$(jq -er '.services | length' "$input") || die "Unable to count services v2 entries."
+ need4=$(jq -r '[.services[].egress.ipv4_addresses[]?] | length > 0' "$input")
+ need6=$(jq -r '[.services[].egress.ipv6_addresses[]?] | length > 0' "$input")
+ if [[ "$need4" == true ]]; then detect_default 4 || die "IPv4 default route is unavailable for services v2 egress."; dev4="$DEFAULT_DEV"; gw4="$DEFAULT_GW"; fi
+ if [[ "$need6" == true ]]; then detect_default 6 || die "IPv6 default route is unavailable for services v2 egress."; dev6="$DEFAULT_DEV"; gw6="$DEFAULT_GW"; fi
+ EGRESS_OWNED_ENTRIES=()
+ for ((i=0;i<count;i++)); do
+   sid=$(jq -er --argjson i "$i" '.services[$i].id' "$input")
+   mode=$(jq -er --argjson i "$i" '.services[$i].egress.mode' "$input")
+   addr4=$(jq -r --argjson i "$i" '.services[$i].egress.ipv4_addresses[0] // ""' "$input")
+   addr6=$(jq -r --argjson i "$i" '.services[$i].egress.ipv6_addresses[0] // ""' "$input")
+   mark="${RESOURCE_MARKS[$i]}"; table="${RESOURCE_TABLES[$i]}"; prio="${RESOURCE_PRIORITIES[$i]}"
+   resolved4=(); resolved6=()
+   if [[ -n "$addr4" ]]; then
+     collect_addresses 4 "$addr4" "$dev4" resolved4 || die "Service index $i IPv4 source address is not assigned to the physical egress interface."
+     ((${#resolved4[@]} == 1)) || die "Service index $i must resolve to exactly one IPv4 source address."
+     EGRESS_OWNED_ENTRIES+=("4|$mark|$table|$prio|$gw4|$dev4|${resolved4[0]}|service:$sid")
+   fi
+   if [[ -n "$addr6" ]]; then
+     collect_addresses 6 "$addr6" "$dev6" resolved6 || die "Service index $i IPv6 source address is not assigned to the physical egress interface."
+     ((${#resolved6[@]} == 1)) || die "Service index $i must resolve to exactly one IPv6 source address."
+     EGRESS_OWNED_ENTRIES+=("6|$mark|$table|$prio|$gw6|$dev6|${resolved6[0]}|service:$sid")
+   fi
+   [[ "$mode" == auto && ( -n "$addr4" || -n "$addr6" ) || "$mode" != auto ]] || die "Service index $i auto egress has no source address."
+ done
+ PORT_COUNT="$count"
+ EGRESS_PREBUILT_OWNED=true
+ EGRESS_MODE=dual
+ INBOUND_TYPE=""; OUTBOUND_TYPE=""
+ prepare_egress
+}
+build_services_v2_config(){
+ local input="$1" output="$2" marks_json="$3" tables_json="$4" priorities_json="$5"
+ python3 - "$SCRIPT_DIR" "$input" "$output" "$marks_json" "$tables_json" "$priorities_json" <<'PY'
+import importlib.util, json, sys
+from pathlib import Path
+root, source, destination = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+marks, tables, priorities = (json.loads(value) for value in sys.argv[4:7])
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("unable to load " + name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+model_module = load("singbox_h_v2_model", root / "scripts/singbox-H-config-model.py")
+renderer = load("singbox_h_v2_renderer", root / "scripts/singbox-H-config-renderer.py")
+data = json.loads(source.read_text(encoding="utf-8"))
+if not (len(marks) == len(tables) == len(priorities) == len(data["services"])):
+    raise ValueError("allocator resource count does not match services count")
+if len(set(marks)) != len(marks) or len(set(tables)) != len(tables) or len(set(priorities)) != len(priorities):
+    raise ValueError("allocator returned duplicate routing resources")
+inbounds, outbounds, rules, endpoints = [], [], [], []
+for index, service in enumerate(data["services"]):
+    egress = service["egress"]
+    inbound = service["inbound"]
+    v1 = {
+        "model_version": 1,
+        "inbound": {
+            "protocol": inbound["protocol"], "listen_address": inbound["listen_address"],
+            "start_port": inbound["listen_port"], "port_count": 1, "options": inbound["options"],
+        },
+        "outbound": service["outbound"],
+        "egress": egress,
+    }
+    if "public_ipv4" in data:
+        v1["public_ipv4"] = data["public_ipv4"]
+    normalized = model_module.validate_model(v1)
+    fragments = renderer.render_protocol_objects(normalized)
+    sid = service["id"]
+    mark = marks[index]
+    for item in fragments["inbounds"]:
+        item["tag"] = f"in-{sid}"
+        inbounds.append(item)
+    if fragments["wireguard_endpoint"]:
+        raise ValueError("WireGuard endpoints are not supported in services v2")
+    outbound = dict(fragments["outbound_template"])
+    outbound["tag"] = f"out-{sid}"
+    outbound["routing_mark"] = mark
+    if egress["ipv4_addresses"]:
+        outbound["inet4_bind_address"] = egress["ipv4_addresses"][index % len(egress["ipv4_addresses"])]
+    if egress["ipv6_addresses"]:
+        outbound["inet6_bind_address"] = egress["ipv6_addresses"][index % len(egress["ipv6_addresses"])]
+    outbounds.append(outbound)
+    if egress["mode"] == "ipv4":
+        rules.append({"inbound": [f"in-{sid}"], "ip_version": 6, "action": "reject"})
+    elif egress["mode"] == "ipv6":
+        rules.append({"inbound": [f"in-{sid}"], "ip_version": 4, "action": "reject"})
+    rules.append({"inbound": [f"in-{sid}"], "action": "route", "outbound": f"out-{sid}"})
+config = {
+    "log": {"level": "info", "timestamp": True},
+    "inbounds": inbounds,
+    "endpoints": endpoints,
+    "outbounds": outbounds + [{"type": "block", "tag": "block"}],
+    "route": {"rules": rules, "final": "block", "auto_detect_interface": False},
+}
+destination.write_text(json.dumps(config, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+PY
+}
+
+# Services v2 validation is shared by preview and the transactional multi-listener apply path.
+validate_services_v2_json(){
+ local input="$1" tmpdir model_file
+ local -a model_files=()
+ tmpdir=$(mktemp -d) || return 2
+ chmod 0700 "$tmpdir"
+ if ! python3 - "$input" "$tmpdir" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+source, target = Path(sys.argv[1]), Path(sys.argv[2])
+inbound_protocols = {
+    "socks", "http", "vmess", "shadowsocks", "vless",
+    "trojan", "anytls", "hysteria2", "tuic",
+}
+outbound_protocols = {
+    "direct", "socks", "http", "vmess", "shadowsocks", "vless",
+    "trojan", "anytls", "hysteria2", "tuic",
+}
+
+def fail(message):
+    print("invalid singbox-H services v2: " + message, file=sys.stderr)
+    raise SystemExit(2)
+
+def exact_object(value, required, name):
+    if not isinstance(value, dict):
+        fail(name + " must be an object")
+    keys = set(value)
+    unknown, missing = keys - required, required - keys
+    if unknown:
+        fail(name + " contains unsupported fields: " + ", ".join(sorted(unknown)))
+    if missing:
+        fail(name + " is missing required fields: " + ", ".join(sorted(missing)))
+    return value
+
+try:
+    root = json.loads(source.read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError) as exc:
+    fail(str(exc))
+
+if not isinstance(root, dict):
+    fail("root must be an object")
+allowed_root = {"model_version", "services", "public_ipv4"}
+if set(root) - allowed_root:
+    fail("unsupported root fields: " + ", ".join(sorted(set(root) - allowed_root)))
+if not isinstance(root.get("model_version"), int) or isinstance(root.get("model_version"), bool) or root.get("model_version") != 2:
+    fail("model_version must equal 2")
+services = root.get("services")
+if not isinstance(services, list) or not 0 <= len(services) <= 100:
+    fail("services must contain 0..100 service objects")
+
+ids, ports = set(), set()
+for index, raw in enumerate(services):
+    label = "services[" + str(index) + "]"
+    service = exact_object(raw, {"id", "inbound", "outbound", "egress"}, label)
+    sid = service["id"]
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", sid):
+        fail(label + ".id must be 1..64 safe ASCII characters")
+    if sid in ids:
+        fail("duplicate service id: " + sid)
+    ids.add(sid)
+
+    inbound = exact_object(service["inbound"],
+        {"protocol", "listen_address", "listen_port", "options"}, label + ".inbound")
+    protocol = inbound["protocol"]
+    if not isinstance(protocol, str) or protocol not in inbound_protocols:
+        fail(label + ".inbound.protocol is not one of the nine supported proxy protocols")
+    listen = inbound["listen_address"]
+    if not isinstance(listen, str) or not listen:
+        fail(label + ".inbound.listen_address must be a non-empty string")
+    port = inbound["listen_port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        fail(label + ".inbound.listen_port must be an integer from 1 to 65535")
+    if port in ports:
+        fail("duplicate listener port: " + str(port))
+    ports.add(port)
+    if not isinstance(inbound["options"], dict):
+        fail(label + ".inbound.options must be an object")
+
+    outbound = exact_object(service["outbound"], {"protocol", "options"}, label + ".outbound")
+    if not isinstance(outbound["protocol"], str) or outbound["protocol"] not in outbound_protocols:
+        fail(label + ".outbound.protocol is unsupported")
+    if not isinstance(outbound["options"], dict):
+        fail(label + ".outbound.options must be an object")
+
+    egress = exact_object(service["egress"],
+        {"mode", "ipv4_addresses", "ipv6_addresses"}, label + ".egress")
+    if not isinstance(egress["ipv4_addresses"], list) or not isinstance(egress["ipv6_addresses"], list):
+        fail(label + ".egress address fields must be arrays")
+    if len(egress["ipv4_addresses"]) > 1 or len(egress["ipv6_addresses"]) > 1:
+        fail(label + ".egress supports at most one source address per family per service")
+    mode = egress["mode"]
+    if mode == "ipv4" and egress["ipv6_addresses"]:
+        fail(label + ".egress ipv4 mode cannot include IPv6 source addresses")
+    if mode == "ipv6" and egress["ipv4_addresses"]:
+        fail(label + ".egress ipv6 mode cannot include IPv4 source addresses")
+    if mode == "auto" and not (egress["ipv4_addresses"] or egress["ipv6_addresses"]):
+        fail(label + ".egress auto mode requires at least one explicit source address")
+    v1 = {
+        "model_version": 1,
+        "inbound": {
+            "protocol": protocol,
+            "listen_address": listen,
+            "start_port": port,
+            "port_count": 1,
+            "options": inbound["options"],
+        },
+        "outbound": outbound,
+        "egress": egress,
+    }
+    if "public_ipv4" in root:
+        v1["public_ipv4"] = root["public_ipv4"]
+    (target / (str(index).zfill(4) + ".json")).write_text(
+        json.dumps(v1, ensure_ascii=False), encoding="utf-8"
+    )
+PY
+ then
+   rm -rf -- "$tmpdir"
+   return 2
+ fi
+ shopt -s nullglob
+ model_files=("$tmpdir"/*.json)
+ shopt -u nullglob
+ for model_file in "${model_files[@]}"; do
+   python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$model_file" >/dev/null || {
+     rm -rf -- "$tmpdir"; return 2;
+   }
+   python3 "$SCRIPT_DIR/scripts/singbox-H-config-renderer.py" "$model_file" >/dev/null || {
+     rm -rf -- "$tmpdir"; return 2;
+   }
+ done
+ rm -rf -- "$tmpdir"
+ log INFO "Services v2 structure, unique IDs/ports, nine-protocol allowlist, model options and renderer validation passed."
+}
+
+apply_services_v2_empty(){
+ root
+ need systemctl; need flock
+ install_service
+ begin_transaction
+ backup_config
+ systemctl stop singbox-H.service 2>/dev/null || true
+ if [[ -x "$EGRESS_SCRIPT" ]]; then
+   "$EGRESS_SCRIPT" cleanup || die "Unable to remove owned egress routes; restoring previous service state."
+ elif [[ -f "$STATE_DIR/egress-owned.tsv" ]]; then
+   die "Owned egress ledger exists but cleanup runtime is missing; refusing to discard routing ownership."
+ fi
+ systemctl stop singbox-H-egress.timer 2>/dev/null || true
+ systemctl stop singbox-H-egress.service 2>/dev/null || true
+ systemctl disable singbox-H-egress.timer 2>/dev/null || true
+ systemctl disable singbox-H-egress.service 2>/dev/null || true
+ systemctl disable singbox-H.service 2>/dev/null || true
+ rm -f -- "$CONFIG_FILE" "$EGRESS_SCRIPT" "$EGRESS_SERVICE" "$EGRESS_TIMER" "$SERVICE"
+ printf '{"model_version":2,"services":[]}\n' >"$STATE_DIR/services-v2.json.new"
+ chmod 0600 "$STATE_DIR/services-v2.json.new"
+ mv -f -- "$STATE_DIR/services-v2.json.new" "$STATE_DIR/services-v2.json"
+ systemctl daemon-reload
+ commit_transaction
+ log INFO "All proxy services removed; singbox-H remains installed with an empty services-v2 manifest."
+}
+apply_services_v2(){
+ local input="$1" candidate
+ root
+ need python3; need jq; need ip; need systemctl; need flock
+ validate_services_v2_json "$input" >&2 || die "Services v2 validation failed; no host state was changed."
+ if [[ "$(jq -r '.services | length' "$input")" == 0 ]]; then apply_services_v2_empty; return $?; fi
+ install_service
+ begin_transaction
+ backup_config
+ allocate_services_v2_resources "$input"
+ prepare_services_v2_egress "$input"
+ candidate="${CONFIG_FILE}.new"
+ build_services_v2_config "$input" "$candidate" "$SERVICES_V2_MARKS_JSON" "$SERVICES_V2_TABLES_JSON" "$SERVICES_V2_PRIORITIES_JSON" || die "Unable to synthesize services v2 config; rolling back."
+ chmod 0600 "$candidate"
+ "$BIN" check -c "$candidate" || die "sing-box rejected services v2 config; rolling back."
+ mv -f -- "$candidate" "$CONFIG_FILE"
+ systemctl stop singbox-H.service 2>/dev/null || true
+ mv -f -- "$EGRESS_SCRIPT.new" "$EGRESS_SCRIPT"
+ systemctl enable singbox-H-egress.service
+ systemctl restart singbox-H-egress.service
+ : >"$TRANSACTION_DIR/egress-started"
+ systemctl enable --now singbox-H-egress.timer
+ write_service
+ systemctl enable singbox-H.service
+ systemctl restart singbox-H.service
+ systemctl is-active --quiet singbox-H.service || die "sing-box service did not become active; rolling back all services and egress resources."
+ install -m 0600 -- "$input" "$STATE_DIR/services-v2.json.new"
+ mv -f -- "$STATE_DIR/services-v2.json.new" "$STATE_DIR/services-v2.json"
+ commit_transaction
+ log INFO "services v2 applied atomically: $PORT_COUNT services; config=$CONFIG_FILE"
+}
+manage_socks5_v2(){
+ local action="$1"; shift
+ python3 - "$SCRIPT_DIR" "$action" "$@" <<'PY'
+import importlib.util, ipaddress, json, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+root, action, args = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("unable to load " + name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+provision = load("singbox_h_socks_provision", root / "scripts/singbox-H-socks-provision.py")
+exporter = load("singbox_h_socks_exporter", root / "scripts/singbox-H-socks-client-export.py")
+test_mode = os.environ.get("SINGBOX_H_TEST_MODE") == "1"
+state_dir = Path(os.environ.get("SINGBOX_H_STATE_DIR", "/var/lib/singbox-H"))
+config_file = Path(os.environ.get("SINGBOX_H_CONFIG_FILE", "/etc/singbox-H/config.json"))
+defaults_default = Path(os.environ.get("SINGBOX_H_SOCKS_DEFAULTS", "/etc/singbox-H/socks-defaults.sh"))
+export_default = Path(os.environ.get("SINGBOX_H_SOCKS_EXPORT_DIR", str(state_dir / "client-exports")))
+if action == "provision":
+    if len(args) < 2 or len(args) > 4: raise SystemExit("Usage: --socks-provision-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]")
+    service_id, server = args[0], exporter.valid_host(args[1])
+    defaults_path = Path(args[2]) if len(args) > 2 and args[2] else defaults_default
+    export_root = Path(args[3]) if len(args) > 3 and args[3] else export_default
+elif action == "release":
+    if len(args) < 1 or len(args) > 3: raise SystemExit("Usage: --socks-release-v2 SERVICE_ID [DEFAULTS_FILE] [EXPORT_DIR]")
+    service_id = args[0]; defaults_path = Path(args[1]) if len(args) > 1 and args[1] else defaults_default
+    export_root = Path(args[2]) if len(args) > 2 and args[2] else export_default
+elif action == "export":
+    if len(args) < 2 or len(args) > 4: raise SystemExit("Usage: --socks-export-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]")
+    service_id, server = args[0], exporter.valid_host(args[1])
+    defaults_path = Path(args[2]) if len(args) > 2 and args[2] else defaults_default
+    export_root = Path(args[3]) if len(args) > 3 and args[3] else export_default
+elif action == "inventory":
+    if len(args) > 1: raise SystemExit("Usage: --socks-inventory-v2 [DEFAULTS_FILE]")
+    defaults_path = Path(args[0]) if args and args[0] else defaults_default
+    export_root = export_default
+else: raise SystemExit("unknown SOCKS5 v2 action")
+if action != "inventory" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", service_id):
+    raise SystemExit("service ID must be 1-128 safe ASCII characters")
+defaults = provision.load_defaults(defaults_path, test_mode)
+defaults["state_file"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+state_dir.mkdir(mode=0o700, parents=True, exist_ok=True); os.chmod(state_dir, 0o700)
+manifest_path = state_dir / "services-v2.json"
+def read_manifest():
+    if manifest_path.is_file():
+        value = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or value.get("model_version") != 2 or not isinstance(value.get("services"), list):
+            raise ValueError("services-v2 manifest is corrupt or unsupported")
+        return value
+    if config_file.is_file():
+        current = json.loads(config_file.read_text(encoding="utf-8"))
+        if current.get("inbounds"):
+            raise ValueError("active config has no services-v2 manifest; explicitly migrate the v1 model before managing SOCKS5 services")
+    return {"model_version": 2, "services": []}
+def default_egress():
+    result = {}
+    for version in (4, 6):
+        route = subprocess.run(["ip", f"-{version}", "route", "show", "default"], text=True, capture_output=True)
+        dev = ""
+        for line in route.stdout.splitlines():
+            fields = line.split()
+            if fields and fields[0] == "default" and "dev" in fields:
+                dev = fields[fields.index("dev") + 1]; break
+        if not dev: continue
+        listing = subprocess.run(["ip", "-o", f"-{version}", "addr", "show", "dev", dev], text=True, capture_output=True)
+        keyword = "inet" if version == 4 else "inet6"
+        for line in listing.stdout.splitlines():
+            fields = line.split()
+            if keyword not in fields: continue
+            try: address = ipaddress.ip_interface(fields[fields.index(keyword) + 1]).ip
+            except (ValueError, IndexError): continue
+            if address.is_global:
+                result["ipv4_addresses" if version == 4 else "ipv6_addresses"] = [str(address)]
+                break
+    v4 = result.get("ipv4_addresses", []); v6 = result.get("ipv6_addresses", [])
+    if v4 and v6: mode = "dual"
+    elif v4: mode = "ipv4"
+    elif v6: mode = "ipv6"
+    else: raise ValueError("no global source address found on a physical default route; configure an egress address before provisioning SOCKS5")
+    return {"mode": mode, "ipv4_addresses": v4, "ipv6_addresses": v6}
+def apply_manifest(value, lock_fd):
+    fd, name = tempfile.mkstemp(prefix=".socks-v2-", suffix=".json", dir=state_dir)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2); stream.write("\n"); stream.flush(); os.fsync(stream.fileno())
+        os.chmod(temporary, 0o600)
+        env = os.environ.copy()
+        env.update({"SINGBOX_H_CONFIG_FILE": str(config_file), "SINGBOX_H_CONFIG_DIR": str(config_file.parent),
+                    "SINGBOX_H_STATE_DIR": str(state_dir), "SINGBOX_H_APPLY_LOCK_FD": str(lock_fd)})
+        return subprocess.run(["bash", str(root / "singbox-H.sh"), "--config-json", str(temporary)],
+                              env=env, pass_fds=(lock_fd,)).returncode
+    finally: temporary.unlink(missing_ok=True)
+lock_fd = provision.open_apply_lock(state_dir)
+allocation_created = False; keep_allocation = False
+try:
+    manifest = read_manifest()
+    allocations = provision.ALLOCATOR._load(defaults["state_file"])["allocations"]
+    if action == "inventory":
+        rows = []
+        for service in manifest["services"]:
+            if service.get("inbound", {}).get("protocol") != "socks": continue
+            port = service["inbound"].get("listen_port")
+            rows.append({"id": service["id"], "protocol": "SOCKS5", "listen_address": service["inbound"].get("listen_address"),
+                         "port": port, "egress": service.get("egress", {}), "port_registered": allocations.get(service["id"]) == port})
+        print(json.dumps({"services": rows}, ensure_ascii=False, indent=2))
+    elif action == "provision":
+        existing = next((item for item in manifest["services"] if item.get("id") == service_id), None)
+        if existing and existing.get("inbound", {}).get("protocol") != "socks":
+            raise ValueError("service ID is already used by a non-SOCKS protocol")
+        allocation_created = service_id not in allocations
+        port = provision.ALLOCATOR.allocate(defaults["state_file"], service_id, defaults["start"], defaults["end"], defaults["listen"], lock_fd=lock_fd)
+        if existing and existing["inbound"].get("listen_port") != port:
+            raise ValueError("SOCKS5 port registry and services-v2 manifest disagree; refusing to change a live listener implicitly")
+        if existing:
+            service = existing
+            service["inbound"]["listen_address"] = defaults["listen"]
+            service["inbound"]["listen_port"] = port
+            service["inbound"]["options"] = {"users": [{"username": defaults["username"], "password": defaults["password"]}]}
+        else:
+            service = {"id": service_id, "inbound": {"protocol": "socks", "listen_address": defaults["listen"],
+                       "listen_port": port, "options": {"users": [{"username": defaults["username"], "password": defaults["password"]}]}},
+                       "outbound": {"protocol": "direct", "options": {}}, "egress": default_egress()}
+            manifest["services"].append(service)
+        rc = apply_manifest(manifest, lock_fd)
+        if rc: raise RuntimeError(f"singbox-H v2 apply failed with exit code {rc}")
+        keep_allocation = True
+        files = exporter.export(config_file, server, port, defaults["username"], defaults["password"], export_root / service_id)
+        print(f"SOCKS5 service provisioned: id={service_id} port={port}")
+        for path in files: print(path)
+    elif action == "export":
+        service = next((item for item in manifest["services"] if item.get("id") == service_id), None)
+        if not service or service.get("inbound", {}).get("protocol") != "socks": raise ValueError("SOCKS5 service ID was not found")
+        port = service["inbound"].get("listen_port")
+        files = exporter.export(config_file, server, port, defaults["username"], defaults["password"], export_root / service_id)
+        for path in files: print(path)
+    elif action == "release":
+        service = next((item for item in manifest["services"] if item.get("id") == service_id), None)
+        if not service or service.get("inbound", {}).get("protocol") != "socks": raise ValueError("SOCKS5 service ID was not found")
+        export_path = export_root / service_id
+        if export_path.is_symlink(): raise ValueError("refusing to remove a symlinked client export directory")
+        manifest["services"] = [item for item in manifest["services"] if item.get("id") != service_id]
+        rc = apply_manifest(manifest, lock_fd)
+        if rc: raise RuntimeError(f"singbox-H v2 apply failed with exit code {rc}; port allocation was retained")
+        provision.ALLOCATOR.release(defaults["state_file"], service_id, lock_fd=lock_fd)
+        if export_path.is_dir(): shutil.rmtree(export_path)
+        print(f"SOCKS5 service released: id={service_id}")
+finally:
+    if allocation_created and not keep_allocation:
+        provision.ALLOCATOR.release(defaults["state_file"], service_id, lock_fd=lock_fd)
+    os.close(lock_fd)
+PY
+}
+migrate_v1_json(){
+ local input="$1" output="$2" service_id="$3"
+ [[ "$input" != "$output" ]] || die "Migration input and output paths must be different."
+ [[ ! -e "$output" && ! -L "$output" ]] || die "Migration output already exists; refusing to overwrite it."
+ python3 - "$SCRIPT_DIR" "$input" "$output" "$service_id" <<'PY' || return $?
+import importlib.util, json, os, re, sys, tempfile
+from pathlib import Path
+root, source, destination, base_id = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", base_id):
+    raise SystemExit("migration service ID must be 1-64 safe ASCII characters")
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("unable to load " + name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+model = load("singbox_h_migration_model", root / "scripts/singbox-H-config-model.py")
+renderer = load("singbox_h_migration_renderer", root / "scripts/singbox-H-config-renderer.py")
+legacy = model.validate_model(json.loads(source.read_text(encoding="utf-8")))
+inbound = legacy["inbound"]
+if inbound["protocol"] == "wireguard":
+    raise SystemExit("WireGuard v1 models cannot be migrated into proxy services v2; keep WireGuard as the optional compatibility module")
+if len(legacy["egress"]["ipv4_addresses"]) > 1 or len(legacy["egress"]["ipv6_addresses"]) > 1:
+    raise SystemExit("v1 model has multiple egress addresses in one family; reduce to one source address per family before migration")
+if legacy["egress"]["mode"] == "auto" and not (legacy["egress"]["ipv4_addresses"] or legacy["egress"]["ipv6_addresses"]):
+    raise SystemExit("v1 auto egress has no explicit source address; add an IPv4 or IPv6 source address before migration")
+services = []
+for offset in range(inbound["port_count"]):
+    port = inbound["start_port"] + offset
+    sid = base_id if inbound["port_count"] == 1 else f"{base_id}-{port}"
+    if len(sid) > 64:
+        raise SystemExit("generated service ID exceeds 64 characters; choose a shorter base ID")
+    service = {
+        "id": sid,
+        "inbound": {"protocol": inbound["protocol"], "listen_address": inbound["listen_address"],
+                    "listen_port": port, "options": inbound["options"]},
+        "outbound": legacy["outbound"],
+        "egress": legacy["egress"],
+    }
+    renderer.render_protocol_objects({
+        "model_version": 1,
+        "inbound": {"protocol": service["inbound"]["protocol"],
+                    "listen_address": service["inbound"]["listen_address"],
+                    "start_port": port, "port_count": 1, "options": service["inbound"]["options"]},
+        "outbound": service["outbound"], "egress": service["egress"],
+    })
+    services.append(service)
+result = {"model_version": 2, "services": services}
+if "public_ipv4" in legacy:
+    result["public_ipv4"] = legacy["public_ipv4"]
+destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+fd, temporary = tempfile.mkstemp(prefix=f".{destination.name}.migration-", dir=destination.parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(result, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(temporary, 0o600)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError("migration output appeared during generation; refusing overwrite")
+    os.link(temporary, destination)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+print(f"Migrated {len(services)} proxy service(s) to {destination}; original v1 file was not modified.")
+PY
+ if ! validate_services_v2_json "$output" >&2; then rm -f -- "$output"; die "Migrated model failed services v2 validation; output was removed and original v1 file was preserved."; fi
+ log INFO "v1-to-v2 migration preview created; review $output before applying it."
+}
 main(){
+ if [[ "${1:-}" == --help || "${1:-}" == help ]]; then usage; return 0; fi
+ if [[ "${1:-}" == --socks-provision-v2 ]]; then
+   [[ $# -ge 3 && $# -le 5 ]] || die "Usage: $0 --socks-provision-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]"
+   manage_socks5_v2 provision "$2" "$3" "${4:-}" "${5:-}"
+   return $?
+ fi
+ if [[ "${1:-}" == --socks-release-v2 ]]; then
+   [[ $# -ge 2 && $# -le 4 ]] || die "Usage: $0 --socks-release-v2 SERVICE_ID [DEFAULTS_FILE] [EXPORT_DIR]"
+   manage_socks5_v2 release "$2" "${3:-}" "${4:-}"
+   return $?
+ fi
+ if [[ "${1:-}" == --socks-export-v2 ]]; then
+   [[ $# -ge 3 && $# -le 5 ]] || die "Usage: $0 --socks-export-v2 SERVICE_ID SERVER [DEFAULTS_FILE] [EXPORT_DIR]"
+   manage_socks5_v2 export "$2" "$3" "${4:-}" "${5:-}"
+   return $?
+ fi
+ if [[ "${1:-}" == --socks-inventory-v2 ]]; then
+   [[ $# -le 2 ]] || die "Usage: $0 --socks-inventory-v2 [DEFAULTS_FILE]"
+   manage_socks5_v2 inventory "${2:-}"
+   return $?
+ fi
+ if [[ "${1:-}" == --migrate-v1-json ]]; then
+   [[ $# -eq 4 && -f "$2" ]] || die "Usage: $0 --migrate-v1-json V1_FILE OUTPUT_V2_FILE SERVICE_ID"
+   need python3; need jq
+   migrate_v1_json "$2" "$3" "$4"
+   return $?
+ fi
  if [[ "${1:-}" == --validate-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --validate-json FILE"
    need python3; need jq
+   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
+     validate_services_v2_json "$2"
+     return $?
+   fi
    local normalized_model
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    local wg_mark
@@ -1386,14 +2008,29 @@ main(){
    log INFO "JSON model and Python protocol rendering validation passed."
    return 0
  fi
+ # v2 is intentionally blocked from the legacy v1 preview/apply pipeline.
  if [[ "${1:-}" == --preview-json ]]; then
    [[ $# -ge 2 && $# -le 3 && -f "$2" ]] || die "Usage: $0 --preview-json FILE [SING_BOX_BINARY]"
    need python3; need jq
-   local normalized_model preview_dir CONFIG_MODEL_FILE="$2"
-   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    BIN="${3:-$BIN}"
    [[ -x "$BIN" ]] || die "Preview requires an executable sing-box binary; pass it as the third argument."
    PREVIEW_DIR=$(mktemp -d); chmod 0700 "$PREVIEW_DIR"
+   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
+     trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
+     need python3; need jq
+     validate_services_v2_json "$2" >&2 || return 2
+     [[ "$(jq -r '.services | length' "$2")" -gt 0 ]] || die "Services v2 preview requires at least one proxy service."
+     STATE_DIR="$PREVIEW_DIR/state"; mkdir -p "$STATE_DIR"
+     RT_TABLES_FILE="${SINGBOX_H_RT_TABLES_FILE:-/etc/iproute2/rt_tables}"
+     allocate_services_v2_resources "$2"
+     CONFIG_FILE="$PREVIEW_DIR/config.json"
+     build_services_v2_config "$2" "$CONFIG_FILE" "$SERVICES_V2_MARKS_JSON" "$SERVICES_V2_TABLES_JSON" "$SERVICES_V2_PRIORITIES_JSON" || die "Services v2 config synthesis failed; no host state was changed."
+     "$BIN" check -c "$CONFIG_FILE" || die "sing-box rejected the synthesized services v2 config; no host state was changed."
+     cat "$CONFIG_FILE"
+     return 0
+   fi
+   local normalized_model preview_dir CONFIG_MODEL_FILE="$2"
+   normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || return 2
    trap 'rm -rf -- "$PREVIEW_DIR"' EXIT
    CONFIG_DIR="$PREVIEW_DIR/etc"; CONFIG_FILE="$CONFIG_DIR/config.json"
    SERVICE="$PREVIEW_DIR/systemd/singbox-H.service"
@@ -1413,9 +2050,14 @@ main(){
  fi
  if [[ "${1:-}" == --config-json ]]; then
    [[ $# -eq 2 && -f "$2" ]] || die "Usage: $0 --config-json FILE"
-   root
-   need python3
    need jq
+   if jq -e '.model_version == 2' "$2" >/dev/null 2>&1; then
+     apply_services_v2 "$2"
+      return $?
+   fi
+   root
+   [[ ! -f "$STATE_DIR/services-v2.json" ]] || die "A services-v2 manifest is active; refusing an implicit downgrade to v1. Use a reviewed v2 model or uninstall before switching formats."
+   need python3
    local normalized_model CONFIG_MODEL_FILE="$2"
    normalized_model=$(python3 "$SCRIPT_DIR/scripts/singbox-H-config-model.py" "$2") || die "JSON configuration validation failed; no system changes were made."
    LISTEN_ADDRESS=$(jq -r '.inbound.listen_address' <<<"$normalized_model")
@@ -1425,7 +2067,7 @@ main(){
    PUBLIC_IPV4=$(jq -r '.public_ipv4 // ""' <<<"$normalized_model")
    export LISTEN_ADDRESS EGRESS_MODE EGRESS_IPV4 EGRESS_IPV6 PUBLIC_IPV4
    main --model-json < <(printf '%s' "$normalized_model")
-   return
+   return $?
  fi
  case "${1:-}" in
    --version) echo "$VERSION"; return;;

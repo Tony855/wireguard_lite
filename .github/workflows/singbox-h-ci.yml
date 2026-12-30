@@ -1,10 +1,13 @@
 name: singbox-H validation
+# Services v2 CI covers migration, global-credential SOCKS5 lifecycle, final-service cleanup, empty-manifest validation and rollback.
 
 on:
   pull_request:
     paths:
       - 'README.md'
       - 'singbox-H.sh'
+      - 'docs/singbox-H-完整架构与操作手册.md'
+      - 'docs/精简架构执行台账.md'
       - 'singbox-H-manager.sh'
       - 'docs/singbox-H-中文交互管理.md'
       - 'docs/singbox-H-python-renderer.md'
@@ -29,6 +32,7 @@ on:
       - 'tests/test-singbox-H-os-support.sh'
       - 'tests/test-singbox-H-json-preview.py'
       - 'tests/test-singbox-H-json-apply-e2e.py'
+      - 'tests/test-singbox-H-services-v2.py'
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-apply-lock.sh'
       - 'tests/test-singbox-H-upgrade.sh'
@@ -53,12 +57,15 @@ on:
       - 'tests/test-singbox-H-config-cli.py'
       - 'tests/test-singbox-H-json-preview.py'
       - 'tests/test-singbox-H-json-apply-e2e.py'
+      - 'tests/test-singbox-H-services-v2.py'
       - 'tests/test-singbox-H-transaction.sh'
       - 'tests/test-singbox-H-apply-lock.sh'
       - 'tests/test-singbox-H-systemd-hardening.sh'
       - 'tests/integration/test-singbox-H-netns-egress.sh'
       - 'tests/test-singbox-H-config-model.py'
       - 'singbox-H.sh'
+      - 'docs/singbox-H-完整架构与操作手册.md'
+      - 'docs/精简架构执行台账.md'
       - 'tests/check-singbox-H.sh'
       - 'tests/test-singbox-H-egress-runtime.sh'
       - 'tests/test-singbox-H-status.sh'
@@ -117,22 +124,23 @@ jobs:
         run: python3 tests/test-singbox-H-socks-inventory.py
       - name: Proxy multi-port and multi-public-IP routing tests
         run: bash tests/test-singbox-H-multiport-routing.sh
-      - name: Download pinned sing-box config validator
-        shell: bash
+      - name: Set up Go for pinned sing-box validator
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - name: Build pinned sing-box config validator from official source
+        env:
+          SINGBOX_VERSION: v1.14.11
         run: |
-          release_json="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest)"
-          tag="$(jq -r .tag_name <<<"$release_json")"
-          version="${tag#v}"
-          asset="sing-box-${version}-linux-amd64.tar.gz"
-          digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release_json")"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          curl -fL --retry 5 --retry-all-errors --retry-delay 2 -H "User-Agent: GitHubActions" -H "Accept: application/octet-stream" "https://github.com/SagerNet/sing-box/releases/download/$tag/$asset" -o "$RUNNER_TEMP/sing-box.tar.gz"
-          printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/sing-box"
-          tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/sing-box"
-          binary="$(find "$RUNNER_TEMP/sing-box" -type f -name sing-box -perm -u+x -print -quit)"
-          [[ -n "$binary" ]]
-          install -m 0755 "$binary" "$RUNNER_TEMP/sing-box-bin"
+          git clone --depth 1 --branch "$SINGBOX_VERSION" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box-source"
+          cd "$RUNNER_TEMP/sing-box-source"
+          CGO_ENABLED=0 go build -tags "with_wireguard with_quic with_gvisor" -trimpath -o "$RUNNER_TEMP/sing-box-bin" ./cmd/sing-box
+          "$RUNNER_TEMP/sing-box-bin" version
+      - name: Services v2 multi-service synthesis and real sing-box check tests
+        env:
+          SINGBOX_TEST_BIN: ${{ runner.temp }}/sing-box-bin
+        run: python3 tests/test-singbox-H-services-v2.py
       - name: JSON validate and real sing-box preview safety tests
         env:
           SINGBOX_TEST_BIN: ${{ runner.temp }}/sing-box-bin
@@ -173,6 +181,7 @@ jobs:
         image:
           - ubuntu:22.04
           - ubuntu:24.04
+          - ubuntu:26.04
           - debian:12
           - debian:13
     steps:
