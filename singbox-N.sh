@@ -68,6 +68,8 @@ EGRESS_MARK_BASE=4096          # fwmark 与路由表编号从这里开始，每�
 EGRESS_PRIORITY_BASE=1000      # ip rule 优先级从这里开始，每个端口 +1
 EGRESS_SCRIPT="/usr/local/sbin/singbox-N-egress.sh"
 EGRESS_SERVICE="/etc/systemd/system/singbox-N-egress.service"
+EGRESS_STATE_FILE="/var/lib/singbox-N/egress-marks"
+LOGROTATE_FILE="/etc/logrotate.d/singbox-N"
 EGRESS_DEV=""
 EGRESS_GW=""
 EGRESS_ADDRS=()
@@ -210,24 +212,31 @@ collect_egress_candidates() {
 # 写入出口策略路由脚本：每个端口一个 fwmark、一张路由表、一条带 src 的 default 路由
 write_egress_script() {
     local count="$1"
-    local i mark prio addr gw_part=""
+    local i mark prio addr gw_part="" old_mark
+    local old_marks=()
     [[ -n "$EGRESS_GW" ]] && gw_part="via $EGRESS_GW "
-
+    # 只清理由上一版本脚本生成的规则，绝不扫描/删除整个编号区间。
+    if [[ -f "$EGRESS_SCRIPT" ]]; then
+        mapfile -t old_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+    fi
     {
         echo "#!/usr/bin/env bash"
-        echo "# 由 Xraysocks 脚本自动生成，请勿手动修改。生成时间: $(date -Iseconds)"
-        echo "# 每个端口：fwmark -> 路由表 -> default 路由（src 指定出口 IPv6）"
+        echo "set -Eeuo pipefail"
+        echo "# singbox-N managed policy routes; generated $(date -Iseconds)"
+        for old_mark in "${old_marks[@]}"; do
+            echo "ip -6 rule del fwmark $old_mark table $old_mark 2>/dev/null || true"
+            echo "ip -6 route flush table $old_mark 2>/dev/null || true"
+        done
         for ((i=0; i<count; i++)); do
             mark=$((EGRESS_MARK_BASE + i))
             prio=$((EGRESS_PRIORITY_BASE + i))
             addr=${EGRESS_ADDRS[i]}
-            echo "ip -6 rule del fwmark $mark table $mark 2>/dev/null || true"
-            echo "ip -6 route flush table $mark 2>/dev/null || true"
+            # 删除本脚本的旧实例后再添加；任何新增规则失败都让 oneshot 失败。
             echo "ip -6 route replace default ${gw_part}dev $EGRESS_DEV src $addr table $mark"
             echo "ip -6 rule add fwmark $mark table $mark priority $prio"
         done
     } > "$EGRESS_SCRIPT"
-    chmod 755 "$EGRESS_SCRIPT"
+    chmod 0755 "$EGRESS_SCRIPT"
 }
 
 write_egress_service() {
@@ -303,9 +312,13 @@ prepare_egress() {
 
 # 清理出口策略路由（卸载时使用）
 cleanup_egress() {
-    local i mark
-    for ((i=0; i<1000; i++)); do
-        mark=$((EGRESS_MARK_BASE + i))
+    local mark
+    local owned_marks=()
+    # 只从本脚本生成的出口脚本读取已登记的 mark；不再删除固定编号段。
+    if [[ -f "$EGRESS_SCRIPT" ]]; then
+        mapfile -t owned_marks < <(sed -nE 's/.*ip -6 rule del fwmark ([0-9]+) table.*/\1/p' "$EGRESS_SCRIPT" | sort -nu)
+    fi
+    for mark in "${owned_marks[@]}"; do
         ip -6 rule del fwmark "$mark" table "$mark" 2>/dev/null || true
         ip -6 route flush table "$mark" 2>/dev/null || true
     done
@@ -320,7 +333,10 @@ cleanup_egress() {
 # ==========================================
 check_port_conflicts() {
     local start="${1:-}" count="${2:-}" i port line local_addr
-    if ! command -v ss >/dev/null 2>&1; then return 0; fi
+    if ! command -v ss >/dev/null 2>&1; then
+        log_error "缺少 ss，无法安全检查监听端口冲突"
+        return 1
+    fi
     for ((i=0; i<count; i++)); do
         port=$((start+i))
         while IFS= read -r line; do
@@ -358,6 +374,23 @@ LimitNOFILE=1000000
 WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
+}
+
+write_logrotate_config() {
+    mkdir -p "$(dirname "$LOGROTATE_FILE")"
+    cat > "$LOGROTATE_FILE" <<EOF
+$LOG_FILE {
+    daily
+    rotate 7
+    size 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    su nobody $(detect_group)
+}
+EOF
 }
 
 install_singbox() {
@@ -412,6 +445,7 @@ install_singbox() {
     touch "$LOG_FILE"
     chown -R nobody:"$(detect_group)" "$CONFIG_DIR" "$LOG_DIR" 2>/dev/null || true
     write_service_unit
+    write_logrotate_config
     systemctl enable singbox-N.service
     echo "Sing-box 安装完成。"
 }
@@ -476,7 +510,9 @@ generate_singbox_config() {
     fi
 
     mkdir -p "$CONFIG_DIR" "$LOG_DIR"
-    jq -n --arg level "$singbox_log_level" --arg output "$LOG_FILE" --arg strategy "$strategy" \
+    local config_tmp
+    config_tmp=$(mktemp "$CONFIG_DIR/.config.json.XXXXXX") || return 1
+    if ! jq -n --arg level "$singbox_log_level" --arg output "$LOG_FILE" --arg strategy "$strategy" \
         --argjson inbounds "$inbounds" --argjson outbounds "$outbounds" \
         --argjson rules "$route_rules" --argjson dns_servers "$dns_servers" --argjson selector_tags "$selector_tags" \
         '{
@@ -485,10 +521,15 @@ generate_singbox_config() {
           inbounds:$inbounds,
           outbounds:($outbounds + [{type:"selector",tag:"PROXY",outbounds:$selector_tags,default:$selector_tags[0]}]),
           route:{rules:$rules,final:"PROXY",auto_detect_interface:true,default_domain_resolver:{server:"upstream",strategy:$strategy}}
-        }' > "$CONFIG_FILE" || { log_error "Sing-box JSON 配置生成失败"; return 1; }
-    chmod 0640 "$CONFIG_FILE"
-    chown nobody:"$(detect_group)" "$CONFIG_FILE" 2>/dev/null || true
-    echo "Sing-box 配置文件已生成: $CONFIG_FILE"
+        }' > "$config_tmp"; then
+        rm -f "$config_tmp"
+        log_error "Sing-box JSON 配置生成失败，保留现有配置"
+        return 1
+    fi
+    chmod 0640 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
+    chown nobody:"$(detect_group)" "$config_tmp" 2>/dev/null || true
+    mv -f "$config_tmp" "$CONFIG_FILE" || { rm -f "$config_tmp"; return 1; }
+    echo "Sing-box 配置文件已原子更新: $CONFIG_FILE"
 }
 
 # ==========================================
@@ -543,23 +584,9 @@ generate_config_files() {
             echo "WebSocket路径: $ws_path" >> "$share_file"
 
             local vmess_json
-            vmess_json=$(cat <<JSON
-{
-  "v": "2",
-  "ps": "Sing-box-IPv6-${port}",
-  "add": "$PUBLIC_IPV4",
-  "port": "$port",
-  "id": "$uuid",
-  "aid": "0",
-  "scy": "auto",
-  "net": "ws",
-  "type": "none",
-  "host": "",
-  "path": "$ws_path",
-  "tls": ""
-}
-JSON
-            )
+            vmess_json=$(jq -n --arg port "$port" --arg uuid "$uuid" --arg host "$PUBLIC_IPV4" --arg path "$ws_path" \
+                --arg remarks "Sing-box-IPv6-$port" \
+                '{v:"2",ps:$remarks,add:$host,port:$port,id:$uuid,aid:"0",scy:"auto",net:"ws",type:"none",host:"",path:$path,tls:""}')
             local vmess_base64
             vmess_base64=$(printf '%s' "$vmess_json" | base64 -w 0)
             link="vmess://$vmess_base64"
@@ -567,18 +594,16 @@ JSON
             echo "$link" >> "$tmp_import"
 
             if [ "$i" -gt 0 ]; then echo "," >> "$tmp_v2rayn"; fi
-            cat <<EOF >> "$tmp_v2rayn"
-        {
-            "address": "$PUBLIC_IPV4",
-            "port": $port,
-            "id": "$uuid",
-            "alterId": 0,
-            "security": "auto",
-            "network": "ws",
-            "path": "$ws_path",
-            "remarks": "Sing-box-IPv6-${port}"
-        }
-EOF
+            jq -n --arg address "$PUBLIC_IPV4" --argjson port "$port" --arg id "$uuid" --arg path "$ws_path" \
+                --arg remarks "Sing-box-IPv6-$port" \
+                '{address:$address,port:$port,id:$id,alterId:0,security:"auto",network:"ws",path:$path,remarks:$remarks}' \
+                | { read -r server_json; printf '%s' "$server_json"; } >/dev/null
+            local v2ray_entry
+            v2ray_entry=$(jq -n --arg address "$PUBLIC_IPV4" --argjson port "$port" --arg id "$uuid" --arg path "$ws_path" \
+                --arg remarks "Sing-box-IPv6-$port" \
+                '{address:$address,port:$port,id:$id,alterId:0,security:"auto",network:"ws",path:$path,remarks:$remarks}')
+            if (( i > 0 )); then printf ',\n' >> "$tmp_v2rayn"; fi
+            printf '%s\n' "$v2ray_entry" >> "$tmp_v2rayn"
 
         elif [[ "$config_type" == "socks" ]]; then
             if [[ -n "$proxy_user" ]]; then
@@ -683,7 +708,7 @@ config_singbox() {
     # 先检测出口并分配地址（端口与出口一一对应）
     prepare_egress "$START_PORT" "$PORT_COUNT" || return 1
 
-    generate_singbox_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS"
+    generate_singbox_config "$config_type" "$START_PORT" "$PORT_COUNT" "$UUID" "$WS_PATH" "$PROXY_USER" "$PROXY_PASS" || return 1
 
     echo -e "\n测试配置..."
     if ! "$BIN_PATH" check -c "$CONFIG_FILE"; then
@@ -692,7 +717,10 @@ config_singbox() {
     fi
 
     write_service_unit
-    systemctl restart singbox-N.service
+    if ! systemctl restart singbox-N.service; then
+        log_error "Sing-box 重启命令失败；保留备份供恢复: ${CONFIG_FILE}.bak."
+        return 1
+    fi
     sleep 1
     if ! systemctl is-active --quiet singbox-N.service; then
         log_error "Sing-box 启动失败，请执行 journalctl -u singbox-N -n 20 查看日志"
@@ -753,20 +781,25 @@ show_egress() {
 }
 
 install_bbr() {
-    echo "安装 BBR 暴力加速..."
-    if lsmod | grep -q bbr; then
-        echo "BBR 已经安装并启用"
-        return 0
+    echo "配置内核原生 BBR（不下载或执行第三方远程脚本）..."
+    require_command sysctl || return 1
+    local available
+    available=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)
+    if ! grep -qw bbr <<< "$available"; then
+        log_error "当前内核未提供 BBR；请升级/更换支持 BBR 的内核后重试"
+        return 1
     fi
-    wget --no-check-certificate -O /tmp/bbr.sh https://github.com/teddysun/across/raw/master/bbr.sh
-    chmod +x /tmp/bbr.sh
-    bash /tmp/bbr.sh
-    rm -f /tmp/bbr.sh
-    echo -e "\033[33mBBR 安装完成，需要重启系统生效。\033[0m"
-    read -r -p "是否立即重启系统? (y/N): " REBOOT_NOW
-    if [[ $REBOOT_NOW =~ ^[Yy]$ ]]; then
-        reboot
-    fi
+    mkdir -p /etc/sysctl.d
+    cat > /etc/sysctl.d/99-singbox-N-bbr.conf <<'EOF'
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+    sysctl --system >/dev/null || {
+        rm -f /etc/sysctl.d/99-singbox-N-bbr.conf
+        log_error "应用 BBR sysctl 配置失败"
+        return 1
+    }
+    echo "BBR 已启用（内核支持时立即生效），无需运行第三方脚本。"
 }
 
 check_bbr_status() {
@@ -815,7 +848,7 @@ uninstall_singbox() {
     cleanup_egress
     systemctl stop singbox-N.service 2>/dev/null || true
     systemctl disable singbox-N.service 2>/dev/null || true
-    rm -f "$SERVICE_FILE"
+    rm -f "$SERVICE_FILE" "$LOGROTATE_FILE" /etc/sysctl.d/99-singbox-N-bbr.conf
     systemctl daemon-reload
     rm -f "$BIN_PATH"
     rm -rf "$CONFIG_DIR" "$LOG_DIR"
