@@ -1,22 +1,22 @@
-name: singbox-N validation
+name: singbox-v6 validation
 on:
   pull_request:
     paths:
-      - 'singbox-N.sh'
+      - 'singbox-v6.sh'
       - 'tests/test-singbox-N.sh'
       - '.github/workflows/singbox-n-ci.yml'
 permissions:
   contents: read
 jobs:
-  singbox-n-validation:
+  singbox-v6-validation:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install validation tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck jq
       - name: Bash syntax
-        run: bash -n singbox-N.sh tests/test-singbox-N.sh
+        run: bash -n singbox-v6.sh tests/test-singbox-N.sh
       - name: ShellCheck
-        run: shellcheck --severity=error singbox-N.sh tests/test-singbox-N.sh
+        run: shellcheck --severity=error singbox-v6.sh tests/test-singbox-N.sh
       - name: Generate and validate protocol configurations
         run: bash tests/test-singbox-N.sh
