@@ -10,99 +10,20 @@ wg_iface_snat_validate() {
         [[ "$ext_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ ]]
 }
 
-wg_iface_snat_comment() {
-    printf 'wireguard-lite:%s' "$1"
-}
+# All live interface firewalling is implemented by the native nftables backend.
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/interface-nft.sh"
 
-wg_iface_snat_rule_add() {
-    local table="$1"; shift
-    local chain="$1"; shift
-    local status
-    if [[ -n "$table" ]]; then
-        iptables -t "$table" -C "$chain" "$@" 2>/dev/null
-        status=$?
-        (( status == 0 )) && return 0
-        (( status == 1 )) || return "$status"
-        iptables -t "$table" -I "$chain" 1 "$@"
-    else
-        iptables -C "$chain" "$@" 2>/dev/null
-        status=$?
-        (( status == 0 )) && return 0
-        (( status == 1 )) || return "$status"
-        iptables -I "$chain" 1 "$@"
-    fi
-}
-
-wg_iface_snat_rule_delete() {
-    local table="$1"; shift
-    local chain="$1"; shift
-    local status
-    while :; do
-        if [[ -n "$table" ]]; then
-            iptables -t "$table" -C "$chain" "$@" 2>/dev/null
-            status=$?
-        else
-            iptables -C "$chain" "$@" 2>/dev/null
-            status=$?
-        fi
-        if (( status == 0 )); then
-            if [[ -n "$table" ]]; then
-                iptables -t "$table" -D "$chain" "$@" || return 1
-            else
-                iptables -D "$chain" "$@" || return 1
-            fi
-        elif (( status == 1 )); then
-            return 0
-        else
-            return "$status"
-        fi
-    done
+wg_iface_snat_validate() {
+    wg_nft_validate "$@"
 }
 
 wg_iface_snat_apply() {
-    local iface="$1" subnet="$2" public_ip="$3" ext_if="$4"
-    local comment had_snat=0 had_out=0
-    wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
-    comment="$(wg_iface_snat_comment "$iface")"
-
-    iptables -t nat -C POSTROUTING -s "$subnet" -o "$ext_if" \
-        -m conntrack --ctstate NEW -m comment --comment "$comment" -j SNAT --to-source "$public_ip" 2>/dev/null && had_snat=1
-    iptables -C FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
-        -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT 2>/dev/null && had_out=1
-
-    wg_iface_snat_rule_add nat POSTROUTING -s "$subnet" -o "$ext_if" \
-        -m conntrack --ctstate NEW -m comment --comment "$comment" \
-        -j SNAT --to-source "$public_ip" || return 1
-
-    if ! wg_iface_snat_rule_add "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
-        -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT; then
-        (( had_snat )) || wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" \
-            -m conntrack --ctstate NEW -m comment --comment "$comment" -j SNAT --to-source "$public_ip" || :
-        return 1
-    fi
-
-    if ! wg_iface_snat_rule_add "" FORWARD -i "$ext_if" -o "$iface" -d "$subnet" \
-        -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT; then
-        (( had_out )) || wg_iface_snat_rule_delete "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
-            -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT || :
-        (( had_snat )) || wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" \
-            -m conntrack --ctstate NEW -m comment --comment "$comment" -j SNAT --to-source "$public_ip" || :
-        return 1
-    fi
+    wg_nft_apply "$@"
 }
 
 wg_iface_snat_remove() {
-    local iface="$1" subnet="$2" public_ip="$3" ext_if="$4" failed=0 comment
-    wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
-    comment="$(wg_iface_snat_comment "$iface")"
-
-    wg_iface_snat_rule_delete nat POSTROUTING -s "$subnet" -o "$ext_if" \
-        -m conntrack --ctstate NEW -m comment --comment "$comment" -j SNAT --to-source "$public_ip" || failed=1
-    wg_iface_snat_rule_delete "" FORWARD -i "$iface" -o "$ext_if" -s "$subnet" \
-        -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT || failed=1
-    wg_iface_snat_rule_delete "" FORWARD -i "$ext_if" -o "$iface" -d "$subnet" \
-        -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment "$comment" -j ACCEPT || failed=1
-    return "$failed"
+    local iface="${1:-}"
+    wg_nft_remove "$iface"
 }
 
 wg_iface_snat_flush_conntrack() {
@@ -164,27 +85,33 @@ wg_iface_snat_release_public_ip() {
 }
 
 wg_iface_snat_configure_config() {
-    local config="$1" iface="$2" subnet="$3" public_ip="$4" ext_if="$5" tmp
+    local config="$1" iface="$2" subnet="$3" public_ip="$4" ext_if="$5"
+    local rules_file="${6:-}" table tmp
     wg_iface_snat_validate "$iface" "$subnet" "$public_ip" "$ext_if" || return 2
     [[ -f "$config" ]] || return 1
+    rules_file="${rules_file:-${config%.conf}.nft}"
+    table="$(wg_nft_table_name "$iface")" || return 1
+    wg_nft_write_rules_file "$rules_file" "$iface" "$subnet" "$public_ip" "$ext_if" || return 1
     tmp="$(mktemp "${config}.XXXXXX")" || return 1
 
-    awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" '
-        /^# WG_INTERFACE_SNAT / { replacing=1; removed=0; next }
-        replacing && /^(PreUp|PostUp|PreDown)[[:space:]]*=/ && removed < 7 { removed++; next }
-        replacing { replacing=0 }
-        index($0, "iptables -t nat") && index($0, "-s " subnet) &&
-            index($0, "-o " ext) && index($0, "-j MASQUERADE") { next }
+    awk -v iface="$iface" -v subnet="$subnet" -v ip="$public_ip" -v ext="$ext_if" \
+        -v rules="$rules_file" -v table="$table" '
+        /^# WG_INTERFACE_SNAT / { skip=7; next }
+        /^# WG_CLIENT_SNAT client=/ { skip=2; next }
+        skip > 0 && /^(PreUp|PostUp|PreDown|PostDown)[[:space:]]*=/ { skip--; next }
+        skip > 0 { skip=0 }
+        # Remove only legacy hooks carrying this manager marker or the exact
+        # interface subnet + egress tuple. Do not strip unrelated user hooks.
+        /^(PreUp|PostUp|PreDown|PostDown)[[:space:]]*=/ &&
+            index($0, "wireguard-lite:" iface) { next }
+        /^(PreUp|PostUp|PreDown|PostDown)[[:space:]]*=/ &&
+            index($0, "iptables") && index($0, "-s " subnet) &&
+            index($0, "-o " ext) { next }
         /^ListenPort[[:space:]]*=/ && !inserted {
             print
-            print "# WG_INTERFACE_SNAT iface=" iface " public_ip=" ip " ext_if=" ext " subnet=" subnet
-            print "PreUp = ip -4 addr show dev " ext " | grep -Fq " sprintf("%c",39) ip "/" sprintf("%c",39) " || ip address add " ip "/32 dev " ext
-            print "PostUp = iptables -t nat -C POSTROUTING -s " subnet " -o " ext " -m conntrack --ctstate NEW -m comment --comment wireguard-lite:" iface " -j SNAT --to-source " ip " || iptables -t nat -I POSTROUTING 1 -s " subnet " -o " ext " -m conntrack --ctstate NEW -m comment --comment wireguard-lite:" iface " -j SNAT --to-source " ip
-            print "PostUp = iptables -C FORWARD -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT || iptables -I FORWARD 1 -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT"
-            print "PostUp = iptables -C FORWARD -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT || iptables -I FORWARD 1 -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT"
-            print "PreDown = iptables -t nat -D POSTROUTING -s " subnet " -o " ext " -m conntrack --ctstate NEW -m comment --comment wireguard-lite:" iface " -j SNAT --to-source " ip " 2>/dev/null || true"
-            print "PreDown = iptables -D FORWARD -i " iface " -o " ext " -s " subnet " -m conntrack --ctstate NEW,ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT 2>/dev/null || true"
-            print "PreDown = iptables -D FORWARD -i " ext " -o " iface " -d " subnet " -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment wireguard-lite:" iface " -j ACCEPT 2>/dev/null || true"
+            print "# WG_INTERFACE_NFT iface=" iface " public_ip=" ip " ext_if=" ext " subnet=" subnet
+            print "PostUp = nft -exist -f " rules
+            print "PreDown = nft delete table inet " table " 2>/dev/null || true"
             inserted=1
             next
         }
@@ -192,5 +119,8 @@ wg_iface_snat_configure_config() {
         END { if (!inserted) exit 3 }
     ' "$config" > "$tmp" || { rm -f "$tmp"; return 1; }
 
-    chmod 600 "$tmp" && mv -f "$tmp" "$config"
+    chmod 600 "$tmp" && mv -f "$tmp" "$config" || {
+        rm -f "$tmp"
+        return 1
+    }
 }
