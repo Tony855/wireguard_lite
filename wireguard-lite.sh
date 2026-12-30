@@ -484,6 +484,57 @@ uninstall_wireguard() {
 # ========================
 # 主菜单
 # ========================
+migrate_interface_snat() {
+    local config="$CONFIG_DIR/$FIXED_IFACE.conf" public_ip ext_if marker client_ip nat_ip client_iface status
+    public_ip=$(cat "$CONFIG_DIR/\${FIXED_IFACE}_public_ip" 2>/dev/null)
+    ext_if=$(cat "$CONFIG_DIR/$FIXED_IFACE.ext_if" 2>/dev/null)
+    [[ -n "$public_ip" ]] || { echo "错误: 接口公网 IP 元数据缺失"; return 1; }
+    [[ -n "$ext_if" ]] || {
+        ext_if=$(ip route show default | awk '/^default/ {print $5; exit}')
+        [[ -n "$ext_if" ]] || { echo "错误: 无法确定出口接口"; return 1; }
+        printf '%s\n' "$ext_if" > "$CONFIG_DIR/$FIXED_IFACE.ext_if"
+        chmod 600 "$CONFIG_DIR/$FIXED_IFACE.ext_if"
+    }
+    wg_ip_pool_validate_ipv4 "$public_ip" || { echo "错误: 接口公网 IP 无效"; return 1; }
+    # Remove legacy per-client SNAT rules and their persisted hooks before switching to interface-wide SNAT.
+    while IFS= read -r marker; do
+        client_ip=$(sed -n 's/.*client=\([^ ]*\).*/\1/p' <<< "$marker")
+        nat_ip=$(sed -n 's/.*nat=\([^ ]*\).*/\1/p' <<< "$marker")
+        client_iface=$(sed -n 's/.*iface=\([^ ]*\).*/\1/p' <<< "$marker")
+        [[ -n "$client_ip" && -n "$nat_ip" && -n "$client_iface" ]] || {
+            echo "错误: 发现无法解析的旧客户端 SNAT 标记，拒绝自动迁移"; return 1;
+        }
+        wg_client_snat_remove_runtime "$client_ip" "$nat_ip" "$client_iface" || {
+            echo "错误: 无法清理旧客户端 SNAT 规则: $client_ip"; return 1;
+        }
+        wg_client_snat_remove_config "$config" "$client_ip" || {
+            echo "错误: 无法移除旧客户端 SNAT 配置: $client_ip"; return 1;
+        }
+    done < <(grep '^# WG_CLIENT_SNAT ' "$config" 2>/dev/null || :)
+    # Remove the old interface MASQUERADE rule, without touching unrelated NAT rules.
+    if iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE 2>/dev/null; then
+        while iptables -t nat -C POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE 2>/dev/null; do
+            iptables -t nat -D POSTROUTING -s "$SUBNET" -o "$ext_if" -j MASQUERADE || return 1
+        done
+    else
+        status=$?
+        [[ "$status" -eq 1 ]] || return "$status"
+    fi
+    wg_iface_snat_ensure_public_ip "$public_ip" "$ext_if" "$CONFIG_DIR/$FIXED_IFACE.public-ip-owned" || {
+        echo "错误: 无法确保接口公网 IP 已绑定到出口接口"; return 1;
+    }
+    wg_iface_snat_configure_config "$config" "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || {
+        echo "错误: 无法持久化接口 SNAT/Conntrack hooks"; return 1;
+    }
+    if systemctl is-active --quiet "wg-quick@$FIXED_IFACE"; then
+        wg_iface_snat_apply "$FIXED_IFACE" "$SUBNET" "$public_ip" "$ext_if" || {
+            echo "错误: 活动接口 SNAT/Conntrack 规则应用失败"; return 1;
+        }
+    fi
+    : > "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+    chmod 600 "$CONFIG_DIR/$FIXED_IFACE.wg-lite-managed"
+}
+
 select_existing_interface() {
     local -a interfaces=()
     local file choice address host prefix
@@ -509,6 +560,7 @@ select_existing_interface() {
         [[ "$prefix" == 24 && "$host" == *.* ]] || { echo "错误: 无法确定接口子网"; return 1; }
         SUBNET="\${host%.*}.0/24"
     fi
+    migrate_interface_snat || return 1;
 }
 
 configure_ip_allocation_mode() {
