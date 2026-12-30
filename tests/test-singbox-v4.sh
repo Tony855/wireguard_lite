@@ -15,7 +15,7 @@ EGRESS_DEV=eth0
 OUTBOUND_IP_VERSION=ipv4
 OUTBOUND_DESC="IPv4 only"
 OUTBOUND_IPV4_DISABLED=false
-DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111")
+DNS_SERVERS=("8.8.8.8" "1.1.1.1")
 LOG_LEVEL=info
 detect_group(){ printf root; }
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
@@ -257,9 +257,9 @@ EGRESS_SERVICE="$tmp/egress-shortage.service"
 EGRESS_IPV4=198.51.100.10
 ip() {
   case "$*" in
-    "-6 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
-    "-o -6 addr show dev eth0"*) printf '2: eth0 inet 198.51.100.10/64 scope global\n' ;;
-    "-6 rule show") : ;;
+    "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
+    "-o -6 addr show dev eth0"*) printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
+    "-4 rule show") : ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
   esac
 }
@@ -278,10 +278,10 @@ printf '%s\n' '#!/usr/bin/env bash' '# MANAGED_MARK: 4096' \
   'ip -4 rule add fwmark 4096 table 4096 priority 1000' > "$EGRESS_SCRIPT"
 ip() {
   case "$*" in
-    "-6 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
-    "-o -6 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/64 scope global\n' ;;
-    "-6 rule show") printf '1000: from all fwmark 0x1000 lookup 4096\n' ;;
-    "-6 route show table all") printf 'default via 198.51.100.1 dev eth0 table 4096\n' ;;
+    "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
+    "-o -6 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
+    "-4 rule show") printf '1000: from all fwmark 0x1000 lookup 4096\n' ;;
+    "-4 route show table all") printf 'default via 198.51.100.1 dev eth0 table 4096\n' ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
   esac
 }
@@ -295,10 +295,10 @@ unset EGRESS_IPV4
 EGRESS_IPV4=198.51.100.10
 ip() {
   case "$*" in
-    "-6 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
-    "-o -6 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/64 scope global\n' ;;
-    "-6 rule show") : ;;
-    "-6 route show table all") printf 'default via 198.51.100.1 dev eth0 table 4096\n' ;;
+    "-4 route show default") printf 'default via 198.51.100.1 dev eth0 metric 100\n' ;;
+    "-o -6 addr show dev eth0") printf '2: eth0 inet 198.51.100.10/24 scope global\n' ;;
+    "-4 rule show") : ;;
+    "-4 route show table all") printf 'default via 198.51.100.1 dev eth0 table 4096\n' ;;
     *) echo "unexpected mocked ip invocation: $*" >&2; return 1 ;;
   esac
 }
