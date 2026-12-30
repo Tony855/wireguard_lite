@@ -4,6 +4,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/lib/public-ip-pool.sh"
 source "$ROOT/lib/interface-nft.sh"
 TMP="$(mktemp -d)"
+WG_NFT_LOCK_DIR="$TMP/locks"
+export WG_NFT_LOCK_DIR
 trap 'rm -rf "$TMP"' EXIT
 MOCK="$TMP/bin"
 mkdir -p "$MOCK"
