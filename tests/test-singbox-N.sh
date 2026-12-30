@@ -41,14 +41,29 @@ for protocol in vmess socks http; do
   if [[ -n "${SINGBOX_TEST_BIN:-}" ]]; then "$SINGBOX_TEST_BIN" check -c "$CONFIG_FILE"; fi
 done
 
-# Incremental merge: adding a different protocol keeps existing ports;
-# reconfiguring the same protocol/port replaces it without duplicate listeners.
+# Incremental lifecycle: two consecutive batches with mixed protocols,
+# then an idempotent replacement of the first batch. All old exits/rules survive.
 rm -f "$CONFIG_FILE"
 generate_singbox_config socks 22000 2 "" "" "first-user" "first-pass"
 generate_singbox_config http 23000 2 "" "" "second-user" "second-pass"
-jq -e '([.inbounds[] | select(.type=="socks")] | length)==2 and ([.inbounds[] | select(.type=="http")] | length)==2 and ([.inbounds[].listen_port] | unique | length)==4' "$CONFIG_FILE" >/dev/null
+generate_singbox_config vmess 24000 2 "11111111-1111-4111-8111-111111111111" "/ws" "" ""
+jq -e '
+  ([.inbounds[]] | length)==6 and
+  ([.inbounds[].listen_port] | unique | length)==6 and
+  ([.outbounds[] | select(.tag|startswith("EGRESS-"))] | length)==6 and
+  ([.route.rules[] | select(.inbound!=null)] | length)==6 and
+  ([.outbounds[] | select(.tag=="PROXY")][0].outbounds | length)==6
+' "$CONFIG_FILE" >/dev/null
 generate_singbox_config socks 22000 2 "" "" "updated-user" "updated-pass"
-jq -e '([.inbounds[] | select(.type=="socks")] | length)==2 and ([.inbounds[] | select(.type=="http")] | length)==2 and ([.inbounds[].listen_port] | unique | length)==4 and ([.inbounds[] | select(.type=="socks" and .users[0].username=="updated-user")] | length)==2' "$CONFIG_FILE" >/dev/null
+jq -e '
+  ([.inbounds[]] | length)==6 and
+  ([.inbounds[].listen_port] | unique | length)==6 and
+  ([.inbounds[] | select(.type=="socks" and .users[0].username=="updated-user")] | length)==2 and
+  ([.outbounds[] | select(.tag|startswith("EGRESS-"))] | length)==6 and
+  ([.route.rules[] | select(.inbound!=null)] | length)==6 and
+  ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==1 and
+  ([.outbounds[] | select(.tag=="PROXY")][0].outbounds | length)==6
+' "$CONFIG_FILE" >/dev/null
 
 grep -Fq 'echo "0) 退出"' "$ROOT/singbox-N.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
 grep -Fq '选择 [0-10]: ' "$ROOT/singbox-N.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
