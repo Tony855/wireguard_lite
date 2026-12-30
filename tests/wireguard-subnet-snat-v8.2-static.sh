@@ -295,6 +295,112 @@ grep -Fq '9>>"$LOCK_FILE"' <<< "$lock_body" || fail "lock descriptor truncates t
 grep -Fq '无法安全准备操作锁文件' <<< "$lock_body" || fail "lock preparation failures are not fail-closed"
 grep -Fq '1)  with_lock "$LOCK_TIMEOUT_INTERACTIVE" install_dependencies' "$script" || fail "first-install resource initialization is not serialized"
 pass "interface startup and persistence lifecycle fail-closed/locking regressions"
+# systemd must own every successful start; never fall back to an unmanaged wg-quick process.
+(
+    mock_enabled=0 mock_active=0 mock_link=0 mock_enable_fail=0 mock_start_mode=normal
+    mock_start_calls=0 mock_wgquick_calls=0
+    systemctl() {
+        case "$1" in
+            enable)
+                [ "$mock_enable_fail" -eq 0 ] || return 1
+                mock_enabled=1
+                return 0
+                ;;
+            start)
+                mock_start_calls=$((mock_start_calls + 1))
+                if [ "$mock_start_mode" = fail ]; then return 1; fi
+                mock_active=1
+                mock_link=1
+                return 0
+                ;;
+            is-active)
+                [ "$mock_active" -eq 1 ]
+                ;;
+            stop)
+                mock_active=0
+                mock_link=0
+                return 0
+                ;;
+            disable)
+                mock_enabled=0
+                return 0
+                ;;
+            is-enabled)
+                [ "$mock_enabled" -eq 1 ]
+                ;;
+            *) return 0 ;;
+        esac
+    }
+    iface_link_exists() { [ "$mock_link" -eq 1 ]; }
+    wg-quick() { mock_wgquick_calls=$((mock_wgquick_calls + 1)); return 0; }
+    sleep() { :; }
+    info() { :; }
+    warn() { :; }
+    err() { :; }
+
+    start_interface_impl wgtest || exit 1
+    [ "$mock_active" -eq 1 ] && [ "$mock_link" -eq 1 ] || exit 1
+    [ "$mock_wgquick_calls" -eq 0 ] || exit 1
+
+    mock_active=0 mock_link=0 mock_start_mode=fail
+    if start_interface_impl wgtest; then exit 1; fi
+    [ "$mock_wgquick_calls" -eq 0 ] || exit 1
+
+    mock_start_mode=normal mock_active=1 mock_link=0
+    if start_interface_impl wgtest; then exit 1; fi
+    [ "$mock_wgquick_calls" -eq 0 ] || exit 1
+
+    mock_enable_fail=1 mock_start_calls=0
+    if start_interface_impl wgtest; then exit 1; fi
+    [ "$mock_start_calls" -eq 0 ] || exit 1
+) || fail "systemd startup accepted unmanaged or incomplete interface state"
+pass "systemd startup requires active unit and live link, without wg-quick fallback"
+
+# Restart failure must clean up partial state and restore the previous enablement.
+(
+    mock_stop_calls=0 mock_restore_flag=-1 mock_reconcile_calls=0
+    select_interface() { printf '%s\\n' wgtest; }
+    conf_exists() { return 0; }
+    wg-quick() { [ "$1" = strip ]; }
+    stop_managed_interface() { mock_stop_calls=$((mock_stop_calls + 1)); return 0; }
+    start_interface_impl() { return 1; }
+    systemctl() {
+        case "$1" in
+            is-enabled) return 1 ;;
+            *) return 0 ;;
+        esac
+    }
+    restore_new_interface_enable_state() { mock_restore_flag="$2"; return 0; }
+    info() { :; }
+    warn() { :; }
+    err() { :; }
+    ok() { :; }
+    if restart_interface_impl; then exit 1; fi
+    [ "$mock_stop_calls" -eq 2 ] || exit 1
+    [ "$mock_restore_flag" -eq 0 ] || exit 1
+) || fail "restart start-failure rollback did not clean partial state/restore enablement"
+
+# A failed firewall reconcile must stop the interface before retrying rules.
+(
+    mock_stop_calls=0 mock_restore_flag=-1 mock_reconcile_calls=0
+    select_interface() { printf '%s\\n' wgtest; }
+    conf_exists() { return 0; }
+    wg-quick() { [ "$1" = strip ]; }
+    stop_managed_interface() { mock_stop_calls=$((mock_stop_calls + 1)); return 0; }
+    start_interface_impl() { return 0; }
+    systemctl() { [ "$1" != is-enabled ]; }
+    restore_new_interface_enable_state() { mock_restore_flag="$2"; return 0; }
+    reconcile_impl() { mock_reconcile_calls=$((mock_reconcile_calls + 1)); [ "$mock_reconcile_calls" -gt 1 ]; }
+    info() { :; }
+    warn() { :; }
+    err() { :; }
+    ok() { :; }
+    if restart_interface_impl; then exit 1; fi
+    [ "$mock_stop_calls" -eq 2 ] || exit 1
+    [ "$mock_reconcile_calls" -eq 2 ] || exit 1
+    [ "$mock_restore_flag" -eq 1 ] || exit 1
+) || fail "restart firewall-failure path did not fail closed and reconcile after stop"
+pass "restart failures clean partial interfaces, restore enablement and fail closed on nftables errors"
 # Self-install must reject foreign files and symlinks, replace owned copies
 # atomically, and restore the previous executable when the directory sync fails.
 self_install_fixture=$(mktemp -d)
