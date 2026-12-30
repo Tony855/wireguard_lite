@@ -101,6 +101,7 @@ wg_iface_snat_configure_config() {
         /^ListenPort[[:space:]]*=/ && !inserted {
             print
             print "# WG_INTERFACE_NFT iface=" iface " public_ip=" ip " ext_if=" ext " subnet=" subnet
+            print "PreUp = ip -4 addr show dev " ext " | grep -Fq " sprintf("%c",39) ip "/" sprintf("%c",39) " || ip address add " ip "/32 dev " ext
             print "PostUp = nft -exist -f " rules
             print "PreDown = nft delete table inet " table " 2>/dev/null || true"
             inserted=1
