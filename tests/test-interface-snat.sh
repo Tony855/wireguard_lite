@@ -155,6 +155,18 @@ if wg_iface_snat_ensure_public_ip 203.0.113.22 eth1 "$TMP/ownership/unowned"; th
   echo "expected unowned existing address to fail" >&2; exit 1
 fi
 [[ ! -e "$TMP/ownership/unowned" ]]
+# Malformed ownership metadata is rejected without assigning the address.
+BAD_OWN="$TMP/ownership/malformed.public-ip"
+printf 'eth0 203.0.113.24 unexpected-field\\n' > "$BAD_OWN"
+if wg_iface_snat_ensure_public_ip 203.0.113.24 eth0 "$BAD_OWN"; then
+  echo "expected malformed ownership record to fail" >&2; exit 1
+fi
+if wg_iface_snat_release_public_ip "$BAD_OWN"; then
+  echo "expected malformed ownership release to fail" >&2; exit 1
+fi
+[[ -f "$BAD_OWN" ]]
+! grep -qxF 'eth0 203.0.113.24' "$IP_STATE"
+
 # If an owned address moves to another NIC, release must preserve ownership.
 ip address del 203.0.113.20/32 dev eth0
 ip address add 203.0.113.20/32 dev eth1
