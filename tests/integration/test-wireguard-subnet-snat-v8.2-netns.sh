@@ -45,9 +45,10 @@ done
 ip link add c0 type veth peer name wg0
 ip link set c0 netns "$client_ns"
 ip link set wg0 netns "$server_ns"
-ip link add eth0 type veth peer name wan0
-ip link set eth0 netns "$server_ns"
+ip link add swan0 type veth peer name wan0
+ip link set swan0 netns "$server_ns"
 ip link set wan0 netns "$wan_ns"
+ip -n "$server_ns" link set swan0 name eth0
 
 ip -n "$client_ns" link set c0 up
 ip -n "$server_ns" link set wg0 up
