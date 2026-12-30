@@ -52,6 +52,11 @@ EGRESS_ADDRS=("2001:db8::10" "2001:db8::11")
 write_egress_script 2
 grep -Fq 'set -Eeuo pipefail' "$EGRESS_SCRIPT"
 grep -Fq 'ip -6 route replace default dev eth0 src 2001:db8::10 table 4096' "$EGRESS_SCRIPT"
+# When a gateway is configured, make it explicitly on-link in each isolated table.
+EGRESS_GW=2001:db8::1
+write_egress_script 1
+grep -Fq 'ip -6 route replace default via 2001:db8::1 dev eth0 src 2001:db8::10 onlink table 4096' "$EGRESS_SCRIPT"
+EGRESS_GW=""
 # A second, smaller generation must emit cleanup for both previous marks, including the stale one.
 EGRESS_ADDRS=("2001:db8::10")
 write_egress_script 1
