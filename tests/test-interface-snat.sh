@@ -19,8 +19,8 @@ case "$1" in
     grep -qxF "$table" "$NFT_TABLES" 2>/dev/null || printf '%s\n' "$table" >> "$NFT_TABLES"
     ;;
   list)
-    [[ "$2" == "table" && "$3" == "inet" ]] || exit 2
-    grep -qxF "$4" "$NFT_TABLES"
+    [[ "$2" == "tables" ]] || exit 2
+    while IFS= read -r table; do printf 'table inet %s\n' "$table"; done < "$NFT_TABLES"
     ;;
   delete)
     [[ "$2" == "table" && "$3" == "inet" ]] || exit 2
