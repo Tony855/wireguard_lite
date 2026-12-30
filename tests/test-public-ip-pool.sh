@@ -16,6 +16,7 @@ if wg_ip_pool_reserve wg1 203.0.113.10 2>/dev/null; then
 fi
 [[ "$(wg_ip_pool_allocate wg1)" == 203.0.113.11 ]]
 wg_ip_pool_release wg0 203.0.113.10
+wg_ip_pool_release wg1 203.0.113.11
 [[ "$(wg_ip_pool_allocate wg1)" == 203.0.113.10 ]]
 # Shared mode is no longer permitted. Legacy shared pools migrate only when
 # there are no cross-interface duplicate reservations.
