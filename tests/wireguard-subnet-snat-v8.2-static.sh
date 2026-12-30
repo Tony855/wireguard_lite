@@ -502,13 +502,13 @@ pass "CIDR validation rejects every /0 default route and bounds prefix arithmeti
 # path; runtime validation must fail closed until the operator-reserved IP exists.
 reserved_fixture=$(mktemp -d)
 mkdir -p "$reserved_fixture/config" "$reserved_fixture/state"
-printf '%s\\n' "8.8.8.8" > "$reserved_fixture/config/public_ips.txt"
+printf '%s\n' "8.8.8.8" > "$reserved_fixture/config/public_ips.txt"
 if validate_public_ip_state "$reserved_fixture/config" "$reserved_fixture/config/public_ips.txt" "$reserved_fixture/state/reserved_ip" 1; then
     fail "runtime validation accepted a missing server-reserved IP"
 fi
 validate_public_ip_state "$reserved_fixture/config" "$reserved_fixture/config/public_ips.txt" "$reserved_fixture/state/reserved_ip" ||
     fail "first-install recovery validation rejected a temporarily missing reserved IP"
-printf '%s\\n' "8.8.8.8" > "$reserved_fixture/state/reserved_ip"
+printf '%s\n' "8.8.8.8" > "$reserved_fixture/state/reserved_ip"
 validate_public_ip_state "$reserved_fixture/config" "$reserved_fixture/config/public_ips.txt" "$reserved_fixture/state/reserved_ip" 1 ||
     fail "runtime validation rejected a valid persisted reserved IP"
 rm -rf "$reserved_fixture"
