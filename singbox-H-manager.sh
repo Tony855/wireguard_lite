@@ -140,8 +140,15 @@ backup_config() {
 }
 upgrade_service() {
   check_core || return
-  say '将下载并校验 sing-box 新版本；先校验当前配置，再原子替换二进制。若服务启动失败，将恢复旧版本。'
-  bash "$CORE_SCRIPT" upgrade
+  local target_version
+  read -r -p '请输入目标 sing-box 版本 [默认 v1.14.10]：' target_version
+  target_version="${target_version:-v1.14.10}"
+  if [[ ! "$target_version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    say '版本格式无效，请使用 vX.Y.Z，例如 v1.14.10。'
+    return 2
+  fi
+  say "将升级到 sing-box ${target_version#v}；先校验当前配置，再原子替换二进制。若服务启动失败，将恢复旧版本。"
+  bash "$CORE_SCRIPT" upgrade "$target_version"
 }
 create_socks5_bootstrap() {
   local helper="$SCRIPT_DIR/scripts/singbox-H-socks-provision.py" service_id server
