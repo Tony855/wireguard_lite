@@ -1347,8 +1347,6 @@ main() {
         install_singbox
     fi
 
-    interactive_select_public_ipv4
-
     local config_type=""
     if [ $# -ge 1 ]; then
         config_type="$1"
@@ -1384,6 +1382,10 @@ main() {
             *) exit 1 ;;
         esac
     fi
+
+    # Only configuration actions need a public IPv4; upgrade and maintenance
+    # menu actions must not prompt for unrelated network configuration.
+    interactive_select_public_ipv4
 
     case $config_type in
         vmess|socks|http) config_singbox "$config_type" ;;
