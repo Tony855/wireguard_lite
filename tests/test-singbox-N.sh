@@ -145,7 +145,7 @@ restore_config_backup "$tmp/config-known-good.json"
 cmp -s "$CONFIG_FILE" "$tmp/config-known-good.json"
 
 grep -Fq 'echo "0) 退出"' "$ROOT/singbox-v6.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
-grep -Fq '选择 [0-10]: ' "$ROOT/singbox-v6.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
+grep -Fq '选择 [0-11]: ' "$ROOT/singbox-v6.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
 grep -Fq '0) echo "已退出。"; exit 0 ;;' "$ROOT/singbox-v6.sh" || { echo "Zero selection does not exit cleanly" >&2; exit 1; }
 if grep -qi mihomo "$ROOT/singbox-v6.sh"; then echo "Unexpected Mihomo reference remains" >&2; exit 1; fi
 # Egress script must run fail-fast and only remove marks recorded by its prior generated version.
