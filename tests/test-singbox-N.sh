@@ -15,7 +15,7 @@ EGRESS_DEV=eth0
 OUTBOUND_IP_VERSION=ipv6
 OUTBOUND_DESC="IPv6 only"
 OUTBOUND_IPV4_DISABLED=true
-DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111")
+DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111" "2620:fe::fe")
 LOG_LEVEL=info
 detect_group(){ printf root; }
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
@@ -51,7 +51,7 @@ for protocol in vmess socks http; do
   jq -e '
     .dns.final=="upstream" and .dns.strategy=="ipv6_only" and
     .dns.timeout=="5s" and .dns.cache_capacity==8192 and .dns.optimistic.enabled==true and
-    ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
+    ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare" or .tag=="quad9")] | length)==3 and
     all(.dns.servers[];
       .type=="https" and .server_port==443 and .path=="/dns-query" and
       (.server|test("^[0-9A-Fa-f:]+$")) and (.server|contains(":")) and
@@ -68,6 +68,18 @@ for protocol in vmess socks http; do
   fi
   if [[ -n "${SINGBOX_TEST_BIN:-}" ]]; then "$SINGBOX_TEST_BIN" check -c "$CONFIG_FILE"; fi
 done
+
+# The embedded automatic failover controller must remain syntactically valid.
+awk '/cat > "\$helper" <<'\''DNS_FAILOVER_EOF'\''/{found=1;next} found && /^DNS_FAILOVER_EOF$/{exit} found{print}' "$ROOT/singbox-v6.sh" > "$tmp/dns-failover.py"
+python3 -m py_compile "$tmp/dns-failover.py"
+grep -Fq 'OnUnitActiveSec=30s' "$ROOT/singbox-v6.sh"
+grep -Fq 'failures.get(current, 0) >= 2' "$tmp/dns-failover.py"
+grep -Fq 'successes.get(tag, 0) >= 5' "$tmp/dns-failover.py"
+grep -Fq '2620:fe::fe' "$tmp/dns-failover.py"
+grep -Fq 'cloudflare-dns.com' "$tmp/dns-failover.py"
+grep -Fq 'dns.google' "$tmp/dns-failover.py"
+grep -Fq 'dns.quad9.net' "$tmp/dns-failover.py"
+grep -Fq -- '--resolve' "$tmp/dns-failover.py"
 
 # Mode-transition regression: old global reject, DNS tags and every retained
 # EGRESS resolver must follow the selected policy, even when only one new port
@@ -95,7 +107,7 @@ jq -e '
     .domain_resolver.strategy] | length==3 and all(.=="ipv6_only")) and
   .dns.strategy=="ipv6_only" and
   .route.default_domain_resolver.strategy=="ipv6_only" and
-  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] |
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare" or .tag=="quad9")] |
     all(.type=="https" and (.server|contains(":")) and .tls.enabled==true)) and
   ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
   ([.dns.servers[] | select(.tag=="custom-dns")] | length)==1 and
