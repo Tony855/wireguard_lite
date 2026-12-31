@@ -87,7 +87,7 @@ set_outbound_policy() {
     OUTBOUND_IP_VERSION="ipv6"
     OUTBOUND_DESC="仅使用 IPv6（IPv4 目标站点不可达）"
     OUTBOUND_IPV4_DISABLED="true"
-    DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111")
+    DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111" "2620:fe::fe")
 
     LOG_LEVEL="${LOG_LEVEL:-info}"
     case "$LOG_LEVEL" in
@@ -514,6 +514,183 @@ EOF
     systemctl daemon-reload
 }
 
+write_dns_failover_controller() {
+    local helper="/usr/local/sbin/singbox-N-dns-failover.py"
+    install -d -m 0755 /usr/local/sbin /var/lib/singbox-N
+    cat > "$helper" <<'DNS_FAILOVER_EOF'
+#!/usr/bin/env python3
+import base64, fcntl, json, os, pathlib, socket, struct, subprocess, tempfile
+
+CONFIG = pathlib.Path("/etc/singbox-N/config.json")
+STATE = pathlib.Path("/var/lib/singbox-N/dns-failover-state.json")
+LOCK = "/run/lock/singbox-N-dns-failover.lock"
+SINGBOX = "/usr/local/bin/sing-box"
+ORDER = ("upstream", "cloudflare", "quad9")
+PROVIDERS = {
+    "upstream": ("dns.google", "2001:4860:4860::8888"),
+    "cloudflare": ("cloudflare-dns.com", "2606:4700:4700::1111"),
+    "quad9": ("dns.quad9.net", "2620:fe::fe"),
+}
+
+def log(message):
+    subprocess.run(["logger", "-t", "singbox-N-dns-failover", "--", message],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def query_wire():
+    ident = 0x4A31
+    qname = b"".join(bytes((len(label),)) + label.encode() for label in "example.com".split(".")) + b"\0"
+    packet = struct.pack("!HHHHHH", ident, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 28, 1)
+    return ident, base64.urlsafe_b64encode(packet).decode().rstrip("=")
+
+def probe(tag, interface):
+    host, address = PROVIDERS[tag]
+    ident, encoded = query_wire()
+    with tempfile.NamedTemporaryFile() as response:
+        command = [
+            "curl", "--silent", "--show-error", "--fail", "--max-time", "5",
+            "--connect-timeout", "2", "--interface", interface,
+            "--resolve", host + ":443:[" + address + "]", "--get",
+            "--data-urlencode", "dns=" + encoded,
+            "-H", "accept: application/dns-message",
+            "https://" + host + "/dns-query", "-o", response.name,
+        ]
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            return False
+        data = pathlib.Path(response.name).read_bytes()
+    if len(data) < 12:
+        return False
+    rid, flags, questions, answers, _, _ = struct.unpack("!HHHHHH", data[:12])
+    return rid == ident and bool(flags & 0x8000) and (flags & 0x000F) == 0 and questions == 1 and answers > 0
+
+def atomic_json(path, value, mode):
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(value, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def main():
+    if not CONFIG.is_file():
+        return 0
+    os.makedirs("/run/lock", exist_ok=True)
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        active = subprocess.run(["systemctl", "is-active", "--quiet", "singbox-N.service"]).returncode == 0
+        if not active:
+            return 0
+        with CONFIG.open() as stream:
+            config = json.load(stream)
+        interface = next((x.get("bind_interface") for x in config.get("outbounds", [])
+                          if x.get("tag") == "DNS-DIRECT" and x.get("type") == "direct"), None)
+        current = config.get("dns", {}).get("final", "upstream")
+        if interface not in (None, "") and current in ORDER:
+            pass
+        else:
+            log("Invalid DNS interface or active resolver tag; refusing to modify configuration")
+            return 1
+        try:
+            state = json.loads(STATE.read_text())
+        except (OSError, ValueError):
+            state = {"failures": {}, "successes": {}}
+        healthy = {tag: probe(tag, interface) for tag in ORDER}
+        failures, successes = state.setdefault("failures", {}), state.setdefault("successes", {})
+        for tag, ok in healthy.items():
+            failures[tag] = 0 if ok else int(failures.get(tag, 0)) + 1
+            successes[tag] = int(successes.get(tag, 0)) + 1 if ok else 0
+        atomic_json(STATE, state, 0o600)
+        target = current
+        if failures.get(current, 0) >= 2:
+            target = next((tag for tag in ORDER if healthy[tag]), None)
+        else:
+            current_index = ORDER.index(current)
+            for tag in ORDER[:current_index]:
+                if healthy[tag] and successes.get(tag, 0) >= 5:
+                    target = tag
+                    break
+        if not target or target == current:
+            return 0
+        original = CONFIG.read_bytes()
+        candidate = dict(config)
+        candidate["dns"] = dict(config.get("dns", {}))
+        candidate["dns"]["final"] = target
+        fd, tmp = tempfile.mkstemp(prefix="config.dns.", dir=str(CONFIG.parent))
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump(candidate, stream, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(tmp, CONFIG.stat().st_mode & 0o777)
+            try:
+                os.chown(tmp, CONFIG.stat().st_uid, CONFIG.stat().st_gid)
+            except PermissionError:
+                pass
+            checked = subprocess.run([SINGBOX, "check", "-c", tmp],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if checked.returncode:
+                log("Candidate DNS configuration failed sing-box validation")
+                return 1
+            os.replace(tmp, CONFIG)
+            restarted = subprocess.run(["systemctl", "restart", "singbox-N.service"]).returncode == 0
+            if not restarted:
+                fd2, rollback = tempfile.mkstemp(prefix="config.rollback.", dir=str(CONFIG.parent))
+                with os.fdopen(fd2, "wb") as stream:
+                    stream.write(original)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(rollback, CONFIG.stat().st_mode & 0o777)
+                os.replace(rollback, CONFIG)
+                subprocess.run(["systemctl", "restart", "singbox-N.service"])
+                log("DNS switch failed; previous configuration restored")
+                return 1
+            log("DNS upstream switched: " + current + " -> " + target + " (IPv6 DoH)")
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+DNS_FAILOVER_EOF
+    chmod 0755 "$helper"
+    cat > /etc/systemd/system/singbox-N-dns-failover.service <<'EOF'
+[Unit]
+Description=Sing-box IPv6 DoH DNS health check and failover
+After=network-online.target singbox-N-egress.service singbox-N.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/singbox-N-dns-failover.py
+EOF
+    cat > /etc/systemd/system/singbox-N-dns-failover.timer <<'EOF'
+[Unit]
+Description=Run Sing-box DNS health checks every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=singbox-N-dns-failover.service
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now singbox-N-dns-failover.timer >/dev/null
+}
+
 write_logrotate_config() {
     mkdir -p "$(dirname "$LOGROTATE_FILE")"
     cat > "$LOGROTATE_FILE" <<EOF
@@ -615,6 +792,7 @@ install_singbox() {
     touch "$LOG_FILE"
     chown -R nobody:"$(detect_group)" "$CONFIG_DIR" "$LOG_DIR" 2>/dev/null || true
     write_service_unit
+    write_dns_failover_controller
     write_logrotate_config
     systemctl enable singbox-N.service
     echo "Sing-box ${requested_version#v} 安装完成。"
@@ -765,7 +943,9 @@ generate_singbox_config() {
               {type:"https",tag:"upstream",server:"2001:4860:4860::8888",server_port:443,path:"/dns-query",
                tls:{enabled:true,server_name:"dns.google",min_version:"1.2"},detour:"DNS-DIRECT",connect_timeout:"5s"},
               {type:"https",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:443,path:"/dns-query",
-               tls:{enabled:true,server_name:"cloudflare-dns.com",min_version:"1.2"},detour:"DNS-DIRECT",connect_timeout:"5s"}
+               tls:{enabled:true,server_name:"cloudflare-dns.com",min_version:"1.2"},detour:"DNS-DIRECT",connect_timeout:"5s"},
+              {type:"https",tag:"quad9",server:"2620:fe::fe",server_port:443,path:"/dns-query",
+               tls:{enabled:true,server_name:"dns.quad9.net",min_version:"1.2"},detour:"DNS-DIRECT",connect_timeout:"5s"}
             ],
             final:"upstream",strategy:"ipv6_only",timeout:"5s",
             cache_capacity:8192,optimistic:{enabled:true,timeout:"1h"}
@@ -898,8 +1078,9 @@ generate_singbox_config() {
       ([ $outs[] | select(.tag=="PROXY") | .outbounds[]? ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
       ([ $outs[] | select(.tag=="PROXY") | .default ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
       ([ (.route.rules // [])[] | .outbound? // empty ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
-      (.dns.final == "upstream") and (.dns.strategy == "ipv6_only") and
-      ((.dns.servers // []) | length >= 2) and
+      (.dns.final == "upstream" or .dns.final == "cloudflare" or .dns.final == "quad9") and (.dns.strategy == "ipv6_only") and
+      ((.dns.servers // []) | length >= 3) and
+      ([.dns.servers[].tag] | index("upstream") != null and index("cloudflare") != null and index("quad9") != null) and
       all((.dns.servers // [])[];
         .type == "https" and
         .server_port == 443 and
@@ -1312,6 +1493,9 @@ uninstall_singbox() {
     [[ "$confirm" == "yes" ]] || return 1
 
     cleanup_egress
+    systemctl disable --now singbox-N-dns-failover.timer 2>/dev/null || true
+    rm -f /etc/systemd/system/singbox-N-dns-failover.timer /etc/systemd/system/singbox-N-dns-failover.service /usr/local/sbin/singbox-N-dns-failover.py
+    systemctl daemon-reload
     systemctl stop singbox-N.service 2>/dev/null || true
     systemctl disable singbox-N.service 2>/dev/null || true
     rm -f "$SERVICE_FILE" "$LOGROTATE_FILE"
