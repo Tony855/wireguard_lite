@@ -3,6 +3,7 @@ set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_ROOT"' EXIT
+unset SINGBOX_VERSION
 export SINGBOX_H_TEST_MODE=1
 export SINGBOX_H_TEST_ROOT="$TMP_ROOT"
 export SINGBOX_H_BIN="$TMP_ROOT/usr/bin/singbox-H"
@@ -33,10 +34,12 @@ EOF
 write_binary "$SINGBOX_H_BIN" old
 
 source "$ROOT/singbox-H.sh"
+[[ "$SINGBOX_VERSION" == "v1.14.10" ]] || { echo "default sing-box version is not pinned to v1.14.10" >&2; exit 1; }
 
 # Replace only the network installer in this isolated test; production uses the
 # real signed-release metadata + SHA-256 verified download implementation.
 install_singbox() {
+  [[ "$SINGBOX_VERSION" == "$EXPECTED_REQUESTED_VERSION" ]] || { echo "requested version was not passed to installer: $SINGBOX_VERSION" >&2; return 1; }
   write_binary "$1" "${TEST_CANDIDATE_VERSION:?}"
 }
 systemctl() {
@@ -53,17 +56,23 @@ systemctl() {
 }
 
 export TEST_CANDIDATE_VERSION=success
-upgrade_singbox
+export EXPECTED_REQUESTED_VERSION=v1.14.10
+upgrade_singbox v1.14.10
 "$SINGBOX_H_BIN" version | grep -q 'version success'
 
 # Simulate a candidate that passes config validation but cannot start. The
 # first restart fails; the rollback restart succeeds and old binary is restored.
 export TEST_CANDIDATE_VERSION=broken
+export EXPECTED_REQUESTED_VERSION=v1.14.11
 : >"$FAIL_RESTART_MARKER"
-if upgrade_singbox; then
+if upgrade_singbox v1.14.11; then
   echo "upgrade unexpectedly succeeded after simulated service restart failure" >&2
   exit 1
 fi
 "$SINGBOX_H_BIN" version | grep -q 'version success'
 [[ -f "$SINGBOX_H_STATE_DIR/apply.lock" ]]
-echo "singbox-H binary upgrade and rollback tests passed"
+if upgrade_singbox invalid-version 2>/dev/null; then
+  echo "invalid sing-box version was accepted" >&2
+  exit 1
+fi
+echo "singbox-H pinned default, explicit version selection, and rollback tests passed"
