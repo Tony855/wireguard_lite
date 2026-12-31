@@ -14,9 +14,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install validation tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck jq
+
+      - name: Install pinned sing-box v1.14.10 validator
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "Unsupported runner architecture: $arch" >&2; exit 1 ;; esac
+          asset="sing-box-1.14.10-linux-${arch}.tar.gz"
+          release="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/tags/v1.14.10)"
+          digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$release")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          curl -fL --retry 3 "https://github.com/SagerNet/sing-box/releases/download/v1.14.10/$asset" -o /tmp/sing-box.tar.gz
+          printf "%s  %s\\n" "${digest#sha256:}" /tmp/sing-box.tar.gz | sha256sum -c -
+          mkdir -p /tmp/sing-box-v1.14.10
+          tar -xzf /tmp/sing-box.tar.gz -C /tmp/sing-box-v1.14.10
+          install -m 0755 "$(find /tmp/sing-box-v1.14.10 -type f -name sing-box -perm -u+x -print -quit)" /usr/local/bin/sing-box
+          /usr/local/bin/sing-box version
       - name: Bash syntax
         run: bash -n singbox-v6.sh tests/test-singbox-N.sh
       - name: ShellCheck
         run: shellcheck --severity=error singbox-v6.sh tests/test-singbox-N.sh
       - name: Generate and validate protocol configurations
-        run: bash tests/test-singbox-N.sh
+        run: SINGBOX_TEST_BIN=/usr/local/bin/sing-box bash tests/test-singbox-N.sh
