@@ -30,6 +30,9 @@ fi
 ! grep -Fq '/releases/latest' "$ROOT/singbox-v6.sh"
 grep -Fq '"upgrade") upgrade_singbox' "$ROOT/singbox-v6.sh"
 grep -Fq '11) local target_version;' "$ROOT/singbox-v6.sh"
+# Upgrade rollback must verify restored bytes and retain the backup if restoration fails.
+grep -Fq 'cmp -s "$BIN_PATH" "$backup"' "$ROOT/singbox-v6.sh"
+grep -Fq '旧版本备份保留在: $backup' "$ROOT/singbox-v6.sh"
 
 
 for protocol in vmess socks http; do
