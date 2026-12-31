@@ -1313,7 +1313,8 @@ main() {
 
     case "${1:-}" in
         "--version") echo "$SCRIPT_VERSION"; exit 0 ;;
-        "reinstall") reinstall_singbox; exit 0 ;;\n        "upgrade") upgrade_singbox "${2:-$SINGBOX_DEFAULT_VERSION}"; exit $? ;;
+        "reinstall") reinstall_singbox; exit 0 ;;
+        "upgrade") upgrade_singbox "${2:-$SINGBOX_DEFAULT_VERSION}"; exit $? ;;
         "uninstall") uninstall_singbox; exit 0 ;;
         "stats") stats_ips; exit 0 ;;
         "list") list_configs; exit 0 ;;
