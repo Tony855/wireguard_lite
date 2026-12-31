@@ -57,10 +57,10 @@ chmod +x "$tmp/core-upgrade-stub.sh"
 export SINGBOX_MANAGER_CORE_LOG="$tmp/core-upgrade.log"
 : >"$SINGBOX_MANAGER_CORE_LOG"
 upgrade_output="$(
-  printf '11\\nv1.14.12\\n\\n0\\n' |
-    sudo -n env PATH="$tmp/bin:$PATH" SINGBOX_MANAGER_TEST_LOG="$SINGBOX_MANAGER_TEST_LOG" \\
-      SINGBOX_MANAGER_CORE_LOG="$SINGBOX_MANAGER_CORE_LOG" SINGBOX_H_SCRIPT="$tmp/core-upgrade-stub.sh" \\
-      SINGBOX_H_CONFIG_FILE="$tmp/config.json" SINGBOX_H_BACKUP_DIR="$tmp/backups" \\
+  printf '11\nv1.14.12\n\n0\n' |
+    sudo -n env PATH="$tmp/bin:$PATH" SINGBOX_MANAGER_TEST_LOG="$SINGBOX_MANAGER_TEST_LOG" \
+      SINGBOX_MANAGER_CORE_LOG="$SINGBOX_MANAGER_CORE_LOG" SINGBOX_H_SCRIPT="$tmp/core-upgrade-stub.sh" \
+      SINGBOX_H_CONFIG_FILE="$tmp/config.json" SINGBOX_H_BACKUP_DIR="$tmp/backups" \
       bash "$MANAGER" 2>&1
 )"
 grep -q '将升级到 sing-box 1.14.12' <<<"$upgrade_output"
