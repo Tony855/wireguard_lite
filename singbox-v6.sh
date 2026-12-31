@@ -897,7 +897,19 @@ generate_singbox_config() {
       ([ $outs[].tag ] | length == (unique | length)) and
       ([ $outs[] | select(.tag=="PROXY") | .outbounds[]? ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
       ([ $outs[] | select(.tag=="PROXY") | .default ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
-      ([ (.route.rules // [])[] | .outbound? // empty ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null))
+      ([ (.route.rules // [])[] | .outbound? // empty ] | all(. as $tag | ($outs | map(.tag) | index($tag)) != null)) and
+      (.dns.final == "upstream") and (.dns.strategy == "ipv6_only") and
+      ((.dns.servers // []) | length >= 2) and
+      all((.dns.servers // [])[];
+        .type == "https" and
+        .server_port == 443 and
+        .path == "/dns-query" and
+        (.server | type == "string" and test("^[0-9A-Fa-f:]+$") and contains(":")) and
+        .tls.enabled == true and
+        (.tls.server_name | type == "string" and length > 0) and
+        .detour == "DNS-DIRECT"
+      ) and
+      ([ $outs[] | select(.tag=="DNS-DIRECT" and .type=="direct" and (.bind_interface|type=="string" and length>0)) ] | length == 1)
     ' "$config_tmp" >/dev/null; then
         rm -f "$config_tmp"
         log_error "合并后的配置存在重复标签、重复监听端口或悬空出站引用；未替换现有配置"
