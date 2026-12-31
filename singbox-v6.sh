@@ -5,7 +5,7 @@
 #           Per-port IPv6 egress binding (policy routing), Stats, BBR.
 #
 # 环境变量（可选）：
-#   OUTBOUND_IP_VERSION  出站策略：ipv6（仅 IPv6，默认）| ipv6-prefer（优先 IPv6）
+#   OUTBOUND_IP_VERSION  固定为 ipv6；禁止 IPv4 出站与 DNS 回退
 #   LOG_LEVEL            日志级别：info（默认）| debug | warning | error
 #   PUBLIC_IPV4_OVERRIDE 指定对外连接的公网 IPv4
 #   EGRESS_IPV6          手动指定出口 IPv6 列表（逗号分隔），不设置则自动检测
@@ -59,7 +59,7 @@ SINGBOX_REPO="SagerNet/sing-box"
 # 出站策略相关变量，由 set_outbound_policy 设置
 OUTBOUND_IP_VERSION=""
 OUTBOUND_DESC=""
-OUTBOUND_IPV4_DISABLED="false"
+OUTBOUND_IPV4_DISABLED="true"
 DNS_SERVERS=()
 LOG_LEVEL=""
 
@@ -80,22 +80,14 @@ CONFIG_BACKUP_FILE=""
 # ==========================================
 set_outbound_policy() {
     OUTBOUND_IP_VERSION="${OUTBOUND_IP_VERSION:-ipv6}"
-    case "$OUTBOUND_IP_VERSION" in
-        ipv6)
-            OUTBOUND_DESC="仅使用 IPv6（IPv4 目标站点不可达）"
-            OUTBOUND_IPV4_DISABLED="true"
-            DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111")
-            ;;
-        ipv6-prefer)
-            OUTBOUND_DESC="优先使用 IPv6（兼容 IPv4 网站）"
-            OUTBOUND_IPV4_DISABLED="false"
-            DNS_SERVERS=("8.8.8.8" "1.1.1.1")
-            ;;
-        *)
-            log_error "无效的 OUTBOUND_IP_VERSION: $OUTBOUND_IP_VERSION（可选值：ipv6 | ipv6-prefer）"
-            exit 1
-            ;;
-    esac
+    [[ "$OUTBOUND_IP_VERSION" == "ipv6" ]] || {
+        log_error "singbox-v6.sh 仅支持 IPv6-only，拒绝 IPv4/双栈回退策略"
+        exit 1
+    }
+    OUTBOUND_IP_VERSION="ipv6"
+    OUTBOUND_DESC="仅使用 IPv6（IPv4 目标站点不可达）"
+    OUTBOUND_IPV4_DISABLED="true"
+    DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111")
 
     LOG_LEVEL="${LOG_LEVEL:-info}"
     case "$LOG_LEVEL" in
@@ -716,7 +708,7 @@ generate_singbox_config() {
     fi
 
     strategy="ipv6_only"
-    [[ "$OUTBOUND_IP_VERSION" != "ipv6-prefer" ]] || strategy="prefer_ipv6"
+    [[ -n "$EGRESS_DEV" ]] || { log_error "DNS 出站接口未确定，拒绝生成可能泄漏的 DNS 配置"; return 1; }
     singbox_log_level="$LOG_LEVEL"
     [[ "$singbox_log_level" != "warning" ]] || singbox_log_level="warn"
 
@@ -769,20 +761,18 @@ generate_singbox_config() {
         {
           log:{level:$level,output:$output,timestamp:true},
           dns:{
-            servers:(
-              if $ipv6_only then
-                [{type:"udp",tag:"upstream",server:"2001:4860:4860::8888",server_port:53,detour:"DNS-DIRECT"},
-                 {type:"udp",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:53,detour:"DNS-DIRECT"}]
-              else
-                [{type:"udp",tag:"upstream",server:"8.8.8.8",server_port:53,detour:"DNS-DIRECT"},
-                 {type:"udp",tag:"cloudflare",server:"1.1.1.1",server_port:53,detour:"DNS-DIRECT"}]
-              end
-            ),
-            final:"upstream",strategy:$strategy
+            servers:[
+              {type:"https",tag:"upstream",server:"2001:4860:4860::8888",server_port:443,path:"/dns-query",
+               tls:{enabled:true,server_name:"dns.google",min_version:"1.2"},detour:"DNS-DIRECT",connect_timeout:"5s"},
+              {type:"https",tag:"cloudflare",server:"2606:4700:4700::1111",server_port:443,path:"/dns-query",
+               tls:{enabled:true,server_name:"cloudflare-dns.com",min_version:"1.2"},detour:"DNS-DIRECT",connect_timeout:"5s"}
+            ],
+            final:"upstream",strategy:"ipv6_only",timeout:"5s",
+            cache_capacity:8192,optimistic:{enabled:true,timeout:"1h"}
           },
           inbounds:.ports,
           outbounds:(.exits + [
-            {type:"direct",tag:"DNS-DIRECT",bind_interface:$iface,routing_mark:4095},
+            {type:"direct",tag:"DNS-DIRECT",bind_interface:$iface},
             {type:"selector",tag:"PROXY",outbounds:.selector_tags,default:.selector_tags[0]}
           ]),
           route:{
