@@ -57,7 +57,7 @@ systemctl() {
 
 export TEST_CANDIDATE_VERSION=success
 export EXPECTED_REQUESTED_VERSION=v1.14.10
-upgrade_singbox v1.14.10
+upgrade_singbox
 "$SINGBOX_H_BIN" version | grep -q 'version success'
 
 # Simulate a candidate that passes config validation but cannot start. The
