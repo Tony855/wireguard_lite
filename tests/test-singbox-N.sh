@@ -80,6 +80,8 @@ grep -Fq 'cloudflare-dns.com' "$tmp/dns-failover.py"
 grep -Fq 'dns.google' "$tmp/dns-failover.py"
 grep -Fq 'dns.quad9.net' "$tmp/dns-failover.py"
 grep -Fq -- '--resolve' "$tmp/dns-failover.py"
+grep -Fq 'LOCK = str(CONFIG.parent / ".dns-failover.lock")' "$tmp/dns-failover.py"
+grep -Fq 'flock -x "$dns_lock_fd"' "$ROOT/singbox-v6.sh"
 python3 - "$tmp/dns-failover.py" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("dns_failover", sys.argv[1])
