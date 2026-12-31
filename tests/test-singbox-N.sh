@@ -15,7 +15,7 @@ EGRESS_DEV=eth0
 OUTBOUND_IP_VERSION=ipv6
 OUTBOUND_DESC="IPv6 only"
 OUTBOUND_IPV4_DISABLED=true
-DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111")
+DNS_SERVERS=("2001:4860:4860::8888" "2606:4700:4700::1111" "2620:fe::fe")
 LOG_LEVEL=info
 detect_group(){ printf root; }
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
@@ -47,8 +47,18 @@ for protocol in vmess socks http; do
   fi
   jq -e '(.inbounds|length)==2 and (.outbounds|map(select(.type=="direct" and (.tag|startswith("EGRESS-"))))|length)==2 and (.route.rules|map(select(.ip_version==4 and .action=="reject"))|length)==1 and (.route.rules|map(select(.inbound!=null))|length)==2' "$CONFIG_FILE" >/dev/null
   jq -e '.outbounds[] | select(.type=="direct" and .routing_mark==4096)' "$CONFIG_FILE" >/dev/null
-  jq -e --arg iface "${EGRESS_DEV:-eth0}" '.outbounds[] | select(.tag=="DNS-DIRECT" and .type=="direct" and .bind_interface==$iface)' "$CONFIG_FILE" >/dev/null
-  jq -e '.dns.servers | length==2 and all(.[]; .detour=="DNS-DIRECT")' "$CONFIG_FILE" >/dev/null
+  jq -e --arg iface "${EGRESS_DEV:-eth0}" '.outbounds[] | select(.tag=="DNS-DIRECT" and .type=="direct" and .bind_interface==$iface and (has("routing_mark")|not))' "$CONFIG_FILE" >/dev/null
+  jq -e '
+    .dns.final=="upstream" and .dns.strategy=="ipv6_only" and
+    .dns.timeout=="5s" and .dns.cache_capacity==8192 and .dns.optimistic.enabled==true and
+    ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare" or .tag=="quad9")] | length)==3 and
+    all(.dns.servers[];
+      .type=="https" and .server_port==443 and .path=="/dns-query" and
+      (.server|test("^[0-9A-Fa-f:]+$")) and (.server|contains(":")) and
+      .tls.enabled==true and (.tls.server_name|length)>0 and
+      .detour=="DNS-DIRECT" and .connect_timeout=="5s")
+  ' "$CONFIG_FILE" >/dev/null
+  ! jq -e '.dns.servers[] | select(.type=="udp" or .type=="tcp" or .server_port==53)' "$CONFIG_FILE" >/dev/null
   if [[ "$protocol" == vmess ]]; then
     jq -e '.inbounds[0].type=="vmess" and .inbounds[0].transport.type=="ws" and .inbounds[0].users[0].uuid=="11111111-1111-4111-8111-111111111111"' "$CONFIG_FILE" >/dev/null
   elif [[ "$protocol" == socks ]]; then
@@ -59,28 +69,67 @@ for protocol in vmess socks http; do
   if [[ -n "${SINGBOX_TEST_BIN:-}" ]]; then "$SINGBOX_TEST_BIN" check -c "$CONFIG_FILE"; fi
 done
 
+# The embedded automatic failover controller must remain syntactically valid.
+awk '/cat > "\$helper" <<'\''DNS_FAILOVER_EOF'\''/{found=1;next} found && /^DNS_FAILOVER_EOF$/{exit} found{print}' "$ROOT/singbox-v6.sh" > "$tmp/dns-failover.py"
+python3 -m py_compile "$tmp/dns-failover.py"
+grep -Fq 'OnUnitActiveSec=30s' "$ROOT/singbox-v6.sh"
+grep -Fq 'failures.get(current, 0) >= 2' "$tmp/dns-failover.py"
+grep -Fq 'successes.get(tag, 0) >= 5' "$tmp/dns-failover.py"
+grep -Fq '2620:fe::fe' "$tmp/dns-failover.py"
+grep -Fq 'cloudflare-dns.com' "$tmp/dns-failover.py"
+grep -Fq 'dns.google' "$tmp/dns-failover.py"
+grep -Fq 'dns.quad9.net' "$tmp/dns-failover.py"
+grep -Fq -- '--resolve' "$tmp/dns-failover.py"
+grep -Fq 'LOCK = str(CONFIG.parent / ".dns-failover.lock")' "$tmp/dns-failover.py"
+grep -Fq 'flock -x "$dns_lock_fd"' "$ROOT/singbox-v6.sh"
+python3 - "$tmp/dns-failover.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("dns_failover", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+choose = module.choose_target
+assert choose("upstream", {"upstream": False, "cloudflare": True, "quad9": True},
+              {"upstream": 2}, {}) == "cloudflare"
+assert choose("cloudflare", {"upstream": False, "cloudflare": False, "quad9": True},
+              {"cloudflare": 2}, {}) == "quad9"
+assert choose("cloudflare", {"upstream": True}, {"cloudflare": 0},
+              {"upstream": 4}) == "cloudflare"
+assert choose("cloudflare", {"upstream": True}, {"cloudflare": 0},
+              {"upstream": 5}) == "upstream"
+assert choose("upstream", {"upstream": False, "cloudflare": False, "quad9": False},
+              {"upstream": 3}, {}) is None
+assert choose("upstream", {"upstream": True}, {"upstream": 1}, {}) == "upstream"
+PY
+
 # Mode-transition regression: old global reject, DNS tags and every retained
 # EGRESS resolver must follow the selected policy, even when only one new port
 # is generated in the second batch. User-owned DNS/routes/outbounds survive.
 rm -f "$CONFIG_FILE"
 OUTBOUND_IP_VERSION=ipv6
 generate_singbox_config socks 21500 2 "" "" "mode-user" "mode-pass"
-jq '.dns.servers += [{type:"udp",tag:"custom-dns",server:"192.0.2.53",server_port:53,detour:"DNS-DIRECT"}]
+jq '.dns.servers += [{type:"https",tag:"custom-dns",server:"2606:4700:4700::1111",server_port:443,path:"/dns-query",tls:{enabled:true,server_name:"cloudflare-dns.com"},detour:"DNS-DIRECT"}]
     | .outbounds += [{type:"direct",tag:"CUSTOM-DIRECT"}]
     | .route.rules += [{domain_suffix:["example.org"],outbound:"CUSTOM-DIRECT"}]' "$CONFIG_FILE" > "$tmp/mode-custom.json"
 mv "$tmp/mode-custom.json" "$CONFIG_FILE"
 
-OUTBOUND_IP_VERSION=ipv6-prefer
+# IPv6-only is the sole supported policy; do not expose an IPv4-preferred mode.
+! grep -Fq 'ipv6-prefer' "$ROOT/singbox-v6.sh"
+! grep -Fq '8.8.8.8' "$ROOT/singbox-v6.sh"
+! grep -Fq '1.1.1.1' "$ROOT/singbox-v6.sh"
+set_outbound_policy
+[[ "$OUTBOUND_IP_VERSION" == "ipv6" && "$OUTBOUND_IPV4_DISABLED" == "true" ]]
+
+OUTBOUND_IP_VERSION=ipv6
 generate_singbox_config http 21600 1 "" "" "mode-user" "mode-pass"
 jq -e '
-  ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==0 and
+  ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==1 and
   ([.outbounds[] | select((.tag // "") | startswith("EGRESS-")) |
-    .domain_resolver.strategy] | length==3 and all(.=="prefer_ipv6")) and
-  .dns.strategy=="prefer_ipv6" and
-  .route.default_domain_resolver.strategy=="prefer_ipv6" and
-  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] |
-    all(.server=="8.8.8.8" or .server=="1.1.1.1")) and
-  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
+    .domain_resolver.strategy] | length==3 and all(.=="ipv6_only")) and
+  .dns.strategy=="ipv6_only" and
+  .route.default_domain_resolver.strategy=="ipv6_only" and
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare" or .tag=="quad9")] |
+    all(.type=="https" and (.server|contains(":")) and .tls.enabled==true)) and
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare" or .tag=="quad9")] | length)==3 and
   ([.dns.servers[] | select(.tag=="custom-dns")] | length)==1 and
   ([.outbounds[] | select(.tag=="CUSTOM-DIRECT")] | length)==1 and
   ([.route.rules[] | select(.domain_suffix==["example.org"] and .outbound=="CUSTOM-DIRECT")] | length)==1
