@@ -131,7 +131,7 @@ jobs:
           cache: false
       - name: Build pinned sing-box config validator from official source
         env:
-          SINGBOX_VERSION: v1.14.11
+          SINGBOX_VERSION: v1.14.10
         run: |
           git clone --depth 1 --branch "$SINGBOX_VERSION" https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box-source"
           cd "$RUNNER_TEMP/sing-box-source"
