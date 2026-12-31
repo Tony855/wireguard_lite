@@ -775,11 +775,11 @@ install_singbox() {
     local requested_version="${1:-$SINGBOX_DEFAULT_VERSION}" candidate
     echo "安装 Sing-box ${requested_version#v}..."
     if command -v apt-get >/dev/null 2>&1; then
-        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y jq curl wget tar ca-certificates openssl iproute2 qrencode
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y jq curl wget tar ca-certificates openssl iproute2 qrencode python3
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y jq curl wget tar ca-certificates openssl iproute qrencode
+        dnf install -y jq curl wget tar ca-certificates openssl iproute qrencode python3
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y jq curl wget tar ca-certificates openssl iproute qrencode
+        yum install -y jq curl wget tar ca-certificates openssl iproute qrencode python3
     fi
     require_command ip || return 1
     candidate=$(mktemp "${BIN_PATH}.candidate.XXXXXX") || return 1
@@ -1532,6 +1532,8 @@ main() {
         echo "未检测到 Sing-box，正在安装..."
         install_singbox
     fi
+    # Ensure existing installations also receive the DNS health-check timer.
+    write_dns_failover_controller
 
     local config_type=""
     if [ $# -ge 1 ]; then
