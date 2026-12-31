@@ -71,7 +71,7 @@ if upgrade_singbox v1.14.11; then
 fi
 "$SINGBOX_H_BIN" version | grep -q 'version success'
 [[ -f "$SINGBOX_H_STATE_DIR/apply.lock" ]]
-if upgrade_singbox invalid-version 2>/dev/null; then
+if (upgrade_singbox invalid-version) 2>/dev/null; then
   echo "invalid sing-box version was accepted" >&2
   exit 1
 fi
