@@ -74,6 +74,64 @@ class TransactionRecoveryAuditTests(unittest.TestCase):
         self.assertFalse(result["safe_to_restore"])
         self.assertFalse(result["mutations_performed"])
 
+    def test_systemd_restorability_rejects_unsupported_states_and_unit_mismatch(self):
+        supported = {
+            "main_service": {
+                "unit": "singbox-H.service",
+                "active_state": "active",
+                "unit_file_state": "enabled",
+            },
+            "egress_service": {
+                "unit": "singbox-H-egress.service",
+                "active_state": "inactive",
+                "unit_file_state": "static",
+            },
+            "egress_timer": {
+                "unit": "singbox-H-egress.timer",
+                "active_state": "inactive",
+                "unit_file_state": "disabled",
+            },
+        }
+        cases = [
+            ("failed active state", "main_service", "active_state", "failed"),
+            ("activating active state", "main_service", "active_state", "activating"),
+            ("runtime enabled state", "main_service", "unit_file_state", "enabled-runtime"),
+            ("linked unit file", "main_service", "unit_file_state", "linked"),
+            ("generated unit file", "main_service", "unit_file_state", "generated"),
+            ("unknown unit file", "main_service", "unit_file_state", "unknown"),
+        ]
+        for index, (label, unit_label, field, value) in enumerate(cases):
+            with self.subTest(case=label):
+                journal = self.root / f"transactions-{index}"
+                journal.mkdir(mode=0o700)
+                txid = AUDIT.JOURNAL.create(journal, f"service-{index}")
+                snapshot_dir = journal / f"{txid}.snapshots"
+                metadata = AUDIT.SNAPSHOT.create_snapshot(snapshot_dir, {
+                    "config": self.config, "allocator": self.allocator_state,
+                })
+                AUDIT.JOURNAL.attach_snapshots(journal, txid, metadata)
+                state = json.loads(json.dumps(supported))
+                state[unit_label][field] = value
+                AUDIT.JOURNAL.record_systemd_state(journal, txid, state)
+                AUDIT.JOURNAL.transition(journal, txid, "allocated")
+                result = AUDIT.assess_transaction(journal, txid)
+                self.assertFalse(result["service_state_restorable"])
+
+        wrong_unit = json.loads(json.dumps(supported))
+        wrong_unit["main_service"]["unit"] = "attacker.service"
+        journal = self.root / "transactions-wrong-unit"
+        journal.mkdir(mode=0o700)
+        txid = AUDIT.JOURNAL.create(journal, "service-wrong-unit")
+        snapshot_dir = journal / f"{txid}.snapshots"
+        metadata = AUDIT.SNAPSHOT.create_snapshot(snapshot_dir, {
+            "config": self.config, "allocator": self.allocator_state,
+        })
+        AUDIT.JOURNAL.attach_snapshots(journal, txid, metadata)
+        AUDIT.JOURNAL.record_systemd_state(journal, txid, wrong_unit)
+        AUDIT.JOURNAL.transition(journal, txid, "allocated")
+        result = AUDIT.assess_transaction(journal, txid)
+        self.assertFalse(result["service_state_restorable"])
+
     def test_matching_checkpoint_verifies_ownership_without_enabling_restore(self):
         AUDIT.JOURNAL.transition(self.journal, self.txid, "allocated")
         AUDIT.JOURNAL.record_allocator_delta(self.journal, self.txid, self.allocator_state, None, 31000)
