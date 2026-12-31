@@ -539,8 +539,72 @@ $LOG_FILE {
 EOF
 }
 
+SINGBOX_DEFAULT_VERSION="v1.14.10"
+
+validate_singbox_version() {
+    local version="${1:-}"
+    [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+        log_error "版本号格式无效: ${version:-<empty>}，请使用 vX.Y.Z"
+        return 1
+    }
+}
+
+download_singbox_binary() {
+    local requested_version="${1:-$SINGBOX_DEFAULT_VERSION}" destination="${2:-}"
+    local version download_arch asset release_json expected_sha tmp extracted
+    validate_singbox_version "$requested_version" || return 1
+    [[ -n "$destination" ]] || { log_error "未指定候选二进制保存路径"; return 1; }
+    version="${requested_version#v}"
+
+    case "$(uname -m)" in
+        x86_64) download_arch="amd64" ;;
+        aarch64|arm64) download_arch="arm64" ;;
+        *) log_error "不支持的架构: $(uname -m)"; return 1 ;;
+    esac
+    require_command curl || return 1
+    require_command jq || return 1
+    require_command tar || return 1
+    require_command sha256sum || return 1
+
+    log_info "正在下载 Sing-box v$version（默认固定版本：$SINGBOX_DEFAULT_VERSION）..."
+    release_json=$(curl -fsSL --connect-timeout 10 --max-time 60 \
+        "https://api.github.com/repos/$SINGBOX_REPO/releases/tags/v$version") || {
+        log_error "无法获取 Sing-box v$version Release"; return 1;
+    }
+    asset="sing-box-$version-linux-$download_arch.tar.gz"
+    expected_sha=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$release_json")
+    [[ "$expected_sha" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+        log_error "官方 Release 未提供 $asset 的有效 SHA-256 摘要"; return 1;
+    }
+
+    tmp=$(mktemp -d) || return 1
+    if ! curl -fL --connect-timeout 10 --max-time 300 --retry 3 \
+        "https://github.com/$SINGBOX_REPO/releases/download/v$version/$asset" -o "$tmp/sing-box.tar.gz"; then
+        rm -rf "$tmp"; log_error "Sing-box v$version 下载失败"; return 1
+    fi
+    if ! printf '%s  %s\n' "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null; then
+        rm -rf "$tmp"; log_error "Sing-box v$version 安装包 SHA-256 校验失败"; return 1
+    fi
+    if ! tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp"; then
+        rm -rf "$tmp"; log_error "Sing-box 安装包解压失败"; return 1
+    fi
+    extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
+    if [[ -z "$extracted" ]] || ! install -m 0755 "$extracted" "$destination"; then
+        rm -rf "$tmp"; log_error "无法提取或安装 Sing-box v$version"; return 1
+    fi
+    rm -rf "$tmp"
+    local version_output
+    version_output=$("$destination" version 2>/dev/null) || {
+        rm -f "$destination"; log_error "候选 Sing-box 二进制无法执行"; return 1;
+    }
+    grep -Eq "version ${version}([[:space:]]|$)" <<<"$version_output" || {
+        rm -f "$destination"; log_error "下载的二进制版本与请求版本 v$version 不一致"; return 1;
+    }
+}
+
 install_singbox() {
-    echo "安装最新版 Sing-box..."
+    local requested_version="${1:-$SINGBOX_DEFAULT_VERSION}" candidate
+    echo "安装 Sing-box ${requested_version#v}..."
     if command -v apt-get >/dev/null 2>&1; then
         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y jq curl wget tar ca-certificates openssl iproute2 qrencode
     elif command -v dnf >/dev/null 2>&1; then
@@ -548,52 +612,77 @@ install_singbox() {
     elif command -v yum >/dev/null 2>&1; then
         yum install -y jq curl wget tar ca-certificates openssl iproute qrencode
     fi
-    require_command curl || return 1
-    require_command jq || return 1
-    require_command tar || return 1
-    require_command sha256sum || return 1
     require_command ip || return 1
-
-    local download_arch latest_version asset release_json expected_sha tmp extracted
-    case "$(uname -m)" in
-        x86_64) download_arch="amd64" ;;
-        aarch64|arm64) download_arch="arm64" ;;
-        *) log_error "不支持的架构: $(uname -m)"; return 1 ;;
-    esac
-    echo "正在获取 Sing-box 最新版本..."
-    latest_version=$(curl -fsSL --connect-timeout 10 --max-time 60 "https://api.github.com/repos/$SINGBOX_REPO/releases/latest" | jq -r '.tag_name') || {
-        log_error "无法获取 Sing-box 最新版本"; return 1;
-    }
-    [[ "$latest_version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-        log_error "Sing-box 版本号无效: $latest_version"; return 1;
-    }
-    latest_version="${latest_version#v}"
-    asset="sing-box-${latest_version}-linux-${download_arch}.tar.gz"
-    release_json=$(curl -fsSL --connect-timeout 10 --max-time 60 "https://api.github.com/repos/$SINGBOX_REPO/releases/tags/v$latest_version") || return 1
-    expected_sha=$(jq -r --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest' <<<"$release_json")
-    [[ "$expected_sha" =~ ^sha256:[a-f0-9]{64}$ ]] || {
-        log_error "官方 Release 未提供 $asset 的 SHA-256 摘要"; return 1;
-    }
-    tmp=$(mktemp -d)
-    if ! curl -fL --connect-timeout 10 --max-time 300 --retry 3 \
-        "https://github.com/$SINGBOX_REPO/releases/download/v$latest_version/$asset" -o "$tmp/sing-box.tar.gz"; then
-        rm -rf "$tmp"; log_error "Sing-box 下载失败"; return 1
+    candidate=$(mktemp "${BIN_PATH}.candidate.XXXXXX") || return 1
+    if ! download_singbox_binary "$requested_version" "$candidate"; then
+        rm -f "$candidate"; return 1
     fi
-    if ! printf '%s  %s\n' "${expected_sha#sha256:}" "$tmp/sing-box.tar.gz" | sha256sum -c - >/dev/null; then
-        rm -rf "$tmp"; log_error "Sing-box 安装包 SHA-256 校验失败"; return 1
-    fi
-    tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp" || { rm -rf "$tmp"; return 1; }
-    extracted=$(find "$tmp" -type f -name sing-box -perm -u+x -print -quit)
-    [[ -n "$extracted" ]] || { rm -rf "$tmp"; log_error "压缩包中未找到 sing-box 可执行文件"; return 1; }
-    install -m 0755 "$extracted" "$BIN_PATH"
-    rm -rf "$tmp"
+    install -m 0755 "$candidate" "$BIN_PATH" || { rm -f "$candidate"; return 1; }
+    rm -f "$candidate"
     mkdir -p "$CONFIG_DIR" "$LOG_DIR"
     touch "$LOG_FILE"
     chown -R nobody:"$(detect_group)" "$CONFIG_DIR" "$LOG_DIR" 2>/dev/null || true
     write_service_unit
     write_logrotate_config
     systemctl enable singbox-N.service
-    echo "Sing-box 安装完成。"
+    echo "Sing-box ${requested_version#v} 安装完成。"
+}
+
+upgrade_singbox() {
+    local requested_version="${1:-$SINGBOX_DEFAULT_VERSION}" candidate backup was_active=false
+    require_root || return 1
+    validate_singbox_version "$requested_version" || return 1
+    [[ -x "$BIN_PATH" ]] || { log_error "当前未安装 Sing-box，请先执行安装"; return 1; }
+    candidate=$(mktemp "${BIN_PATH}.candidate.XXXXXX") || return 1
+    backup=$(mktemp "${BIN_PATH}.backup.XXXXXX") || { rm -f "$candidate"; return 1; }
+    rm -f "$backup"
+
+    if ! download_singbox_binary "$requested_version" "$candidate"; then
+        rm -f "$candidate" "$backup"; return 1
+    fi
+    if [[ -f "$CONFIG_FILE" ]] && ! "$candidate" check -c "$CONFIG_FILE"; then
+        rm -f "$candidate" "$backup"
+        log_error "目标版本无法通过现有配置检查，拒绝升级"
+        return 1
+    fi
+    if ! cp -p "$BIN_PATH" "$backup" || ! cmp -s "$BIN_PATH" "$backup"; then
+        rm -f "$candidate" "$backup"
+        log_error "无法可靠备份当前二进制，拒绝升级"
+        return 1
+    fi
+
+    if systemctl is-active --quiet singbox-N.service; then
+        was_active=true
+        systemctl stop singbox-N.service || { rm -f "$candidate" "$backup"; return 1; }
+    fi
+    if ! install -m 0755 "$candidate" "$BIN_PATH"; then
+        if install -m 0755 "$backup" "$BIN_PATH" && cmp -s "$BIN_PATH" "$backup"; then
+            if [[ "$was_active" == true ]] && ! systemctl start singbox-N.service; then
+                log_error "旧版本二进制已恢复，但服务未能启动；请检查 systemd 日志"
+            fi
+            rm -f "$backup"
+        else
+            log_error "自动回滚二进制失败；旧版本备份保留在: $backup"
+        fi
+        rm -f "$candidate"
+        log_error "替换 Sing-box 失败"
+        return 1
+    fi
+    if [[ "$was_active" == true ]] && ! systemctl start singbox-N.service; then
+        if install -m 0755 "$backup" "$BIN_PATH" && cmp -s "$BIN_PATH" "$backup"; then
+            if ! systemctl start singbox-N.service; then
+                log_error "旧版本二进制已恢复，但服务仍无法启动；请检查 systemd 日志"
+            fi
+            rm -f "$backup"
+        else
+            log_error "自动回滚二进制失败；旧版本备份保留在: $backup"
+        fi
+        rm -f "$candidate"
+        log_error "新版本启动失败，升级已中止"
+        return 1
+    fi
+    rm -f "$candidate" "$backup"
+    log_info "Sing-box 已升级至 ${requested_version#v}"
 }
 
 # ==========================================
@@ -1241,6 +1330,7 @@ main() {
     case "${1:-}" in
         "--version") echo "$SCRIPT_VERSION"; exit 0 ;;
         "reinstall") reinstall_singbox; exit 0 ;;
+        "upgrade") upgrade_singbox "${2:-$SINGBOX_DEFAULT_VERSION}"; exit $? ;;
         "uninstall") uninstall_singbox; exit 0 ;;
         "stats") stats_ips; exit 0 ;;
         "list") list_configs; exit 0 ;;
@@ -1250,14 +1340,12 @@ main() {
     esac
 
     echo -e "\033[36m=== Sing-box 服务端配置脚本 v${SCRIPT_VERSION} ===\033[0m"
-    echo "功能: 出站策略 $OUTBOUND_IP_VERSION（$OUTBOUND_DESC）+ 每端口独立 IPv6 出口 + 配置导出至 $CONFIG_BASE_DIR"
+    echo "功能: Sing-box 默认版本 $SINGBOX_DEFAULT_VERSION；出站策略 $OUTBOUND_IP_VERSION（$OUTBOUND_DESC）+ 每端口独立 IPv6 出口 + 配置导出至 $CONFIG_BASE_DIR"
 
     if [[ ! -x "$BIN_PATH" ]]; then
         echo "未检测到 Sing-box，正在安装..."
         install_singbox
     fi
-
-    interactive_select_public_ipv4
 
     local config_type=""
     if [ $# -ge 1 ]; then
@@ -1275,8 +1363,9 @@ main() {
         echo "8) 一键重装 Sing-box"
         echo "9) 一键完全卸载 Sing-box"
         echo "10) 查看出口绑定状态"
+        echo "11) 手动升级 Sing-box 版本（默认 v1.14.10）"
         echo "0) 退出"
-        read -r -p "选择 [0-10]: " choice
+        read -r -p "选择 [0-11]: " choice
         case $choice in
             0) echo "已退出。"; exit 0 ;;
             1) config_type="vmess" ;;
@@ -1289,9 +1378,14 @@ main() {
             8) reinstall_singbox; exit 0 ;;
             9) uninstall_singbox; exit 0 ;;
             10) show_egress; exit 0 ;;
+            11) local target_version; read -r -p "请输入目标版本 [默认 v1.14.10]: " target_version; upgrade_singbox "${target_version:-$SINGBOX_DEFAULT_VERSION}"; exit $? ;;
             *) exit 1 ;;
         esac
     fi
+
+    # Only configuration actions need a public IPv4; upgrade and maintenance
+    # menu actions must not prompt for unrelated network configuration.
+    interactive_select_public_ipv4
 
     case $config_type in
         vmess|socks|http) config_singbox "$config_type" ;;

@@ -20,6 +20,24 @@ LOG_LEVEL=info
 detect_group(){ printf root; }
 mkdir -p "$CONFIG_DIR" "$LOG_DIR"
 
+[[ "$SINGBOX_DEFAULT_VERSION" == "v1.14.10" ]]
+validate_singbox_version v1.14.10
+validate_singbox_version 1.14.10
+if validate_singbox_version latest 2>/dev/null; then
+  echo "invalid Sing-box version was accepted" >&2
+  exit 1
+fi
+! grep -Fq '/releases/latest' "$ROOT/singbox-v6.sh"
+grep -Fq '"upgrade") upgrade_singbox' "$ROOT/singbox-v6.sh"
+grep -Fq '11) local target_version;' "$ROOT/singbox-v6.sh"
+# Upgrade rollback must verify restored bytes and retain the backup if restoration fails.
+grep -Fq 'cmp -s "$BIN_PATH" "$backup"' "$ROOT/singbox-v6.sh"
+grep -Fq '旧版本备份保留在: $backup' "$ROOT/singbox-v6.sh"
+menu_upgrade_line=$(grep -nF '11) local target_version;' "$ROOT/singbox-v6.sh" | cut -d: -f1)
+ipv4_prompt_line=$(grep -nF 'interactive_select_public_ipv4' "$ROOT/singbox-v6.sh" | tail -n1 | cut -d: -f1)
+[[ "$ipv4_prompt_line" -gt "$menu_upgrade_line" ]] || { echo "Upgrade menu still prompts for public IPv4 first" >&2; exit 1; }
+
+
 for protocol in vmess socks http; do
   rm -f "$CONFIG_FILE"
   if [[ "$protocol" == vmess ]]; then
@@ -133,7 +151,7 @@ restore_config_backup "$tmp/config-known-good.json"
 cmp -s "$CONFIG_FILE" "$tmp/config-known-good.json"
 
 grep -Fq 'echo "0) 退出"' "$ROOT/singbox-v6.sh" || { echo "Missing zero exit menu item" >&2; exit 1; }
-grep -Fq '选择 [0-10]: ' "$ROOT/singbox-v6.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
+grep -Fq '选择 [0-11]: ' "$ROOT/singbox-v6.sh" || { echo "Menu prompt does not advertise 0-10" >&2; exit 1; }
 grep -Fq '0) echo "已退出。"; exit 0 ;;' "$ROOT/singbox-v6.sh" || { echo "Zero selection does not exit cleanly" >&2; exit 1; }
 if grep -qi mihomo "$ROOT/singbox-v6.sh"; then echo "Unexpected Mihomo reference remains" >&2; exit 1; fi
 # Egress script must run fail-fast and only remove marks recorded by its prior generated version.
