@@ -47,3 +47,22 @@ failure_output="$(
 grep -q '启动服务失败' <<<"$failure_output"
 grep -q '操作失败（退出码：23）' <<<"$failure_output"
 grep -q '已退出管理菜单。' <<<"$failure_output"
+
+# The manager must pass an administrator-selected version to the core upgrader.
+cat >"$tmp/core-upgrade-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\\n' "$@" >"$SINGBOX_MANAGER_CORE_LOG"
+STUB
+chmod +x "$tmp/core-upgrade-stub.sh"
+export SINGBOX_MANAGER_CORE_LOG="$tmp/core-upgrade.log"
+: >"$SINGBOX_MANAGER_CORE_LOG"
+upgrade_output="$(
+  printf '11\\nv1.14.12\\n\\n0\\n' |
+    sudo -n env PATH="$tmp/bin:$PATH" SINGBOX_MANAGER_TEST_LOG="$SINGBOX_MANAGER_TEST_LOG" \\
+      SINGBOX_MANAGER_CORE_LOG="$SINGBOX_MANAGER_CORE_LOG" SINGBOX_H_SCRIPT="$tmp/core-upgrade-stub.sh" \\
+      SINGBOX_H_CONFIG_FILE="$tmp/config.json" SINGBOX_H_BACKUP_DIR="$tmp/backups" \\
+      bash "$MANAGER" 2>&1
+)"
+grep -q '将升级到 sing-box 1.14.12' <<<"$upgrade_output"
+grep -Fxq 'upgrade' "$SINGBOX_MANAGER_CORE_LOG"
+grep -Fxq 'v1.14.12' "$SINGBOX_MANAGER_CORE_LOG"
