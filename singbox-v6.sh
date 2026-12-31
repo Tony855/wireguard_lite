@@ -656,17 +656,29 @@ upgrade_singbox() {
         systemctl stop singbox-N.service || { rm -f "$candidate" "$backup"; return 1; }
     fi
     if ! install -m 0755 "$candidate" "$BIN_PATH"; then
-        install -m 0755 "$backup" "$BIN_PATH"
-        [[ "$was_active" != true ]] || systemctl start singbox-N.service || true
-        rm -f "$candidate" "$backup"
-        log_error "替换 Sing-box 失败，已恢复旧版本"
+        if install -m 0755 "$backup" "$BIN_PATH" && cmp -s "$BIN_PATH" "$backup"; then
+            if [[ "$was_active" == true ]] && ! systemctl start singbox-N.service; then
+                log_error "旧版本二进制已恢复，但服务未能启动；请检查 systemd 日志"
+            fi
+            rm -f "$backup"
+        else
+            log_error "自动回滚二进制失败；旧版本备份保留在: $backup"
+        fi
+        rm -f "$candidate"
+        log_error "替换 Sing-box 失败"
         return 1
     fi
     if [[ "$was_active" == true ]] && ! systemctl start singbox-N.service; then
-        install -m 0755 "$backup" "$BIN_PATH"
-        systemctl start singbox-N.service || log_error "旧版本已恢复，但服务未能启动，请检查 systemd 日志"
-        rm -f "$candidate" "$backup"
-        log_error "新版本启动失败，已回滚旧二进制"
+        if install -m 0755 "$backup" "$BIN_PATH" && cmp -s "$BIN_PATH" "$backup"; then
+            if ! systemctl start singbox-N.service; then
+                log_error "旧版本二进制已恢复，但服务仍无法启动；请检查 systemd 日志"
+            fi
+            rm -f "$backup"
+        else
+            log_error "自动回滚二进制失败；旧版本备份保留在: $backup"
+        fi
+        rm -f "$candidate"
+        log_error "新版本启动失败，升级已中止"
         return 1
     fi
     rm -f "$candidate" "$backup"
