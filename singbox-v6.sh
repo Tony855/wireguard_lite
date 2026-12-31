@@ -1349,8 +1349,9 @@ main() {
         echo "8) 一键重装 Sing-box"
         echo "9) 一键完全卸载 Sing-box"
         echo "10) 查看出口绑定状态"
+        echo "11) 手动升级 Sing-box 版本（默认 v1.14.10）"
         echo "0) 退出"
-        read -r -p "选择 [0-10]: " choice
+        read -r -p "选择 [0-11]: " choice
         case $choice in
             0) echo "已退出。"; exit 0 ;;
             1) config_type="vmess" ;;
@@ -1362,7 +1363,8 @@ main() {
             7) list_configs; exit 0 ;;
             8) reinstall_singbox; exit 0 ;;
             9) uninstall_singbox; exit 0 ;;
-            10) show_egress; exit 0 ;;\n            11) local target_version; read -r -p "请输入目标版本 [默认 v1.14.10]: " target_version; upgrade_singbox "${target_version:-$SINGBOX_DEFAULT_VERSION}"; exit $? ;;
+            10) show_egress; exit 0 ;;
+            11) local target_version; read -r -p "请输入目标版本 [默认 v1.14.10]: " target_version; upgrade_singbox "${target_version:-$SINGBOX_DEFAULT_VERSION}"; exit $? ;;
             *) exit 1 ;;
         esac
     fi
