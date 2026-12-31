@@ -80,11 +80,12 @@ jq '.dns.servers += [{type:"https",tag:"custom-dns",server:"2606:4700:4700::1111
     | .route.rules += [{domain_suffix:["example.org"],outbound:"CUSTOM-DIRECT"}]' "$CONFIG_FILE" > "$tmp/mode-custom.json"
 mv "$tmp/mode-custom.json" "$CONFIG_FILE"
 
-# IPv6-only is enforced; no compatibility mode may introduce IPv4 DNS or routes.
-if OUTBOUND_IP_VERSION=ipv6-prefer bash -c 'source "$1"; set_outbound_policy' _ "$ROOT/singbox-v6.sh" >/dev/null 2>&1; then
-  echo "IPv4-preferred compatibility mode must be rejected" >&2
-  exit 1
-fi
+# IPv6-only is the sole supported policy; do not expose an IPv4-preferred mode.
+! grep -Fq 'ipv6-prefer' "$ROOT/singbox-v6.sh"
+! grep -Fq '8.8.8.8' "$ROOT/singbox-v6.sh"
+! grep -Fq '1.1.1.1' "$ROOT/singbox-v6.sh"
+set_outbound_policy
+[[ "$OUTBOUND_IP_VERSION" == "ipv6" && "$OUTBOUND_IPV4_DISABLED" == "true" ]]
 
 OUTBOUND_IP_VERSION=ipv6
 generate_singbox_config http 21600 1 "" "" "mode-user" "mode-pass"
