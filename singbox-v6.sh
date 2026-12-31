@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Sing-box Server Configuration Utility
-# Version: 1.0.0
-# Features: Auto-install Sing-box, Export configs, IPv6-only/IPv6-prefer outbound,
-#           Per-port IPv6 egress binding (policy routing), Stats, BBR.
+# Version: 1.1.0
+# Features: Auto-install Sing-box, Export configs, IPv6-only egress,
+#           Multi-provider IPv6 DoH with automatic failover/recovery, per-port IPv6 egress binding, Stats, BBR.
 #
 # 环境变量（可选）：
 #   OUTBOUND_IP_VERSION  固定为 ipv6；禁止 IPv4 出站与 DNS 回退
@@ -15,7 +15,7 @@
 #   该端口使用的出口 IPv6 地址。singbox-N 的 direct 出站通过 routing-mark 打标记，
 #   从而让该端口的流量走对应的源地址。端口与地址按顺序轮询分配。
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 
 log_info()  { printf '[INFO] %s\n' "$*"; }
 log_warn()  { printf '[WARN] %s\n' "$*" >&2; }
