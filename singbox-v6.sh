@@ -577,6 +577,15 @@ def atomic_json(path, value, mode):
         if os.path.exists(tmp):
             os.unlink(tmp)
 
+def choose_target(current, healthy, failures, successes):
+    if failures.get(current, 0) >= 2:
+        return next((tag for tag in ORDER if healthy.get(tag, False)), None)
+    current_index = ORDER.index(current)
+    for tag in ORDER[:current_index]:
+        if healthy.get(tag, False) and successes.get(tag, 0) >= 5:
+            return tag
+    return current
+
 def main():
     if not CONFIG.is_file():
         return 0
@@ -609,15 +618,7 @@ def main():
             failures[tag] = 0 if ok else int(failures.get(tag, 0)) + 1
             successes[tag] = int(successes.get(tag, 0)) + 1 if ok else 0
         atomic_json(STATE, state, 0o600)
-        target = current
-        if failures.get(current, 0) >= 2:
-            target = next((tag for tag in ORDER if healthy[tag]), None)
-        else:
-            current_index = ORDER.index(current)
-            for tag in ORDER[:current_index]:
-                if healthy[tag] and successes.get(tag, 0) >= 5:
-                    target = tag
-                    break
+        target = choose_target(current, healthy, failures, successes)
         if not target or target == current:
             return 0
         original = CONFIG.read_bytes()
