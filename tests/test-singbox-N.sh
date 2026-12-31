@@ -80,6 +80,24 @@ grep -Fq 'cloudflare-dns.com' "$tmp/dns-failover.py"
 grep -Fq 'dns.google' "$tmp/dns-failover.py"
 grep -Fq 'dns.quad9.net' "$tmp/dns-failover.py"
 grep -Fq -- '--resolve' "$tmp/dns-failover.py"
+python3 - "$tmp/dns-failover.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("dns_failover", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+choose = module.choose_target
+assert choose("upstream", {"upstream": False, "cloudflare": True, "quad9": True},
+              {"upstream": 2}, {}) == "cloudflare"
+assert choose("cloudflare", {"upstream": False, "cloudflare": False, "quad9": True},
+              {"cloudflare": 2}, {}) == "quad9"
+assert choose("cloudflare", {"upstream": True}, {"cloudflare": 0},
+              {"upstream": 4}) == "cloudflare"
+assert choose("cloudflare", {"upstream": True}, {"cloudflare": 0},
+              {"upstream": 5}) == "upstream"
+assert choose("upstream", {"upstream": False, "cloudflare": False, "quad9": False},
+              {"upstream": 3}, {}) is None
+assert choose("upstream", {"upstream": True}, {"upstream": 1}, {}) == "upstream"
+PY
 
 # Mode-transition regression: old global reject, DNS tags and every retained
 # EGRESS resolver must follow the selected policy, even when only one new port
