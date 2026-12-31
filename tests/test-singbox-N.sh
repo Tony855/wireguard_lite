@@ -33,6 +33,9 @@ grep -Fq '11) local target_version;' "$ROOT/singbox-v6.sh"
 # Upgrade rollback must verify restored bytes and retain the backup if restoration fails.
 grep -Fq 'cmp -s "$BIN_PATH" "$backup"' "$ROOT/singbox-v6.sh"
 grep -Fq '旧版本备份保留在: $backup' "$ROOT/singbox-v6.sh"
+menu_upgrade_line=$(grep -nF '11) local target_version;' "$ROOT/singbox-v6.sh" | cut -d: -f1)
+ipv4_prompt_line=$(grep -nF 'interactive_select_public_ipv4' "$ROOT/singbox-v6.sh" | tail -n1 | cut -d: -f1)
+[[ "$ipv4_prompt_line" -gt "$menu_upgrade_line" ]] || { echo "Upgrade menu still prompts for public IPv4 first" >&2; exit 1; }
 
 
 for protocol in vmess socks http; do
