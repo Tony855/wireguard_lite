@@ -519,11 +519,11 @@ write_dns_failover_controller() {
     install -d -m 0755 /usr/local/sbin /var/lib/singbox-N
     cat > "$helper" <<'DNS_FAILOVER_EOF'
 #!/usr/bin/env python3
-import base64, fcntl, json, os, pathlib, socket, struct, subprocess, tempfile
+import base64, fcntl, json, os, pathlib, struct, subprocess, tempfile
 
 CONFIG = pathlib.Path("/etc/singbox-N/config.json")
 STATE = pathlib.Path("/var/lib/singbox-N/dns-failover-state.json")
-LOCK = "/run/lock/singbox-N-dns-failover.lock"
+LOCK = str(CONFIG.parent / ".dns-failover.lock")
 SINGBOX = "/usr/local/bin/sing-box"
 ORDER = ("upstream", "cloudflare", "quad9")
 PROVIDERS = {
@@ -1098,9 +1098,20 @@ generate_singbox_config() {
         return 1
     fi
 
-    chmod 0640 "$config_tmp" || { rm -f "$config_tmp"; return 1; }
+    # Serialize config replacement with the DNS failover controller.
+    local dns_lock_fd
+    exec {dns_lock_fd}>"$CONFIG_DIR/.dns-failover.lock"
+    flock -x "$dns_lock_fd" || { rm -f "$config_tmp"; return 1; }
+    chmod 0640 "$config_tmp" || { flock -u "$dns_lock_fd"; exec {dns_lock_fd}>&-; rm -f "$config_tmp"; return 1; }
     chown nobody:"$(detect_group)" "$config_tmp" 2>/dev/null || true
-    mv -f "$config_tmp" "$CONFIG_FILE" || { rm -f "$config_tmp"; return 1; }
+    if ! mv -f "$config_tmp" "$CONFIG_FILE"; then
+        flock -u "$dns_lock_fd"
+        exec {dns_lock_fd}>&-
+        rm -f "$config_tmp"
+        return 1
+    fi
+    flock -u "$dns_lock_fd"
+    exec {dns_lock_fd}>&-
     echo "Sing-box 配置文件已原子更新: $CONFIG_FILE"
 }
 
@@ -1495,7 +1506,7 @@ uninstall_singbox() {
 
     cleanup_egress
     systemctl disable --now singbox-N-dns-failover.timer 2>/dev/null || true
-    rm -f /etc/systemd/system/singbox-N-dns-failover.timer /etc/systemd/system/singbox-N-dns-failover.service /usr/local/sbin/singbox-N-dns-failover.py
+    rm -f /etc/systemd/system/singbox-N-dns-failover.timer /etc/systemd/system/singbox-N-dns-failover.service /usr/local/sbin/singbox-N-dns-failover.py /var/lib/singbox-N/dns-failover-state.json
     systemctl daemon-reload
     systemctl stop singbox-N.service 2>/dev/null || true
     systemctl disable singbox-N.service 2>/dev/null || true
