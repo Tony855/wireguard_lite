@@ -593,8 +593,12 @@ download_singbox_binary() {
         rm -rf "$tmp"; log_error "无法提取或安装 Sing-box v$version"; return 1
     fi
     rm -rf "$tmp"
-    "$destination" version >/dev/null 2>&1 || {
+    local version_output
+    version_output=$("$destination" version 2>/dev/null) || {
         rm -f "$destination"; log_error "候选 Sing-box 二进制无法执行"; return 1;
+    }
+    grep -Eq "version ${version}([[:space:]]|$)" <<<"$version_output" || {
+        rm -f "$destination"; log_error "下载的二进制版本与请求版本 v$version 不一致"; return 1;
     }
 }
 
