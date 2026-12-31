@@ -109,7 +109,7 @@ jq -e '
   .route.default_domain_resolver.strategy=="ipv6_only" and
   ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare" or .tag=="quad9")] |
     all(.type=="https" and (.server|contains(":")) and .tls.enabled==true)) and
-  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
+  ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare" or .tag=="quad9")] | length)==3 and
   ([.dns.servers[] | select(.tag=="custom-dns")] | length)==1 and
   ([.outbounds[] | select(.tag=="CUSTOM-DIRECT")] | length)==1 and
   ([.route.rules[] | select(.domain_suffix==["example.org"] and .outbound=="CUSTOM-DIRECT")] | length)==1
