@@ -55,3 +55,16 @@ Do not use the legacy WireGuard SNAT scripts to install or manage singbox-H.
 GitHub Actions validates Bash syntax, ShellCheck, Python model/renderer tests, proxy protocol configuration against the sing-box binary, transactional upgrade/rollback behavior, policy-routing isolation, and supported Ubuntu and Debian releases. Privileged network namespace tests exercise IPv4/IPv6 fail-closed egress recovery.
 
 CI validation does not replace testing on the target provider network or a production deployment. No production server is modified by repository CI.
+
+
+## sing-box runtime version policy
+
+The primary `singbox-H` proxy server pins its default runtime to **sing-box v1.14.10**. Installation and CI do not silently follow the upstream `latest` release.
+
+Administrators can select a specific release for an upgrade:
+
+```bash
+sudo bash ./singbox-H.sh upgrade v1.14.12
+```
+
+The Chinese manager also prompts for the target version (default: `v1.14.10`). Release assets must provide the official SHA-256 digest; the candidate binary must validate the active configuration before replacement. If the service fails to restart, the previous binary is restored. Use an explicit version string in the form `vX.Y.Z`.
