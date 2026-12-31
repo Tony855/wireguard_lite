@@ -47,8 +47,18 @@ for protocol in vmess socks http; do
   fi
   jq -e '(.inbounds|length)==2 and (.outbounds|map(select(.type=="direct" and (.tag|startswith("EGRESS-"))))|length)==2 and (.route.rules|map(select(.ip_version==4 and .action=="reject"))|length)==1 and (.route.rules|map(select(.inbound!=null))|length)==2' "$CONFIG_FILE" >/dev/null
   jq -e '.outbounds[] | select(.type=="direct" and .routing_mark==4096)' "$CONFIG_FILE" >/dev/null
-  jq -e --arg iface "${EGRESS_DEV:-eth0}" '.outbounds[] | select(.tag=="DNS-DIRECT" and .type=="direct" and .bind_interface==$iface)' "$CONFIG_FILE" >/dev/null
-  jq -e '.dns.servers | length==2 and all(.[]; .detour=="DNS-DIRECT")' "$CONFIG_FILE" >/dev/null
+  jq -e --arg iface "${EGRESS_DEV:-eth0}" '.outbounds[] | select(.tag=="DNS-DIRECT" and .type=="direct" and .bind_interface==$iface and has("routing_mark")|not)' "$CONFIG_FILE" >/dev/null
+  jq -e '
+    .dns.final=="upstream" and .dns.strategy=="ipv6_only" and
+    .dns.timeout=="5s" and .dns.cache_capacity==8192 and .dns.optimistic.enabled==true and
+    ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
+    all(.dns.servers[];
+      .type=="https" and .server_port==443 and .path=="/dns-query" and
+      (.server|test("^[0-9A-Fa-f:]+$")) and (.server|contains(":")) and
+      .tls.enabled==true and (.tls.server_name|length)>0 and
+      .detour=="DNS-DIRECT" and .connect_timeout=="5s")
+  ' "$CONFIG_FILE" >/dev/null
+  ! jq -e '.dns.servers[] | select(.type=="udp" or .type=="tcp" or .server_port==53)' "$CONFIG_FILE" >/dev/null
   if [[ "$protocol" == vmess ]]; then
     jq -e '.inbounds[0].type=="vmess" and .inbounds[0].transport.type=="ws" and .inbounds[0].users[0].uuid=="11111111-1111-4111-8111-111111111111"' "$CONFIG_FILE" >/dev/null
   elif [[ "$protocol" == socks ]]; then
@@ -65,21 +75,27 @@ done
 rm -f "$CONFIG_FILE"
 OUTBOUND_IP_VERSION=ipv6
 generate_singbox_config socks 21500 2 "" "" "mode-user" "mode-pass"
-jq '.dns.servers += [{type:"udp",tag:"custom-dns",server:"192.0.2.53",server_port:53,detour:"DNS-DIRECT"}]
+jq '.dns.servers += [{type:"https",tag:"custom-dns",server:"2606:4700:4700::1111",server_port:443,path:"/dns-query",tls:{enabled:true,server_name:"cloudflare-dns.com"},detour:"DNS-DIRECT"}]
     | .outbounds += [{type:"direct",tag:"CUSTOM-DIRECT"}]
     | .route.rules += [{domain_suffix:["example.org"],outbound:"CUSTOM-DIRECT"}]' "$CONFIG_FILE" > "$tmp/mode-custom.json"
 mv "$tmp/mode-custom.json" "$CONFIG_FILE"
 
-OUTBOUND_IP_VERSION=ipv6-prefer
+# IPv6-only is enforced; no compatibility mode may introduce IPv4 DNS or routes.
+if OUTBOUND_IP_VERSION=ipv6-prefer bash -c 'source "$1"; set_outbound_policy' _ "$ROOT/singbox-v6.sh" >/dev/null 2>&1; then
+  echo "IPv4-preferred compatibility mode must be rejected" >&2
+  exit 1
+fi
+
+OUTBOUND_IP_VERSION=ipv6
 generate_singbox_config http 21600 1 "" "" "mode-user" "mode-pass"
 jq -e '
-  ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==0 and
+  ([.route.rules[] | select(.ip_version==4 and .action=="reject")] | length)==1 and
   ([.outbounds[] | select((.tag // "") | startswith("EGRESS-")) |
-    .domain_resolver.strategy] | length==3 and all(.=="prefer_ipv6")) and
-  .dns.strategy=="prefer_ipv6" and
-  .route.default_domain_resolver.strategy=="prefer_ipv6" and
+    .domain_resolver.strategy] | length==3 and all(.=="ipv6_only")) and
+  .dns.strategy=="ipv6_only" and
+  .route.default_domain_resolver.strategy=="ipv6_only" and
   ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] |
-    all(.server=="8.8.8.8" or .server=="1.1.1.1")) and
+    all(.type=="https" and (.server|contains(":")) and .tls.enabled==true)) and
   ([.dns.servers[] | select(.tag=="upstream" or .tag=="cloudflare")] | length)==2 and
   ([.dns.servers[] | select(.tag=="custom-dns")] | length)==1 and
   ([.outbounds[] | select(.tag=="CUSTOM-DIRECT")] | length)==1 and
