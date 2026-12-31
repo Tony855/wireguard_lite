@@ -47,7 +47,7 @@ for protocol in vmess socks http; do
   fi
   jq -e '(.inbounds|length)==2 and (.outbounds|map(select(.type=="direct" and (.tag|startswith("EGRESS-"))))|length)==2 and (.route.rules|map(select(.ip_version==4 and .action=="reject"))|length)==1 and (.route.rules|map(select(.inbound!=null))|length)==2' "$CONFIG_FILE" >/dev/null
   jq -e '.outbounds[] | select(.type=="direct" and .routing_mark==4096)' "$CONFIG_FILE" >/dev/null
-  jq -e --arg iface "${EGRESS_DEV:-eth0}" '.outbounds[] | select(.tag=="DNS-DIRECT" and .type=="direct" and .bind_interface==$iface and has("routing_mark")|not)' "$CONFIG_FILE" >/dev/null
+  jq -e --arg iface "${EGRESS_DEV:-eth0}" '.outbounds[] | select(.tag=="DNS-DIRECT" and .type=="direct" and .bind_interface==$iface and (has("routing_mark")|not))' "$CONFIG_FILE" >/dev/null
   jq -e '
     .dns.final=="upstream" and .dns.strategy=="ipv6_only" and
     .dns.timeout=="5s" and .dns.cache_capacity==8192 and .dns.optimistic.enabled==true and
