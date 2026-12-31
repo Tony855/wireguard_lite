@@ -51,7 +51,7 @@ grep -q '已退出管理菜单。' <<<"$failure_output"
 # The manager must pass an administrator-selected version to the core upgrader.
 cat >"$tmp/core-upgrade-stub.sh" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\\n' "$@" >"$SINGBOX_MANAGER_CORE_LOG"
+printf '%s\n' "$@" >"$SINGBOX_MANAGER_CORE_LOG"
 STUB
 chmod +x "$tmp/core-upgrade-stub.sh"
 export SINGBOX_MANAGER_CORE_LOG="$tmp/core-upgrade.log"
