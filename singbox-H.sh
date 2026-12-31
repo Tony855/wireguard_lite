@@ -26,7 +26,8 @@ RESOURCE_TABLES=()
 RESOURCE_PRIORITIES=()
 WIREGUARD_ROUTING_MARK=""
 SINGBOX_REPO="SagerNet/sing-box"
-SINGBOX_VERSION="${SINGBOX_VERSION:-}"
+SINGBOX_DEFAULT_VERSION="v1.14.10"
+SINGBOX_VERSION="${SINGBOX_VERSION:-$SINGBOX_DEFAULT_VERSION}"
 EGRESS_MODE="${EGRESS_MODE:-auto}" # auto|ipv4|ipv6|dual
 EGRESS_IPV4="${EGRESS_IPV4:-}"
 EGRESS_IPV6="${EGRESS_IPV6:-}"
@@ -44,7 +45,7 @@ Usage:
   sudo bash singbox-H.sh                 Interactive setup/configuration
   sudo bash singbox-H.sh install         Install dependencies and sing-box binary
   sudo bash singbox-H.sh status          Show service and egress status
-  sudo bash singbox-H.sh upgrade         Validate and upgrade sing-box
+  sudo bash singbox-H.sh upgrade [VERSION]  Upgrade to a selected version (default: v1.14.10)
   sudo bash singbox-H.sh uninstall       Remove singbox-H-managed files/services
   sudo bash singbox-H.sh --version       Print manager version
   sudo bash singbox-H.sh --help          Show this help
@@ -211,12 +212,8 @@ install_singbox(){
    local arch asset url tmp version release_json expected_sha extracted target
    target="${1:-$BIN}"
    case "$(uname -m)" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) die "Unsupported CPU architecture: $(uname -m)";; esac
-   if [[ -n "$SINGBOX_VERSION" ]]; then
-     version="$SINGBOX_VERSION"
-   else
-     version=$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 "https://api.github.com/repos/$SINGBOX_REPO/releases/latest" | jq -r .tag_name) || die "Unable to resolve the latest sing-box release."
-   fi
-   [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Unable to resolve a valid sing-box release version."
+   version="$SINGBOX_VERSION"
+   [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid sing-box release version: $version"
    version="${version#v}"
    asset="sing-box-${version}-linux-${arch}.tar.gz"
    release_json=$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 "https://api.github.com/repos/$SINGBOX_REPO/releases/tags/v$version") || die "Unable to read release metadata."
@@ -236,6 +233,9 @@ install_singbox(){
 }
 
 upgrade_singbox(){
+ local requested_version="${1:-$SINGBOX_DEFAULT_VERSION}"
+ [[ "$requested_version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid sing-box release version: $requested_version (expected vX.Y.Z)."
+ SINGBOX_VERSION="v${requested_version#v}"
  (
    set -Eeuo pipefail
    root
@@ -2077,7 +2077,7 @@ main(){
    --version) echo "$VERSION"; return;;
    status) status; return;;
    uninstall) uninstall; return;;
-   upgrade) upgrade_singbox; return;;
+   upgrade) [[ $# -le 2 ]] || die "Usage: $0 upgrade [VERSION]"; upgrade_singbox "${2:-$SINGBOX_DEFAULT_VERSION}"; return;;
  esac
  local JSON_MODEL_MODE=false
  if [[ "${1:-}" == --model-json ]]; then
